@@ -4,7 +4,8 @@
 
 The ZIP includes native ARM64 VST3 and CLAP bundles, installation instructions,
 and license notices. Both bundles are ad hoc signed and have no Apple notarization.
-See the [release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos).
+See [installation and troubleshooting](#install-on-macos) and the
+[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos).
 
 Heist is a drum sampler and step sequencer. Load sounds onto pads, program a beat,
 and shape it with mixers, effects and modulation. This fork builds native ARM64 VST3
@@ -22,23 +23,57 @@ The [original Heist project](https://github.com/heistaudio/Heist) created the in
 - **Export it** — song, patterns, stems or one-shots, straight to WAV
 - **Your packs, sorted** — Heist listens to your samples and groups them by type
 
-## Build and install on macOS
+## Install on macOS
 
-Install the Apple Command Line Tools, then run this from the checkout:
+Unzip the release and copy each whole bundle you want to use. Create the user plug-in
+folders if they are missing.
+
+| Bundle | User plug-in folder |
+|---|---|
+| `Heist.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
+| `Heist.clap` | `~/Library/Audio/Plug-Ins/CLAP/` |
+
+Restart your DAW or rescan its plug-ins. For Ableton Live, use VST3.
+
+### If macOS blocks Heist
+
+The release is ad hoc signed and has no Apple notarization. If your DAW reports that
+macOS blocked Heist during the scan, check **System Settings → Privacy & Security** for
+an **Open Anyway** option for Heist. You may need to restart or rescan your DAW after
+allowing it. [Apple’s guidance on opening software](https://support.apple.com/en-us/102445)
+
+**Security note.** Removing quarantine bypasses a macOS protection for the affected
+bundle. It does not notarize it or establish that it is safe. Only consider this
+for a copy downloaded from this repository's release page after checking the ZIP's
+SHA-256 against the [published checksum](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos).
+In Terminal, type `shasum -a 256`, add a space, then drag the downloaded ZIP into
+the window and press Return. If the hash differs, discard that download.
+
+If **Open Anyway** is unavailable, quit your DAW and run only the command for the
+bundle you installed. These paths assume the user folders listed above.
 
 ```sh
-./build_mac.sh
+xattr -r -d com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Heist.vst3"
+xattr -r -d com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/CLAP/Heist.clap"
 ```
 
-The script compiles and ad hoc signs both Apple Silicon bundles. Copy the entire
-bundle for each format you use.
+A “No such xattr” message means the quarantine attribute is already absent on that
+item. Reopen your DAW and rescan. Keep Gatekeeper enabled and apply this step only
+to the installed Heist bundle.
 
-| Built bundle | User plug-in folder |
-|---|---|
-| `build/mac/Heist.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
-| `build/mac/Heist.clap` | `~/Library/Audio/Plug-Ins/CLAP/` |
+### If Heist can’t see your samples
 
-If your DAW is open, restart it or rescan your plug-ins. For Ableton Live, use VST3.
+Open **System Settings → Privacy & Security → Files and Folders** and look for your
+DAW, such as Ableton Live. If macOS lists a permission for the location where you
+keep samples, enable only that location. macOS may also ask when you first open a
+protected folder or drive from the DAW. Heist does not require Full Disk Access
+for normal use. [Apple’s guide to file and folder permissions](https://support.apple.com/guide/mac-help/mchld5a35146/mac)
+
+### Build from source
+
+Install the Apple Command Line Tools, then run `./build_mac.sh` from the checkout.
+The script compiles and ad hoc signs both bundles in `build/mac/`. Copy them into
+the same folders listed above.
 
 ### Test locally
 
