@@ -26,3 +26,7 @@ $(OBJ)/editor_vst3.o $(OBJ)/editor_clap.o: $(OBJ)/editor_%.o: src/editor_mac.mm 
 
 .SECONDARY:
 -include $(wildcard $(OBJ)/*.d)
+
+# Inspect editor state in the test executable only, without exporting test hooks.
+$(OUT)/check_editor: tools/check_editor_mac.mm src/editor_mac.mm $(COMMON)
+	clang++ $(FLAGS) -std=c++17 -fno-access-control -Wno-deprecated-declarations $< $(COMMON) -framework Cocoa -o $@

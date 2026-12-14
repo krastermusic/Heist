@@ -125,3 +125,13 @@ The code in `third_party/` isn't mine: the CLAP headers (MIT) and Steinberg's VS
 header (BSD). The fonts are LGPL 2.1+ — see [FONT_LICENSE.txt](FONT_LICENSE.txt).
 
 [CHANGELOG.txt](CHANGELOG.txt) has what changed in each version.
+
+## macOS editor controls
+
+With Heist focused and the pointer over the Pattern steps, use ⌘A to select
+all events across all pad banks and ⇧⌘A to deselect. ⌘C copies, ⌘X cuts and
+⌘V pastes with the block's top-left corner at the pointer. ⌘D duplicates
+the selection, or the whole pattern when nothing is selected.
+
+In the slicer, scroll vertically over the waveform to zoom around the pointer.
+Shift-scroll or swipe horizontally to pan. Zoom leaves slice markers unchanged.

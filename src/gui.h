@@ -175,6 +175,7 @@ struct Input {
   bool released[3] = {false, false, false};
   bool dbl = false;                           // left double-click this frame
   float wheel = 0;                            // notches, + = up
+  float waveWheelScale = 1.f;                 // attenuate precise scrolling and suppress zoom inertia
   float hwheel = 0;                           // 9.50: sideways notches (a touchpad swipe, a tilt wheel), + = right
   bool shift = false, ctrl = false, alt = false;
   int keys[32];

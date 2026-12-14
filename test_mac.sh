@@ -7,6 +7,9 @@ testdir=$(mktemp -d "$PWD/build/mac/test.XXXXXX")
 trap 'rm -rf "$testdir"' EXIT
 export HOME="$testdir" XDG_CONFIG_HOME="$testdir"
 build/mac/smoke
+# The smoke host leaves a generated WAV inside the temporary home.
+make -f Makefile.mac build/mac/check_editor
+build/mac/check_editor "$testdir/test.wav"
 
 # Use a private database so testing never changes Live's installed plug-in index.
 scanner="${LIVE_SCANNER:-/Applications/Ableton Live 12 Suite.app/Contents/App-Resources/Extensions/PluginScanner/Ableton Plugin Scanner}"

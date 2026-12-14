@@ -388,6 +388,10 @@ struct App {
   void duplicateSteps(Pattern& P, int cur);
   void eventMenu(int pad, int step, int x, int y, bool fromName = false);
   void eventMenuResult();
+  enum StepAction { CutSteps = 1, CopySteps, PasteSteps, DuplicateSteps, SelectSteps = 18, DeselectSteps };
+  void editSteps(int act, int pad, int step);
+  int hoverPad = -1, hoverStep = 0;
+  bool patternShortcut(int ch, bool shift, bool repeat);
   void graphMenu(int pad, int type, int step, int x, int y);
   void graphMenuResult();
   float dragVal0 = 0;        // value of the Drag Edits graph when a hit drag started (9.81: and as it is dragged)

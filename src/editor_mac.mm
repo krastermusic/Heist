@@ -417,11 +417,25 @@ struct MacEditor : Editor {
   if (!e) return;
   std::lock_guard<std::recursive_mutex> g(e->lock);
   float div = ev.hasPreciseScrollingDeltas ? 10.f : 1.f;
+  e->app->in.waveWheelScale = ev.momentumPhase != NSEventPhaseNone ? 0.f : ev.hasPreciseScrollingDeltas ? 0.25f : 1.f;
   e->app->in.wheel += ev.scrollingDeltaY / div;
   e->app->in.hwheel += ev.scrollingDeltaX / div;
   e->mouse(ev);
 }
+- (BOOL)handlePatternShortcut:(NSEvent*)ev {
+  auto* e = self.owner;
+  auto mods = ev.modifierFlags;
+  if (!e || e->rendering || self.window.firstResponder != self || !(mods & NSEventModifierFlagCommand) ||
+      (mods & (NSEventModifierFlagOption | NSEventModifierFlagControl))) return NO;
+  NSString* chars = ev.charactersIgnoringModifiers.lowercaseString;
+  if (chars.length != 1) return NO;
+  std::lock_guard<std::recursive_mutex> g(e->lock);
+  if (!e->app->patternShortcut([chars characterAtIndex:0], mods & NSEventModifierFlagShift, ev.isARepeat)) return NO;
+  e->idle();
+  return YES;
+}
 - (BOOL)performKeyEquivalent:(NSEvent*)ev {
+  if ([self handlePatternShortcut:ev]) return YES;
   if (self.owner && self.window.firstResponder == self && self.owner->app->typingNow() &&
       (ev.modifierFlags & NSEventModifierFlagCommand) && ev.charactersIgnoringModifiers.length == 1 &&
       [@"acvx" containsString:ev.charactersIgnoringModifiers.lowercaseString]) {
@@ -431,6 +445,7 @@ struct MacEditor : Editor {
   return [super performKeyEquivalent:ev];
 }
 - (void)keyDown:(NSEvent*)ev {
+  if ([self handlePatternShortcut:ev]) return;
   auto* e = self.owner;
   if (!e) {
     [super keyDown:ev];

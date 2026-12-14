@@ -1978,6 +1978,7 @@ bool App::frame() {
   gGuiFrame++;
   animNext = false;
   cursor = CURSOR_ARROW;
+  hoverPad = -1;
   layoutSplits();
   laneAnimate();
   splitters();
@@ -11371,6 +11372,8 @@ void App::eventMenu(int pad, int step, int x, int y, bool fromName) {
     add(sel ? "Duplicate selected steps" : P.empty() ? "!Duplicate pattern" : "Duplicate pattern", 4);
     add("-", 0);
     add(sel || on ? "Delete" : "!Delete", 5);
+    add("Select all steps", SelectSteps);
+    add(sel ? "Deselect all" : "!Deselect all", DeselectSteps);
     add("-", 0);
     add("Quantize track timing", 6);
     add("Reset track velocity", 7);
@@ -11385,11 +11388,33 @@ void App::eventMenuResult() {
   static const u32 idEv = HashId("evmenu");
   int r = ui.menuResult(idEv);
   if (r < 0 || r >= 96) return;
-  int act = gEvAct[r];
+  editSteps(gEvAct[r], Clamp(menuPad, 0, Pattern::kRows - 1), Clamp(menuStep, 0, Pattern::kMaxSteps - 1));
+}
+
+bool App::patternShortcut(int ch, bool shift, bool repeat) {
+  if (hoverPad < 0 || in.mx < 0 || in.my < 0 || rightTab != 0 || sl.open || editorFull || panel != PANEL_NONE ||
+      typingNow() || ui.menu.open || dragging() || in.down[0] || in.down[1] || (shift && ch != 'a')) return false;
+  int act;
+  switch (ch) {
+    case 'a': act = shift ? DeselectSteps : SelectSteps; break;
+    case 'c': act = CopySteps; break;
+    case 'x': act = CutSteps; break;
+    case 'v': act = PasteSteps; break;
+    case 'd': act = DuplicateSteps; break;
+    default: return false;
+  }
+  if (!repeat) {
+    editSteps(act, hoverPad, hoverStep);
+    if (act == CutSteps || act == PasteSteps || act == DuplicateSteps) undoCheck();
+    in.any = true;
+  }
+  return true;
+}
+
+void App::editSteps(int act, int pad, int step) {
   Sequencer& sq = p->S();
   int cur = Clamp(sq.current, 0, Sequencer::kPatterns - 1);
   Pattern& P = sq.pats[cur];
-  int pad = Clamp(menuPad, 0, Pattern::kRows - 1), step = Clamp(menuStep, 0, Pattern::kMaxSteps - 1);
   int L = Clamp(P.length, 1, Pattern::kMaxSteps);
   bool locked = P.trackLocked(pad);
   auto lockedMsg = [&]() { p->setStatus(P.locked ? "The pattern is locked" : Str::fmt("Track %d is locked", pad + 1).c()); };
@@ -11399,7 +11424,14 @@ void App::eventMenuResult() {
     if (sel) memcpy(m, stepSel, sizeof(stepSel));
     else { int on = OnEvent(P, pad, step, L); if (on >= 0) m[pad][on] = 1; }
   };
-  if (act == 1 || act == 2) {   // Cut / Copy: events with their graph values
+  if (act == SelectSteps || act == DeselectSteps) {
+    clearSel();
+    if (act == SelectSteps)
+      for (int row = 0; row < Pattern::kRows; ++row)
+        for (int col = 0; col < L; ++col) stepSel[row][col] = P.vel[row][col] != 0;
+    p->setStatus(Str::fmt("%d steps selected", selCount()).c());
+  } else if (act == CutSteps || act == CopySteps) {   // Cut / Copy: events with their graph values
+    if (!sel && OnEvent(P, pad, step, L) < 0) return;
     takeSel(stepClipMask);
     stepClip = P;
     stepClipRow = -1;
@@ -11990,7 +12022,11 @@ void App::drawGrid() {
     // 9.88 (as designed): over a track's steps (from the line before the first to the grid's right edge) the pointer is
     // a pencil with a plus; not over the graph lanes
     if (!tlh && stepDraw == 0 && ui.active == 0 && cells.h > 0 && drag == DRAG_NONE && !ui.menu.open &&
-        ui.mouseIn(Rect(SX - 1, cells.y, SW + 1, cells.h))) cursor = CURSOR_GRIDPEN;
+        ui.mouseIn(Rect(SX - 1, cells.y, SW + 1, cells.h))) {
+      cursor = CURSOR_GRIDPEN;
+      hoverPad = pad;
+      hoverStep = mouseStep;
+    }
     bool addB = settings.swapAddDelete ? 1 : 0;   // Preferences: swap the add and delete mouse actions
     int addBtn = addB ? 1 : 0, delBtn = addB ? 0 : 1;
     if (stepDraw == 0 && drag == DRAG_NONE && cells.h > 0 && ui.mouseIn(cells) && (in.pressed[0] || in.pressed[1])) {
@@ -15313,6 +15349,25 @@ bool App::numBox(u32 id, Rect r, double* v, double step, double mn, double mx, c
   return *v != old;
 }
 
+// Keep the sample under the pointer stationary. Use the dominant axis for
+// diagonal gestures so small sideways movements don't interrupt a zoom.
+static void SlicerWheel(const Input& in, Rect wave, double& a, double& b) {
+  double width = b - a;
+  if (!in.shift && in.wheel && fabs(in.wheel) >= fabs(in.hwheel)) {
+    double fraction = Clamp(double(in.mx - wave.x) / wave.w, 0.0, 1.0);
+    double anchor = a + fraction * width;
+    double delta = Clamp(in.wheel * in.waveWheelScale, -3.f, 3.f);
+    if (!delta) return;
+    width = Clamp(width * pow(1.15, -delta), 0.002, 1.0);
+    a = anchor - fraction * width;
+  } else {
+    double scroll = fabs(in.hwheel) > fabs(in.wheel) ? in.hwheel : -in.wheel;
+    a += scroll * width * 0.1;
+  }
+  a = Clamp(a, 0.0, 1.0 - width);
+  b = a + width;
+}
+
 // 10.82 (as designed): the slicer's grid lines sit back - each step's faint, every 4th a little stronger
 void App::drawSlicer() {
   Engine& e = p->E();
@@ -15467,6 +15522,8 @@ void App::drawSlicer() {
   cv.fill(Rect(SL_X, SL_RULER_Y, SL_W, SL_WAVE_B - SL_RULER_Y), Col.rulerBg);
   Rect wv(SL_X + 2, SL_WAVE_Y, SL_W - 4, SL_WAVE_B - SL_WAVE_Y);
   cv.fill(wv, Col.waveBg);
+  if (ui.mouseIn(wv) && (in.wheel || in.hwheel) && ui.active == 0 && sl.dragMark < 0 && sl.dragSlice < 0)
+    SlicerWheel(in, wv, sl.viewA, sl.viewB);
   double va = sl.viewA, vb = sl.viewB;
   auto X = [&](double frame) { return wv.x + (int)lround((frame / s->frames - va) / (vb - va) * wv.w); };
   auto F = [&](int x) { return Clamp((va + (double)(x - wv.x) / wv.w * (vb - va)) * s->frames, 0.0, (double)s->frames); };
@@ -15833,11 +15890,6 @@ void App::drawSlicer() {
       }
     }
     sl.patDirty = true;
-  }
-  if (ui.mouseIn(wv) && (in.wheel != 0 || in.hwheel != 0)) {   // scroll the view
-    double w = vb - va;
-    sl.viewA = Clamp(va - (in.wheel - in.hwheel) * w * 0.1, 0.0, 1.0 - w);
-    sl.viewB = sl.viewA + w;
   }
   // ---- overview strip: the whole file with the view; Preview, Loop during preview, zoom - +
   Rect ov(SL_X, SL_OV_Y, SL_W - 72, 18);
