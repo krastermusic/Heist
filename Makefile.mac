@@ -1,0 +1,28 @@
+.SUFFIXES:
+OUT := build/mac
+OBJ := $(OUT)/arm64
+COMMON := $(patsubst src/%.cpp,$(OBJ)/%.o,$(filter-out src/editor_% src/%_entry.cpp,$(wildcard src/*.cpp)))
+FLAGS := -arch arm64 -mmacosx-version-min=11.0
+COMPILE := clang++ $(FLAGS) -std=c++17 -O2 -fvisibility=hidden -fno-exceptions -fno-rtti -MMD -MP -Ithird_party/clap/include -Ithird_party/vst3
+LINK := clang++ $(FLAGS) -bundle -framework Cocoa -framework CoreGraphics -framework CoreFoundation
+EXPORT_vst3 := -Wl,-exported_symbol,_GetPluginFactory,-exported_symbol,_bundleEntry,-exported_symbol,_bundleExit
+EXPORT_clap := -Wl,-exported_symbol,_clap_entry
+
+.PHONY: all
+all: $(OUT)/Heist.vst3/Contents/MacOS/Heist $(OUT)/Heist.clap/Contents/MacOS/Heist
+
+$(OUT)/Heist.%/Contents/MacOS/Heist: $(COMMON) $(OBJ)/%_entry.o $(OBJ)/editor_%.o
+	mkdir -p $(@D)
+	$(LINK) $(EXPORT_$*) $^ -o $@
+
+$(OBJ)/%.o: src/%.cpp Makefile.mac
+	mkdir -p $(OBJ)
+	$(COMPILE) -c $< -o $@
+
+# Objective-C class names are process-wide, even when both formats are loaded.
+$(OBJ)/editor_vst3.o $(OBJ)/editor_clap.o: $(OBJ)/editor_%.o: src/editor_mac.mm Makefile.mac
+	mkdir -p $(OBJ)
+	$(COMPILE) -Wno-deprecated-declarations -DHeistNativeView=HeistNativeView_$* -c $< -o $@
+
+.SECONDARY:
+-include $(wildcard $(OBJ)/*.d)

@@ -2420,8 +2420,15 @@ void Plugin::processBlock(float** in, float** out, int n) {
     forEachChain([&](FxChain& c) { for (int k = 0; k < FxChain::kSlots; k++) if (FxDsp* d = AtomicLoad(&c.s[k].dsp)) d->reset(); });
   }
   // denormals off for this thread (flush-to-zero + denormals-are-zero)
+#if defined(__aarch64__) || defined(__arm64__)
+  unsigned long long csr;
+  __asm__ volatile("mrs %0, fpcr" : "=r"(csr));
+  unsigned long long fpcr = csr | (1ULL << 24);
+  __asm__ volatile("msr fpcr, %0" :: "r"(fpcr));
+#else
   unsigned csr = __builtin_ia32_stmxcsr();
   __builtin_ia32_ldmxcsr(csr | 0x8040);
+#endif
 
   // ---- where are we in the song?
   VstTimeInfo* ti = hif && !offlineClock ? hif->time(kVstPpqPosValid | kVstTempoValid | kVstTimeSigValid) : nullptr;
@@ -3038,7 +3045,11 @@ void Plugin::processBlock(float** in, float** out, int n) {
   }
   audioCalls++;
   nev = 0;
+#if defined(__aarch64__) || defined(__arm64__)
+  __asm__ volatile("msr fpcr, %0" :: "r"(csr));
+#else
   __builtin_ia32_ldmxcsr(csr);
+#endif
 }
 
 // ---- 9.30: the Sampler's source: the input, the Master or a sub-output, after Input gain and Channels; the

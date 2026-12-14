@@ -8,6 +8,9 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #define V3_EXPORT extern "C" __declspec(dllexport)
@@ -81,6 +84,8 @@ struct V3Heist {
   bool loopFromView = false;
 #ifdef _WIN32
   UINT_PTR winTimer = 0;
+#elif defined(__APPLE__)
+  CFRunLoopTimerRef macTimer = nullptr;
 #endif
   V3View* view = nullptr;
   bool viewOpen = false;
@@ -220,6 +225,12 @@ void V3Heist::startTimer() {
   for (int i = 0; i < kV3MaxTimers; i++) if (!gV3Timers[i].o) { gV3Timers[i].id = winTimer; gV3Timers[i].o = this; return; }
   KillTimer(nullptr, winTimer);   // (no room: no timer rather than one that reaches nobody)
   winTimer = 0;
+#elif defined(__APPLE__)
+  if (macTimer) return;
+  CFRunLoopTimerContext ctx = {0, this, nullptr, nullptr, nullptr};
+  macTimer = CFRunLoopTimerCreate(nullptr, CFAbsoluteTimeGetCurrent()+0.016, 0.016, 0, 0,
+    [](CFRunLoopTimerRef, void* info) { static_cast<V3Heist*>(info)->tick(); }, &ctx);
+  if (macTimer) CFRunLoopAddTimer(CFRunLoopGetMain(), macTimer, kCFRunLoopCommonModes);
 #else
   if (loop) loop->lpVtbl->registerTimer(loop, (Steinberg_Linux_ITimerHandler*)&timer, 16);
 #endif
@@ -230,6 +241,8 @@ void V3Heist::stopTimer() {
   KillTimer(nullptr, winTimer);
   for (int i = 0; i < kV3MaxTimers; i++) if (gV3Timers[i].o == this) { gV3Timers[i].o = nullptr; gV3Timers[i].id = 0; }
   winTimer = 0;
+#elif defined(__APPLE__)
+  if (macTimer) { CFRunLoopTimerInvalidate(macTimer); CFRelease(macTimer); macTimer = nullptr; }
 #else
   if (!loop) return;
   loop->lpVtbl->unregisterTimer(loop, (Steinberg_Linux_ITimerHandler*)&timer);
@@ -327,7 +340,7 @@ static tresult V3CALL V3Initialize(void* self, Steinberg_FUnknown* context) {
       if (app->lpVtbl->getName(app, nm) == Steinberg_kResultOk) V3Ascii(o->hostName, sizeof o->hostName, nm);
       app->lpVtbl->release(app);
     }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
     Steinberg_Linux_IRunLoop* rl = nullptr;   // some hosts give the run loop here: the timer runs with the editor closed too
     if (context->lpVtbl->queryInterface(context, Steinberg_Linux_IRunLoop_iid, (void**)&rl) == Steinberg_kResultOk && rl) o->loop = rl;
 #endif
@@ -799,6 +812,8 @@ static Steinberg_uint32 V3CALL V3ViewRelease(void* self) {
 }
 #ifdef _WIN32
 static const char* const kV3Platform = "HWND";
+#elif defined(__APPLE__)
+static const char* const kV3Platform = "NSView";
 #else
 static const char* const kV3Platform = "X11EmbedWindowID";
 #endif
@@ -808,7 +823,7 @@ static tresult V3CALL V3ViewAttached(void* self, void* parent, Steinberg_FIDStri
   V3Heist* o = v->o;
   if (!parent || !type || strcmp(type, kV3Platform) || !o->p || !o->p->editor) return Steinberg_kResultFalse;
   HeistLog("Heist %d.%d window opened in %s - VST3", HEIST_VER_MAJOR, HEIST_VER_MINOR, o->hostName[0] ? o->hostName : "?");
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
   if (!o->loop && v->frame) {   // (Linux) the run loop that drives the editor and the timer
     Steinberg_Linux_IRunLoop* rl = nullptr;
     if (v->frame->lpVtbl->queryInterface(v->frame, Steinberg_Linux_IRunLoop_iid, (void**)&rl) == Steinberg_kResultOk && rl) {
@@ -826,7 +841,7 @@ static tresult V3CALL V3ViewAttached(void* self, void* parent, Steinberg_FIDStri
   if (!opened) {
     v->attached = false;
     o->viewOpen = false;
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
     if (o->loopFromView) o->stopTimer();
 #endif
     return Steinberg_kResultFalse;
@@ -842,7 +857,7 @@ static tresult V3CALL V3ViewRemoved(void* self) {
   o->viewOpen = false;
   o->tick();   // (the editor's last edits - an end edit - reach the host before the timer may go)
   V3EndGestures(o);
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
   if (o->loopFromView) o->stopTimer();   // (the run loop came with this view)
 #endif
   return Steinberg_kResultOk;
@@ -953,6 +968,9 @@ V3_EXPORT Steinberg_IPluginFactory* GetPluginFactory() { return (Steinberg_IPlug
 #ifdef _WIN32
 V3_EXPORT bool InitDll() { return true; }
 V3_EXPORT bool ExitDll() { return true; }
+#elif defined(__APPLE__)
+V3_EXPORT bool bundleEntry(CFBundleRef) { return true; }
+V3_EXPORT bool bundleExit() { return true; }
 #else
 V3_EXPORT bool ModuleEntry(void*) { return true; }
 V3_EXPORT bool ModuleExit() { return true; }
