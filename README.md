@@ -77,7 +77,17 @@ for normal use. [Apple’s guide to file and folder permissions](https://support
 
 Install the Apple Command Line Tools, then run `./build_mac.sh` from the checkout.
 The script compiles and ad hoc signs both bundles in `build/mac/`. Copy them into
-the same folders listed above.
+the same folders listed above. Both contain an eight-byte `Contents/PkgInfo`
+file so Finder can present them as packages.
+
+### Package a macOS release
+
+After building, run `./tools/package_mac.sh build/mac path/to/Install.txt build/release`.
+The script stages the bundles and licenses, creates the ZIP with Apple's `ditto`,
+then extracts it and checks package recognition, executables, and signatures.
+Use the printed SHA-256 in the release notes. The script also checks
+`Heist.component` if a future build supplies one. Heist currently ships
+VST3 and CLAP on macOS.
 
 ### Test locally
 

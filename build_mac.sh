@@ -21,8 +21,12 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>$version</string>
 </dict></plist>
 PLIST
+# Finder uses PkgInfo to recognize these plug-in directories as packages.
+# Store the marker as a regular file so strict code signing still passes.
+printf 'BNDL????' > "$bundle/Contents/PkgInfo"
 codesign --force --sign - "$bundle"
 file "$bundle/Contents/MacOS/Heist"
 codesign --verify --strict "$bundle"
 plutil -lint "$bundle/Contents/Info.plist"
 done
+/usr/bin/swift tools/check_mac_bundles.swift build/mac/Heist.vst3 build/mac/Heist.clap
