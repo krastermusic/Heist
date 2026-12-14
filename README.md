@@ -134,4 +134,6 @@ all events across all pad banks and ⇧⌘A to deselect. ⌘C copies, ⌘X cuts 
 the selection, or the whole pattern when nothing is selected.
 
 In the slicer, scroll vertically over the waveform to zoom around the pointer.
-Shift-scroll or swipe horizontally to pan. Zoom leaves slice markers unchanged.
+Swipe horizontally to pan a zoomed waveform. On a Magic Mouse, use one finger
+for either direction. No modifier key is required. Shift-scroll also pans on a
+single-axis wheel. Zoom leaves slice markers unchanged.

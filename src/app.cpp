@@ -15353,7 +15353,9 @@ bool App::numBox(u32 id, Rect r, double* v, double step, double mn, double mx, c
 // diagonal gestures so small sideways movements don't interrupt a zoom.
 static void SlicerWheel(const Input& in, Rect wave, double& a, double& b) {
   double width = b - a;
-  if (!in.shift && in.wheel && fabs(in.wheel) >= fabs(in.hwheel)) {
+  bool vertical = in.slicerAxis == Input::AxisZoom ||
+                  (in.slicerAxis == Input::AxisAuto && fabs(in.wheel) >= fabs(in.hwheel));
+  if (vertical && !in.shift) {
     double fraction = Clamp(double(in.mx - wave.x) / wave.w, 0.0, 1.0);
     double anchor = a + fraction * width;
     double delta = Clamp(in.wheel * in.waveWheelScale, -3.f, 3.f);
@@ -15361,7 +15363,7 @@ static void SlicerWheel(const Input& in, Rect wave, double& a, double& b) {
     width = Clamp(width * pow(1.15, -delta), 0.002, 1.0);
     a = anchor - fraction * width;
   } else {
-    double scroll = fabs(in.hwheel) > fabs(in.wheel) ? in.hwheel : -in.wheel;
+    double scroll = vertical ? -in.wheel : in.hwheel;
     a += scroll * width * 0.1;
   }
   a = Clamp(a, 0.0, 1.0 - width);
