@@ -4,6 +4,9 @@
 
 The ZIP includes native ARM64 VST3 and CLAP bundles, installation instructions,
 and license notices. Both bundles are ad hoc signed and have no Apple notarization.
+The VST3 has been tested in Ableton Live 12.4.7. The CLAP bundle uses the same source
+code and passed an automated smoke test, but has not been tested in a DAW.
+
 See [installation and troubleshooting](#install-on-macos) and the
 [release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos).
 
