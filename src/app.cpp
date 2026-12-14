@@ -1,5 +1,6 @@
 // Heist editor - classic layout, DAW-style pattern grid, themed.
 #include <atomic>
+#include <initializer_list>
 #include "app.h"
 #include "icons3d.h"
 #include <ctype.h>
@@ -1149,6 +1150,13 @@ void App::caption(int x0, int x1, int y, const char* t) {
   else cv.textBox(FONT_SMALL, Rect(x0, y, x1 - x0, 13), t, Col.caption, ALIGN_CENTER);
 }
 
+static constexpr float kHertzTracking = 0.9f;
+
+static void HertzHeading(Canvas& cv, int centre, int y, const char* title, u32 ink) {
+  const float width = cv.textWidth(FONT_TITLE, title, kHertzTracking);
+  cv.text(FONT_TITLE, centre - width * 0.5f - 1.f, y, title, ink, 0.22f, kHertzTracking);
+}
+
 void App::section(int x0, int x1, const char* title, bool enabled) {
   if (Col.hstyle) {   // classic: a 20 px grey header, a 1 px darker line down the section's right edge
     struct S { const char* t; int a, b; } tab[9] = {{"SETUP", 438, 532}, {"MIX", 540, 593}, {"TUNING", 601, 699}, {"FILTER", 707, 820},
@@ -1161,7 +1169,14 @@ void App::section(int x0, int x1, const char* title, bool enabled) {
     cv.fill(Rect(ha, 625, hb - ha + 1, 20), Col.sectionHead);
     if (Col.decor == DECOR_ARCADE) ArcadeHead(cv, Rect(ha, 625, hb - ha + 1, 20));
     cv.fill(Rect(hb + 1, 625, 1, 164), MixColor(Col.panel, 0xFF000000, 0.25f));
-    cv.textBox(FONT_NORMAL, Rect(ha, 625, hb - ha + 1, 20), title, enabled ? Col.sectionHeadText : MixColor(Col.sectionHeadText, Col.sectionHead, 0.45f), ALIGN_CENTER);
+    const u32 ink = enabled ? Col.sectionHeadText : MixColor(Col.sectionHeadText, Col.sectionHead, 0.45f);
+    if (Col.hertz) {
+      cv.pushClip(Rect(ha, 625, hb - ha + 1, 20));
+      HertzHeading(cv, (ha + hb) / 2, 628, title, ink);
+      cv.popClip();
+    } else {
+      cv.textBox(FONT_NORMAL, Rect(ha, 625, hb - ha + 1, 20), title, ink, ALIGN_CENTER);
+    }
     return;
   }
   cv.fill(Rect(x0, SEC_Y, x1 - x0, SEC_B - SEC_Y), Col.sectionBg);
@@ -1218,14 +1233,21 @@ bool App::knob(u32 id, int cx, int cy, int size, const char* label, float* v, fl
   bool changed = ui.knob(id, cx, cy, nullptr, v, mn, mx, def, bipolar, fmt, curve, size);
   Col.accent = sa;
   Col.accentHi = sh;
-  bool show = !Col.hstyle && (ui.active == id || ui.hot == id);   // classic keeps the caption (the tooltip shows the value)
+  bool show = (!Col.hstyle || Col.hertz) && (ui.active == id || ui.hot == id);   // classic keeps the caption (the tooltip shows the value)
   char buf[32];
   if (show) fmt(*v, buf);
   if (Col.hstyle) {   // classic: labels tuck under the halo; the big knobs' labels are light and overlap it
     bool big = size >= 50 && !gPlainBig;
     Rect cb = CapBox(cx, cy, size, big);
     cb.y += ui.knobLabDy;   // (9.88)
-    cv.textBox(gCapFont, cb, show ? buf : label, show ? Col.text : big ? Col.bigKnobText : Col.caption, ALIGN_CENTER);
+    if (Col.hertz && show) {
+      const int width = Min(cb.w, (int)ceilf(cv.textWidth(FONT_CAP, buf)) + 8);
+      const Rect badge(cx - width / 2, cb.y + 1, width, cb.h - 2);
+      cv.rrect(badge, 2.f, Col.accent);
+      cv.textBox(FONT_CAP, badge, buf, Col.inkLight, ALIGN_CENTER);
+    } else {
+      cv.textBox(gCapFont, cb, show ? buf : label, show ? Col.text : big ? Col.bigKnobText : Col.caption, ALIGN_CENTER);
+    }
     return changed;
   }
   cv.textBox(FONT_SMALL, Rect(cx - 36, cy + size / 2 + 1, 72, 13), show ? buf : label, show ? Col.text : Col.caption, ALIGN_CENTER);
@@ -1242,6 +1264,16 @@ void App::knobValueTip(u32 id, Rect at, const char* text, bool wheelTip) {
   hint.has = true;
   if (drag) tipNow = true;
   else if (wheelTip && in.wheel != 0 && ui.hot == id) tipSoon = true;
+}
+
+static void HertzFaderTick(Canvas& cv, int x, int y, int width, u32 ink) {
+  cv.hline(x - width / 2, x - width / 2 + width, y, ink);
+}
+
+static void HertzFaderThumb(Canvas& cv, int x, int y, int width, int height, bool enabled, bool hot) {
+  const u32 fill = !enabled ? Col.lineHi : hot ? Col.menuInkHover : Col.accent;
+  cv.rrect(Rect(x - width / 2, y - height / 2, width, height), 2.f, fill);
+  HertzFaderTick(cv, x, y, width - 6, Col.inkLight);
 }
 
 bool App::vslider(u32 id, Rect r, float* v, float mn, float mx, float def, float curve, const char* label, void (*fmt)(float, char*),
@@ -1274,6 +1306,33 @@ bool App::vslider(u32 id, Rect r, float* v, float mn, float mx, float def, float
     if (Col.decor == DECOR_HEAT) { bool lit = ui.active == id || h; HeatSlider(cv, r, secLoaded || lit ? Clamp(toN(*v), 0.f, 1.f) : -1.f, lit); if (lit) { char buf[32]; fmt(*v, buf); hint = buf; tipNow = ui.active == id; } return *v != old; }
     if (Col.decor == DECOR_BRICKS) { bool lit = ui.active == id || h; BricksSlider(cv, r, secLoaded || lit ? Clamp(toN(*v), 0.f, 1.f) : -1.f, lit, kc); if (lit) { char buf[32]; fmt(*v, buf); hint = buf; tipNow = ui.active == id; } return *v != old; }
     if (Col.decor == DECOR_ARCADE) { bool lit = ui.active == id || h; ArcadeSlider(cv, r, secLoaded || lit ? Clamp(toN(*v), 0.f, 1.f) : -1.f, lit, kc); if (lit) { char buf[32]; fmt(*v, buf); hint = buf; tipNow = ui.active == id; } return *v != old; }
+    if (Col.hertz) {
+      const bool lit = ui.active == id || h;
+      const bool available = enabled && secLoaded;
+      const u32 track = available ? Col.textDim : Col.lineHi;
+      const int x = r.x + r.w / 2, top = r.y + 7, bottom = r.b() - 7;
+      cv.vline(x, top, bottom + 1, track);
+      for (int tick = 0; tick <= 4; ++tick) {
+        const int y = top + (bottom - top) * tick / 4;
+        HertzFaderTick(cv, x, y, tick % 2 == 0 ? 9 : 5, track);
+      }
+      const int y = bottom - (int)lroundf(Clamp(toN(*v), 0.f, 1.f) * (bottom - top));
+      HertzFaderThumb(cv, x, y, 15, 11, available, lit);
+      if (lit) { char buf[32]; fmt(*v, buf); hint = buf; tipNow = ui.active == id; }
+      return *v != old;
+    }
+    if (Col.flatControls) {
+      const bool lit = ui.active == id || h;
+      const bool available = enabled && secLoaded;
+      const u32 track = available ? Col.knobBody : Col.lineHi;
+      const u32 thumb = lit ? Col.menuInkHover : available ? Col.accent : Col.lineHi;
+      const int y = r.b() - 7 - (int)lroundf(Clamp(toN(*v), 0.f, 1.f) * (r.h - 14));
+      cv.fill(Rect(r.x + r.w / 2 - 1, r.y, 3, r.h), track);
+      cv.rrect(Rect(r.x, y - 6, r.w, 12), 2.f, thumb);
+      cv.hline(r.x + 3, r.r() - 3, y, Col.inkLight);
+      if (lit) { char buf[32]; fmt(*v, buf); hint = buf; tipNow = ui.active == id; }
+      return *v != old;
+    }
     cv.fill(r, Col.knobBody);
     if (secLoaded || ui.active == id || h) {
       float n = Clamp(toN(*v), 0.f, 1.f);
@@ -3083,7 +3142,8 @@ static Str FmtBytes(double b) {
 }
 
 void App::drawTopLeftMain() {
-  globeMark();
+  if (!Col.hertz) globeMark();
+  Shift header(*this, Col.hertz ? -50 : 0);
   // master level: a slim track with a ring handle; the output level lights the track below the handle
   static const u32 idMaster = HashId("master");
   float m = p->params[PARAM_MASTER];
@@ -3109,14 +3169,26 @@ void App::drawTopLeftMain() {
   if (mh && in.wheel != 0) { m = Clamp(m + in.wheel * 0.02f, 0.f, 1.f); p->automate(PARAM_MASTER, m); }
   if (was && ui.active != idMaster) p->endEdit(PARAM_MASTER);
   float hy = Clamp(52.5f - m * span, 15.f, 52.5f);
-  cv.fill(Rect(67, 9, 4, 50), Col.raised);
+  if (Col.hertz) {
+    cv.vline(69, 15, 54, Col.textDim);
+    for (int db : {-36, -18, -6, 0, 6}) {
+      const int y = (int)lroundf(Clamp(52.5f - FaderDbToPos((float)db, 2.f) * span, 15.f, 52.5f));
+      HertzFaderTick(cv, 69, y, db == 0 ? 9 : 5, Col.textDim);
+    }
+  } else {
+    cv.fill(Rect(67, 9, 4, 50), Col.flatControls ? Col.lineHi : Col.raised);
+  }
   float lv = Clamp((GainToDb(Max(meter[0], meter[1])) + 48.f) / 54.f, 0.f, 1.f);
   if (lv > 0) {
     int top = 58 - (int)(lv * 49);
-    cv.fill(Rect(67, top, 4, 59 - top), GainToDb(Max(meter[0], meter[1])) > -0.1f ? Col.bad : MixColor(Col.raised, Col.accent, 0.55f));
+    cv.fill(Rect(Col.hertz ? 60 : 67, top, Col.hertz ? 2 : 4, 59 - top), GainToDb(Max(meter[0], meter[1])) > -0.1f ? Col.bad : MixColor(Col.raised, Col.accent, 0.55f));
   }
-  cv.circle(69.f, hy, 6.f, ui.active == idMaster || mh ? Col.text : StyleTag(Col.panel, 2));
-  cv.circle(69.f, hy, 4.f, Col.topBg);
+  if (Col.hertz) {
+    HertzFaderThumb(cv, 69, (int)lroundf(hy), 13, 9, true, ui.active == idMaster || mh);
+  } else {
+    cv.circle(69.f, hy, 6.f, Col.flatControls || ui.active == idMaster || mh ? Col.text : StyleTag(Col.panel, 2));
+    cv.circle(69.f, hy, 4.f, Col.topBg);
+  }
   // menus: File, Tools (themes live here), Help
   static const u32 idThemeMenu = HashId("menu.theme"), idHelp = HashId("menu.help"), idFile = HashId("menu.file");
   struct M { const char* n; int x, tx; } menus[3] = {{"File", 82, 103}, {"Tools", 124, 155}, {"Help", 176, 204}};
@@ -3142,6 +3214,25 @@ void App::drawTopLeftMain() {
   (void)idFile;
   themeMenuResult(idThemeMenu);
   helpMenuResult(idHelp);
+  // Direct access without opening Preferences. Retain the original Tools menu.
+  const u32 skinId = HashId("menu.skin");
+  Rect skin(220, 6, Col.hertz ? 66 : 57, 16);
+  bool over = ui.mouseIn(skin);
+  u32 ink = over || (ui.menu.open && ui.menu.owner == skinId) ? Col.accent : Col.icon;
+  cv.text(Col.hertz ? FONT_SMALL : FONT_NORMAL, 223, 7, Col.hertz ? "Skin · Hertz" : "Skin", ink);
+  SmallDownTri(cv, Col.hertz ? 281 : 255, 13, ink);
+  if (over) hint = kThemeNames[settings.theme];
+  if (over && in.pressed[0]) {
+    static char labels[THEME_COUNT][48];
+    static const char* items[THEME_COUNT];
+    for (int i = 0; i < THEME_COUNT; ++i) {
+      snprintf(labels[i], sizeof labels[i], "%s%s", i == settings.theme ? "\x02" : "", kThemeNames[i]);
+      items[i] = labels[i];
+    }
+    ui.openMenu(skinId, skin.x, 21, items, THEME_COUNT);
+    ui.menu.tickRoom = true;
+  }
+  int choice = ui.menuResult(skinId);
   // info box: preset and kit, tempo and memory
   Rect ib(80, 24, 200, 35);
   GBox(cv, ib, StyleTag(Col.infoBg, 2), Col.topBg);   // the preset box (coloured in some styles)
@@ -3198,6 +3289,12 @@ void App::drawTopLeftMain() {
     }
     if (midiOn || stealOn || audioBad) animNext = true;   // (they go out again)
   }
+  if (choice >= 0 && choice < THEME_COUNT && choice != settings.theme) {
+    settings.theme = choice;
+    SetTheme(choice);
+    settings.save();
+    firstFrame = true;
+  }
 }
 
 
@@ -3214,7 +3311,10 @@ struct EdgePen {
 };
 // kind: 0 play 1 stop 2 record 3 retro 4 undo 5 redo 6 gear 7 metronome 8 MIDI learn 9 loop 10 to start 11 panic; r = the button
 static void TrIcon(Canvas& cv, int kind, Rect r, u32 c, u32 bg) {
-  EdgePen e{cv, (float)r.x, (float)r.y};
+  float iconOffset = 0.f;
+  if (kind == 0 || kind == 2 || kind == 3 || kind == 7 || kind == 8) iconOffset = (r.w - 36) * 0.5f;
+  else if (kind == 4 || kind == 5) iconOffset = (r.w - 31) * 0.5f;
+  EdgePen e{cv, r.x + iconOffset, (float)r.y};
   float cx = r.w * 0.5f;
   switch (kind) {
     case 0: e.tri(12, 6, 12, 18, 24, 12, c); break;
@@ -3298,12 +3398,18 @@ void App::drawTransportMain() {
     bool down = h && in.down[0];
     GBox(cv, r, down ? MixColor(c, 0xFF000000, 0.2f) : (h ? MixColor(c, 0xFFFFFFFF, 0.07f) : c), Col.topBg);
   };
-  const int y1 = 9, y2 = 35, bh = 24;
+  // The engines move by half the width change while the transport stays right aligned.
+  // Leave a gap between the last engine's M / Power / S buttons and the first transport button.
+  constexpr int rowStart = 1017;
+  constexpr int lastEngineRight = 439 + (Plugin::kEngines - 1) * ENG_DX + 33 + 7;
+  const bool oneRow = Col.flatControls && rowStart + gExtWin >= lastEngineRight + gExtWin / 2 + 12;
+  const int y1 = oneRow ? (TOP_H - 24) / 2 : 9, y2 = oneRow ? y1 : 35, bh = 24;
   // play
-  Rect play(1145, y1, 36, bh);
+  Rect play(oneRow ? rowStart : 1145, y1, oneRow ? 24 : 36, bh);
   bool ph = ui.mouseIn(play);
   // 9.53 (as designed, classic style): a lighter steel blue, dark icons; Record / Retro a raspberry red
-  const u32 playC = Col.hstyle ? 0xFF577B96 : Col.engineBg, recC = Col.hstyle ? 0xFF8F2345 : Col.recBtn;
+  const u32 playC = Col.flatControls ? Col.raised : Col.hstyle ? 0xFF577B96 : Col.engineBg;
+  const u32 recC = Col.flatControls ? Col.recBtn : Col.hstyle ? 0xFF8F2345 : Col.recBtn;
   const u32 trIc = Col.decor == DECOR_HEAT ? 0xFFEDEAE6 : Col.hstyle ? 0xFF1A1A1A : Col.text;
   box(play, runOn ? Col.accent : playC, ph);
   TrIcon(cv, 0, play, runOn ? Col.onAccent : trIc, playC);   // 9.53: the play arrow stays, lit while running (as designed)
@@ -3322,7 +3428,7 @@ void App::drawTransportMain() {
     } else AtomicStore(&p->internalPlay, !internalOn);
   }
   // record, retro record
-  Rect rec(1183, y1, 36, bh), lrec(1221, y1, 36, bh);
+  Rect rec(oneRow ? 1042 : 1183, y1, play.w, bh), lrec(oneRow ? 1067 : 1221, y1, play.w, bh);
   bool rh = ui.mouseIn(rec), lh = ui.mouseIn(lrec);
   u32 recOnC = Col.hstyle ? 0xFFF6195C : MixColor(Col.recBtn, 0xFFFF3030, 0.55f);
   box(rec, p->recOn ? recOnC : recC, rh);
@@ -3344,7 +3450,7 @@ void App::drawTransportMain() {
     }
   }
   // song mode
-  Rect songB(1262, y1, 50, bh);
+  Rect songB(oneRow ? 1095 : 1262, y1, oneRow ? 40 : 50, bh);
   bool sh = ui.mouseIn(songB);
   box(songB, p->song.on ? Col.accent : Col.infoBg, sh);
   cv.textBox(FONT_NORMAL, songB, "Song", p->song.on ? Col.onAccent : ic, ALIGN_CENTER);
@@ -3355,15 +3461,18 @@ void App::drawTransportMain() {
   static const u32 idHist = HashId("tr.hist");
   for (int row = 0; row < 2; row++) {
     int y = row ? y2 : y1;
-    Rect all(1317, y, 49, bh), main(1317, y, 31, bh), hist(1349, y, 17, bh);
+    const int x = oneRow ? 1267 + row * 38 : 1317;
+    const int mainWidth = oneRow ? 22 : 31, historyWidth = oneRow ? 13 : 17;
+    Rect all(x, y, mainWidth + historyWidth + 1, bh);
+    Rect main(x, y, mainWidth, bh), hist(main.r() + 1, y, historyWidth, bh);
     bool mh = ui.mouseIn(main), hh = ui.mouseIn(hist);
     bool can = row ? canRedo() : canUndo();
     GBox(cv, all, Col.infoBg, Col.topBg);
     if (mh && can) cv.fill(Rect(main.x + 1, y + 1, main.w - 1, bh - 2), MixColor(Col.infoBg, 0xFFFFFFFF, 0.07f));
     if (hh) cv.fill(Rect(hist.x, y + 1, hist.w - 1, bh - 2), MixColor(Col.infoBg, 0xFFFFFFFF, 0.07f));
-    cv.fill(Rect(1348, y, 1, bh), Col.topBg);
+    cv.fill(Rect(main.r(), y, 1, bh), Col.topBg);
     TrIcon(cv, row ? 5 : 4, main, ic, Col.infoBg);
-    SmallDownTri(cv, hist.x + 5.f, y + 10.f, ic);   // 9.61 (as designed): the history drop-down's arrow (not a square)
+    SmallDownTri(cv, hist.x + (hist.w - 7) * 0.5f, y + 10.f, ic);   // 9.61 (as designed): the history drop-down's arrow (not a square)
     if (mh) hint = row ? "Redo previous action" : "Undo previous action";
     if (hh) hint = row ? "Show redo history" : "Show undo history";
     refLearn(row ? "Redo" : "Undo", "G", MAPTYPE_TRIGGER);
@@ -3382,7 +3491,7 @@ void App::drawTransportMain() {
   if (hr >= 0) for (int k = 0; k <= hr; k++) { if (ui.menu.tag) redo(); else undo(); }
   // gear: transport options
   static const u32 idGear = HashId("tr.gear");
-  Rect gear(1369, y1, 24, bh);
+  Rect gear(oneRow ? 1343 : 1369, y1, 24, bh);
   bool gh = ui.mouseIn(gear);
   box(gear, Col.infoBg, gh);
   if (p->learnOn && Col.hstyle) cv.textBox(FONT_NORMAL, gear, "MV", ic, ALIGN_CENTER);   // 10.19 (as designed): Learn shows its MV (metronome volume) here
@@ -3444,8 +3553,11 @@ void App::drawTransportMain() {
   else if (gr == 10) { settings.metroRecOnly = !settings.metroRecOnly; settings.save(); }
   else if (gr == 11) { settings.waitMidi = !settings.waitMidi; settings.save(); }
   else if (gr >= 16 && gr < 48) { settings.metroOut = gr - 16; p->prefs.metroOut = settings.metroOut; settings.save(); }
-  // second row
-  struct B { int x, w, icon; } row2[5] = {{1145, 36, 7}, {1183, 36, -1}, {1221, 36, 8}, {1262, 24, 9}, {1288, 24, 10}};
+  // Metronome, quantize, MIDI Learn, loop and restart.
+  struct B { int x, w, icon; };
+  static const B stacked[5] = {{1145, 36, 7}, {1183, 36, -1}, {1221, 36, 8}, {1262, 24, 9}, {1288, 24, 10}};
+  static const B inlineButtons[5] = {{1190, 24, 7}, {1215, 24, -1}, {1240, 24, 8}, {1138, 24, 9}, {1163, 24, 10}};
+  const B* row2 = oneRow ? inlineButtons : stacked;
   for (int k = 0; k < 5; k++) {
     Rect r(row2[k].x, y2, row2[k].w, bh);
     bool h = ui.mouseIn(r);
@@ -3624,9 +3736,18 @@ void App::drawTop() {
       u32 ringC = on ? MixColor(Col.accent, 0xFFFFFFFF, 0.45f * lv) : MixColor(Col.engineBg, Col.accent, Max(playing ? 0.3f : 0.f, lv));
       if (Col.decor == DECOR_BRICKS) { disc = on ? Col.rowPal[i % 8] : MixColor(Col.rowPal[i % 8], Col.topBg, 0.45f); if (!p->seqs[i].power && !on) disc = MixColor(disc, Col.topBg, 0.8f); if (eh) disc = MixColor(disc, 0xFFFFFFFF, 0.2f); if (on) ringC = 0xFFFFFFFF; }
       if (fl > 0) { disc = MixColor(disc, 0xFFEDF1F2, Min(1.f, fl)); }
-      cv.circle(gx, gy, 20.f, disc);   // smooth edges (classic on Windows; Wine draws it without anti-aliasing)
-      cv.ring(gx, gy, 23.f, 2.f, ringC);
-      cv.textBox(p->engName[i][0] ? FONT_SMALL : FONT_BOLD, Rect((int)gx - 19, 25, 38, 16), nm, on && Col.decor ? Col.onAccent : Col.decor && !p->seqs[i].power ? (Col.decor == DECOR_BRICKS ? 0xFF9AA2B5 : 0xFF6A6E7C) : MixColor(Col.text, Col.onAccent, Min(1.f, fl)), ALIGN_CENTER);
+      if (Col.flatControls) {
+        cv.rrect(er, 2.f, disc);
+        cv.fill(Rect(er.x, er.b() - 3, er.w, 3), ringC);
+        if (Col.hertz && !p->engName[i][0])
+          HertzHeading(cv, er.x + er.w / 2, er.y + (er.h - 14) / 2, nm, Col.engineText);
+        else
+          cv.textBox(p->engName[i][0] ? FONT_SMALL : FONT_NORMAL, er, nm, Col.engineText, ALIGN_CENTER);
+      } else {
+        cv.circle(gx, gy, 20.f, disc);   // smooth edges (classic on Windows; Wine draws it without anti-aliasing)
+        cv.ring(gx, gy, 23.f, 2.f, ringC);
+        cv.textBox(p->engName[i][0] ? FONT_SMALL : FONT_BOLD, Rect((int)gx - 19, 25, 38, 16), nm, on && Col.decor ? Col.onAccent : Col.decor && !p->seqs[i].power ? (Col.decor == DECOR_BRICKS ? 0xFF9AA2B5 : 0xFF6A6E7C) : MixColor(Col.text, Col.onAccent, Min(1.f, fl)), ALIGN_CENTER);
+      }
     } else {
     cv.circle(cx, cy, (float)ENG_R + 2, MixColor(Col.engineRing, Col.accentHi, Max(playing ? 0.4f : 0.f, lv)));
     cv.circle(cx, cy, (float)ENG_R, on ? Col.accent : (eh ? MixColor(Col.engineBg, Col.accent, 0.3f) : Col.engineBg));
@@ -3760,20 +3881,28 @@ void App::drawTop() {
 // ---------------------------------------------------------------- tabs
 // the classic tabs: small bold capitals, the active one a light block from 2 px under the bar's top
 static void TabLook(Canvas& cv, Ui& ui, Input& in, int centre, const char* name, bool on, int fixL = -1, int fixR = -1) {
-  float tw = cv.textWidth(FONT_TAB, name);
+  int font = Col.hertz ? FONT_TITLE : Col.flatControls ? FONT_SMALL : FONT_TAB;
+  float tw = cv.textWidth(font, name, Col.hertz ? kHertzTracking : 0.f);
   int l = fixL >= 0 ? fixL : centre - (int)(tw * 0.5f) - 10, r = fixR >= 0 ? fixR : centre + (int)(tw * 0.5f) + 10;
   Rect t(l, TAB_Y + 2, r - l + 1, TAB_H - 2);
   bool h = ui.mouseIn(t);
+  if (Col.hertz) {
+    if (on) cv.fill(t, Col.tabActive);
+    cv.pushClip(t);
+    HertzHeading(cv, centre, TAB_Y + 4, name, on ? Col.tabTextActive : h ? Col.accent : Col.tabText);
+    cv.popClip();
+    return;
+  }
   if (on) cv.fill(t, Col.tabActive);
   if (on && Col.decor == DECOR_ARCADE) ArcadeTab(cv, t);
   if (h && !on && Col.readGuard) {   // (10.23, Bricks / Arcade: the hover a tint away from the words' ink - the words stay readable)
     const bool lightInk = InkOn(Col.tabBg) == Col.inkLight;
     cv.fill(t, MixColor(Col.tabBg, lightInk ? 0xFF000000 : 0xFFFFFFFF, 0.2f));
-    cv.text(FONT_TAB, centre - tw * 0.5f, TAB_Y + 6, name, InkOn(Col.tabBg));
+    cv.text(font, centre - tw * 0.5f, TAB_Y + 6, name, InkOn(Col.tabBg));
     (void)in;
     return;
   }
-  cv.text(FONT_TAB, centre - tw * 0.5f, TAB_Y + 6, name, on ? (Col.soft ? Col.tabTextActive : Col.topBg) : (h ? Col.accent : (Col.soft ? Col.tabText : Col.tabActive)));
+  cv.text(font, centre - tw * 0.5f, TAB_Y + 6, name, on ? (Col.soft ? Col.tabTextActive : Col.topBg) : (h ? Col.accent : (Col.soft ? Col.tabText : Col.tabActive)));
   (void)in;
 }
 
@@ -3812,7 +3941,7 @@ void App::drawRightTabs() {
     for (int i = 0; i < 7; i++) {
       int c = cx[i] + (i == 6 ? gExtW : 0);   // MAPPING stays at the right
       TabLook(cv, ui, in, c, names[i], rightTab == i, i == 0 ? 323 : -1, i == 0 ? 387 : -1);
-      float tw = cv.textWidth(FONT_TAB, names[i]);
+      float tw = cv.textWidth(Col.hertz ? FONT_TITLE : Col.flatControls ? FONT_SMALL : FONT_TAB, names[i], Col.hertz ? kHertzTracking : 0.f);
       Rect hr(c - (int)(tw * 0.5f) - 10, TAB_Y, (int)tw + 20, TAB_H);
       static const char* const kRt[7] = {"Pattern", "Layer Mixer", "Pad Mixer", "Global Mixer", "Scenes", "Song", "Mapping"};
       refLearn(kRt[i], "P", MAPTYPE_TRIGGER);
@@ -7858,7 +7987,9 @@ void App::drawPadBankIn() {
       else cv.text(FONT_BOLD, (float)r.x + 3, (float)ny + (Col.hstyle ? 2 : 0), nt, pmiss ? Col.bad : tc);
       cv.popClip();
     } else {
-      if (Col.hstyle) cv.textBox(FONT_BOLD, Rect(r.x + 3, r.y + (strip ? (r.h - 5) / 2 - 8 : (r.h - 16) / 2), r.w - 6, 16), Str::fmt("%d", pad + 1).c(), Col.decor == DECOR_BRICKS || Col.decor == DECOR_ARCADE ? tc : isSel ? Col.text : Col.padText, ALIGN_CENTER);
+      if (Col.flatControls && r.h >= 26)
+        cv.textBox(FONT_NORMAL, Rect(r.x + 6, r.y + 3, r.w - 8, 16), Str::fmt("%d", pad + 1).c(), tc);
+      else if (Col.hstyle) cv.textBox(FONT_BOLD, Rect(r.x + 3, r.y + (strip ? (r.h - 5) / 2 - 8 : (r.h - 16) / 2), r.w - 6, 16), Str::fmt("%d", pad + 1).c(), Col.decor == DECOR_BRICKS || Col.decor == DECOR_ARCADE ? tc : isSel ? Col.text : Col.padText, ALIGN_CENTER);
       else cv.textBox(FONT_BOLD, Rect(r.x + 3, r.y + 7, r.w - 6, 16), Str::fmt("%d", pad + 1).c(), isSel ? tc : MixColor(tc, bg, 0.3f), ALIGN_CENTER);
     }
     // layer strip: 8 slots, the first is the pad's sample
@@ -11543,6 +11674,20 @@ void App::nudge(int dir, int onlyRow) {
 // 9.88 (measured): dragging an event up / down (or painting, then up / down) runs through a graph's whole
 // range in this many pixels - 1.5 px a velocity step
 static const float kDragEditPx = 190.f;
+
+static void PatternButtonFace(Canvas& cv, Rect r, bool hover) {
+  const u32 face = hover ? MixColor(Col.raised, Col.accent, 0.4f) : Col.raised;
+  cv.rrect(r, 2.f, face);
+  cv.rrectStroke(r, 2.f, 1.f, Col.lineHi);
+}
+
+static void PatternZoomButton(Canvas& cv, Rect r, bool hover, bool plus) {
+  PatternButtonFace(cv, r, hover);
+  const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+  cv.fill(Rect(x - 4, y - 1, 8, 2), Col.text);
+  if (plus) cv.fill(Rect(x - 1, y - 4, 2, 8), Col.text);
+}
+
 void App::drawGrid() {
   Engine& e = p->E();
   Sequencer& sq = p->S();
@@ -11721,7 +11866,8 @@ void App::drawGrid() {
     const int lk0 = LockColX(single);
     Rect nameR(tx, y, lk0 - 2 - tx, RH - 1);   // (10.59: up to the Ptn / Snd locks)
     cv.pushClip(nameR);
-    cv.textBox(FONT_SMALL, Rect(tx, y - 1, nameR.w + 40, RH), rmiss ? Str::fmt("P%d missing", pad + 1).c() : PadTitle(pd, pad),
+    const int nameFont = Col.flatControls && RH >= 15 ? FONT_NORMAL : FONT_SMALL;
+    cv.textBox(nameFont, Rect(tx, y - 1, nameR.w + 40, RH), rmiss ? Str::fmt("P%d missing", pad + 1).c() : PadTitle(pd, pad),
                rmiss ? Col.bad : (Col.rowTint && rn && Col.decor != DECOR_BRICKS ? (Col.decor == DECOR_ARCADE ? MixColor(RowColor(pad), 0xFFFFFFFF, 0.5f) : RowColor(pad)) : Col.labText));
     cv.popClip();
     // 9.74 (as designed): a colour label is a small bar at the left of the name (and tints the steps, below)
@@ -12205,7 +12351,9 @@ void App::drawGrid() {
   cv.popClip();
   // vertical scroll bar and zoom at the right
   {
-    int tx = SX + SW + 11, ty0 = GRID_Y + 2, th0 = Max(0, (single ? 323 + gExtH : NAV_Y - 30) - ty0);   // (10.41: none left in a short window)
+    int tx = SX + SW + 11, ty0 = GRID_Y + 2;
+    const int scrollEnd = single ? 323 + gExtH : NAV_Y - (Col.flatControls ? 37 : 30);
+    int th0 = Max(0, scrollEnd - ty0);   // (10.41: none left in a short window)
     int th = maxScroll > 0 ? Max(16, th0 * viewH / Max(1, contentH)) : th0;
     int ty = ty0 + (maxScroll > 0 ? (th0 - th) * rowScroll / maxScroll : 0);
     if (th0 >= 16) cv.rrect((float)tx, (float)ty, 8.f, th - 2.f, 2.f, Col.navThumb);   // (11.21: between sizes a smooth thumb)
@@ -12223,9 +12371,17 @@ void App::drawGrid() {
     }
     int zy = single ? 332 + gExtH : NAV_Y - 18;
     Rect zm(tx, zy - 4, 9, 8), zp(tx - 1, zy + 9, 9, 9);
-    cv.fill(Rect(tx + 1, zy, 4, 1), ui.mouseIn(zm) ? Col.accent : Col.navBtn);
-    cv.fill(Rect(tx - 1, zy + 12, 8, 1), ui.mouseIn(zp) ? Col.accent : Col.navBtn);
-    cv.fill(Rect(tx + 2, zy + 9, 2, 7), ui.mouseIn(zp) ? Col.accent : Col.navBtn);
+    if (Col.flatControls) {
+      const int top = (single ? 325 + gExtH : NAV_Y - 36);
+      zm = Rect(tx, top, 14, 16);
+      zp = Rect(tx, top + 17, 14, 16);
+      PatternZoomButton(cv, zm, ui.mouseIn(zm), false);
+      PatternZoomButton(cv, zp, ui.mouseIn(zp), true);
+    } else {
+      cv.fill(Rect(tx + 1, zy, 4, 1), ui.mouseIn(zm) ? Col.accent : Col.navBtn);
+      cv.fill(Rect(tx - 1, zy + 12, 8, 1), ui.mouseIn(zp) ? Col.accent : Col.navBtn);
+      cv.fill(Rect(tx + 2, zy + 9, 2, 7), ui.mouseIn(zp) ? Col.accent : Col.navBtn);
+    }
     if (ui.mouseIn(zm)) hint = "Zoom out vertically";
     if (ui.mouseIn(zp)) hint = "Zoom in vertically";
     if (ui.mouseIn(zm) && in.pressed[0]) { vZoom = Max(1.f, vZoom / 1.25f); if (vZoom < 1.05f) vZoom = 1; firstFrame = true; }
@@ -12557,12 +12713,27 @@ void App::drawFooter() {
                                             {"Nudge current track right one step"}, {"Nudge (selected steps in) pattern left one step"},
                                             {"Nudge (selected steps in) pattern right one step"}};
     static const int bx[6] = {318, 328, 357, 368, 390, 400};
+    static const int flatButtonX[6] = {316, 332, 350, 366, 384, 400};
     for (int k = 0; k < 6; k++) {
-      Rect b(bx[k] - 2, NAV_Y + 1, 11, 12);
+      Rect b = Col.flatControls ? Rect(flatButtonX[k], NAV_Y - 1, 15, 14) : Rect(bx[k] - 2, NAV_Y + 1, 11, 12);
       bool h = ui.mouseIn(b);
       u32 c = h ? Col.accent : Col.navBtn;
       float x = (float)bx[k], y = NAV_Y + 4.f;
-      if (k == 0) { cv.line(x, y + 4, x + 3.5f, y + 1, 1.2f, c); cv.line(x + 3.5f, y + 1, x + 7, y + 4, 1.2f, c); }
+      if (Col.flatControls) {
+        PatternButtonFace(cv, b, h);
+        const float cx = b.x + 7.5f, cy = b.y + 7.f;
+        const float dir = k % 2 == 0 ? -1.f : 1.f;
+        if (k < 2) {
+          cv.line(cx - 3.5f, cy - dir * 2.f, cx, cy + dir * 2.f, 1.7f, Col.text);
+          cv.line(cx, cy + dir * 2.f, cx + 3.5f, cy - dir * 2.f, 1.7f, Col.text);
+        } else if (k < 4) {
+          cv.line(cx - dir * 2.f, cy - 3.5f, cx + dir * 2.f, cy, 1.7f, Col.text);
+          cv.line(cx + dir * 2.f, cy, cx - dir * 2.f, cy + 3.5f, 1.7f, Col.text);
+        } else {
+          cv.tri(cx - dir * 3.f, cy - 4.f, cx - dir * 3.f, cy + 4.f, cx + dir * 3.5f, cy, Col.text);
+        }
+      }
+      else if (k == 0) { cv.line(x, y + 4, x + 3.5f, y + 1, 1.2f, c); cv.line(x + 3.5f, y + 1, x + 7, y + 4, 1.2f, c); }
       else if (k == 1) { cv.line(x, y + 1, x + 3.5f, y + 4, 1.2f, c); cv.line(x + 3.5f, y + 4, x + 7, y + 1, 1.2f, c); }
       else if (k == 2) { cv.line(x + 4, y - 1, x + 1, y + 2.5f, 1.2f, c); cv.line(x + 1, y + 2.5f, x + 4, y + 6, 1.2f, c); }
       else if (k == 3) { cv.line(x + 1, y - 1, x + 4, y + 2.5f, 1.2f, c); cv.line(x + 4, y + 2.5f, x + 1, y + 6, 1.2f, c); }
@@ -12571,7 +12742,7 @@ void App::drawFooter() {
       if (h) hint = fb[k].tip;
       static const int lx[6] = {318, 331, 353, 366, 388, 401};   // 9.79: learnable (the design's boxes)
       refLearn(fb[k].tip, "E", MAPTYPE_GATED);
-      bool rem = btnRemote(HashId("nav.b", k), Rect(lx[k], NAV_Y + 1, 12, 12), fb[k].tip, true);
+      bool rem = btnRemote(HashId("nav.b", k), Col.flatControls ? b : Rect(lx[k], NAV_Y + 1, 12, 12), fb[k].tip, true);
       if (rem || (h && in.pressed[0])) {
         if (k == 0) p->selPad = Min(63, p->selPad + 1), p->bank = p->selPad / 16;
         else if (k == 1) p->selPad = Max(0, p->selPad - 1), p->bank = p->selPad / 16;
@@ -12592,7 +12763,8 @@ void App::drawFooter() {
     if (ui.mouseIn(repeats)) hint = "Allow the same hit to play more than once when randomising";
     // horizontal scroll bar and zoom
     int fullW = gridFullW(Clamp(p->S().pats[Clamp(p->S().current, 0, Sequencer::kPatterns - 1)].length, 1, Pattern::kMaxSteps));
-    Rect track(732, NAV_Y + 2, SX + SW - 753, 8);
+    const int zoomSpace = Col.flatControls ? 38 : 21;
+    Rect track(732, NAV_Y + 2, SX + SW - 732 - zoomSpace, 8);
     int tw = Max(20, track.w * SW / Max(1, fullW));
     int maxS = Max(0, fullW - SW);
     int tx = track.x + (maxS > 0 ? (track.w - tw) * hScroll / maxS : 0);
@@ -12604,10 +12776,19 @@ void App::drawFooter() {
       else ui.active = 0;
     }
     Rect zm(SX + SW - 16, NAV_Y + 2, 9, 9), zp(SX + SW - 3, NAV_Y + 2, 9, 9);
+    if (Col.flatControls) {
+      zm = Rect(SX + SW - 34, NAV_Y - 1, 16, 14);
+      zp = Rect(SX + SW - 17, NAV_Y - 1, 16, 14);
+    }
     bool zmh = ui.mouseIn(zm), zph = ui.mouseIn(zp);
-    cv.fill(Rect(zm.x + 1, zm.y + 4, 7, 1), zmh ? Col.accent : Col.navBtn);
-    cv.fill(Rect(zp.x + 1, zp.y + 4, 7, 1), zph ? Col.accent : Col.navBtn);
-    cv.fill(Rect(zp.x + 4, zp.y + 1, 1, 7), zph ? Col.accent : Col.navBtn);
+    if (Col.flatControls) {
+      PatternZoomButton(cv, zm, zmh, false);
+      PatternZoomButton(cv, zp, zph, true);
+    } else {
+      cv.fill(Rect(zm.x + 1, zm.y + 4, 7, 1), zmh ? Col.accent : Col.navBtn);
+      cv.fill(Rect(zp.x + 1, zp.y + 4, 7, 1), zph ? Col.accent : Col.navBtn);
+      cv.fill(Rect(zp.x + 4, zp.y + 1, 1, 7), zph ? Col.accent : Col.navBtn);
+    }
     if (zmh && in.pressed[0]) hZoom = Max(1.f, ceilf(hZoom - 0.001f) - 1.f);   // 9.74 (as designed): 1x, 2x, 3x ...
     if (zph && in.pressed[0]) hZoom = Min(8.f, floorf(hZoom + 0.001f) + 1.f);
   }
@@ -12616,7 +12797,8 @@ void App::drawFooter() {
   if (fresh && (rightTab == 0 || Col.hstyle)) {   // (9.80: in its box on every page - the pages run down over that bar now)
     float w = cv.textWidth(FONT_SMALL, p->status.c()) + 16;
     int left = rightTab == 0 ? 732 : RX + 8;
-    Rect m(left, NAV_Y - 1, (int)Min(w, (float)(SX + SW - left - 22)), 15);
+    int zoomSpace = Col.flatControls && rightTab == 0 ? 38 : 22;
+    Rect m(left, NAV_Y - 1, (int)Min(w, (float)(SX + SW - left - zoomSpace)), 15);
     cv.fill(m, Col.tipBg);
     cv.frame(m, Col.tipEdge);
     cv.textBox(FONT_SMALL, Rect(m.x + 6, m.y, m.w - 10, m.h), p->status.c(), Col.tipText);
@@ -13355,6 +13537,7 @@ static u32 WaveGradRaw(int y, int y0, int y1, bool loaded) {
 }
 // 9.69: no stripes in the other styles (a row that is one of the swapped colours swaps like the row next to it)
 static u32 WaveGrad(int y, int y0, int y1, bool loaded) {
+  if (Col.flatControls) return Col.waveBg;
   u32 c = WaveGradRaw(y, y0, y1, loaded);
   // the swapped colour of each row, unless it stands out from the rows around it (a row that is, or is next to, one of the
   // swapped colours): then the middle of those rows'
@@ -13677,7 +13860,7 @@ void App::drawWaveMain() {
         if (fb > fa) cv.fill(Rect(fa, lr.y, fb - fa, lr.h), fadeC);
       }
       // 9.69 (measured): the design draws the envelope as a thin line in its accent blue
-      const u32 envC = Col.hstyle ? 0xFF00A7DF : 0xFF4D4D4D;
+      const u32 envC = Col.hertz ? Col.accent : Col.hstyle ? 0xFF00A7DF : 0xFF4D4D4D;
       const float envW = Col.hstyle ? 1.f : 1.25f;
       // shade under the curve, then the curve (sampled per pixel; the corners exactly)
       float x0 = X(0), x1 = X(tEnd);
@@ -13820,7 +14003,7 @@ void App::drawWaveMain() {
         bool lit = k == hot || (ui.active == idEnvDrag && envDrag == lane * 16 + nd[k].kind);
         if (Col.hstyle && lit) {   // 9.69 (as designed): the node under the mouse / being dragged lights blue
           cv.circle(nx, ny, 5.f, StyleFixed(0xFFFFFFFF, 0xFFB9D6ED));
-          cv.circle(nx, ny, 3.f, StyleFixed(0xFF00A7DF, 0xFF39566D));
+          cv.circle(nx, ny, 3.f, Col.hertz ? Col.accent : StyleFixed(0xFF00A7DF, 0xFF39566D));
           continue;
         }
         cv.circle(nx, ny, 5.f, lit ? 0xFF9A9A9A : 0xFFFFFFFF);
@@ -16268,7 +16451,22 @@ bool App::fader(u32 id, Rect tr, float* db, float k, float minDb, bool enabled, 
   if (Col.hstyle) tr = Rect(tr.x, tr.y + 7, tr.w, tr.h - 14);   // the handle stays inside the classic slot
   int hy = tr.b() - (int)(pos * tr.h);
   int zy = tr.b() - (int)(FaderDbToPos(0.f, k) * tr.h);
-  if (Col.decor == DECOR_HEAT) {   // Heat: a black channel, the level burning under the handle
+  const int hertzX = faderThin ? cx : tr.x + 7;
+  if (Col.hertz) {
+    const u32 ink = enabled ? Col.textDim : Col.lineHi;
+    cv.vline(hertzX, tr.y, tr.b() + 1, ink);
+    const float maxDb = FaderPosToDb(1.f, k);
+    for (int tick : {-36, -24, -18, -12, -9, -6, -3, 0, 3, 6}) {
+      if (tick <= minDb + 0.05f || tick > maxDb + 0.05f) continue;
+      const float tickPos = StdFaderMap(Clamp(FaderDbToPos((float)tick, k), 0.f, 1.f), k, false);
+      const int y = tr.b() - (int)(tickPos * tr.h);
+      HertzFaderTick(cv, hertzX, y, tick == 0 ? 11 : tick % 6 == 0 ? 7 : 5, ink);
+      if (!faderThin && tr.h >= 150 && (tick == 6 || tick == 0 || tick == -6 || tick == -12 || tick == -24)) {
+        const Str label = Str::fmt(tick > 0 ? "+%d" : "%d", tick);
+        cv.text(FONT_CAP, hertzX - (tick == 0 ? 8.f : 6.f) - cv.textWidth(FONT_CAP, label.c()), y - 6, label.c(), ink);
+      }
+    }
+  } else if (Col.decor == DECOR_HEAT) {   // Heat: a black channel, the level burning under the handle
     Rect slot(tr.x, tr.y - 7, tr.w, tr.h + 14);
     HeatFaderSlot(cv, slot, hy, enabled, faderThin);
     if (!enabled) goto faderInput;
@@ -16366,7 +16564,10 @@ faderInput:
     }
   }
   bool act = enabled && (ui.active == id || h);
-  if (Col.decor == DECOR_HEAT) {
+  if (Col.hertz) {
+    HertzFaderThumb(cv, hertzX, hy, faderThin ? 11 : 14, 10, enabled, act);
+    if (act) tipNow = tipNow || ui.active == id;
+  } else if (Col.decor == DECOR_HEAT) {
     if (enabled) HeatFaderHandle(cv, Rect(tr.x, tr.y - 7, tr.w, tr.h + 14), hy, act, faderThin);
     if (act) tipNow = tipNow || ui.active == id;
   } else
@@ -16478,7 +16679,7 @@ void App::chanMeter(Rect r, ChanRun& run) {
   if (Col.hstyle) {   // classic: two thin bars in a dark frame, dark red clip lights on top
     // the bar's colour goes by height: dark blue low, grey in the middle, the accent blue near the top; a small accent
     // dot holds the peak for a moment (measured in the classic demo)
-    cv.fill(r, Col.decor == DECOR_HEAT ? 0xFF000000 : Col.onAccent);
+    cv.fill(r, Col.hertz ? Col.meterBg : Col.decor == DECOR_HEAT ? 0xFF000000 : Col.onAccent);
     const bool tall = r.w >= 40;   // 9.50 (as designed): the tall strips' meter - two wide bars, 90 dB down its dB scale
     const float kRange = tall ? 90.f : 78.f;   // dB from the bottom of the bar to 0 dB at the top
     bool wide = r.w >= 20;
@@ -16500,8 +16701,8 @@ void App::chanMeter(Rect r, ChanRun& run) {
       if (h > 0) {   // the three colour bands
         const bool az = Col.decor == DECOR_ARCADE, hz = Col.decor == DECOR_HEAT;   // (Arcade: an energy gauge - orange, amber, a yellow tip)
         if (hz) HeatMeter(cv, bx[c], y, bw[c], r.b(), lh); else
-        if (y < r.b()) cv.fill(Rect(bx[c], Max(y, yBlue), bw[c], r.b() - Max(y, yBlue)), az ? 0xFFFF8A00 : 0xFF41627D);
-        if (y < yBlue && !hz) cv.fill(Rect(bx[c], Max(y, yGrey), bw[c], yBlue - Max(y, yGrey)), az ? 0xFFFFB000 : 0xFF4D4D4D);
+        if (y < r.b()) cv.fill(Rect(bx[c], Max(y, yBlue), bw[c], r.b() - Max(y, yBlue)), Col.hertz ? 0xFF8A7778 : az ? 0xFFFF8A00 : 0xFF41627D);
+        if (y < yBlue && !hz) cv.fill(Rect(bx[c], Max(y, yGrey), bw[c], yBlue - Max(y, yGrey)), Col.hertz ? 0xFFBF999B : az ? 0xFFFFB000 : 0xFF4D4D4D);
         if (y < yGrey && !hz) cv.fill(Rect(bx[c], y, bw[c], yGrey - y), az ? 0xFFFFE066 : Col.accent);
         if (Col.decor == DECOR_BRICKS) BricksMeter(cv, bx[c], y, bw[c], r.b(), lh, Col.onAccent);
       }

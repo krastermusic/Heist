@@ -9,8 +9,6 @@
 #include "stylemaps.h"
 
 Theme Col;   // plain data, filled by SetTheme (no constructor runs in the DLL)
-const char* const kThemeNames[THEME_COUNT] = {"HEIST", "HEIST Dark", "Bricks", "Arcade", "Heat", "Midnight"};   // (10.43: Blue Matrix is shown as Midnight)
-
 static u32 C(u32 rgb) { return 0xFF000000u | rgb; }
 
 static void HeistDark(Theme& t) {
@@ -320,8 +318,27 @@ static void BlueMatrixTouches(Theme& t) {
 
 u32 RowColor(int pad) { return Col.rowTint ? Col.rowPal[((pad % 16) + 16) % 16 % 8] : Col.accent; }
 
+// Warm mineral panels, charcoal pattern surface and pads, oxide orange selection.
+static const SoftPal kIndustrial = {
+  0xB9B0A3, 0xDAD2C5, 0xE2DBCE, 0xCEC5B7, 0xDBD3C5, 0x302E2B, 0x393631,
+  0xE8E1D5, 0xDED6C9, 0x302D29, 0xCB6936, 0xAC5228,
+  0x41403F, 0x3B3A39, 0x585653, 0x817C73, 0xD9D1C3, 0x2F2D29, 0xF1E8D8,
+  0xE5DDCE, 0x454340, 0xDBD3C5, 0xCFC6B8, 0x302E2B,
+  0x434240, 0xF7EFDF, 0x474542, 0xF1E9DA, 0x292824, 0x403F3D
+};
+
+static const SoftPal kHertz = {
+  0xD5CFC6, 0xEFECE7, 0xF5F1EC, 0xDED8D0, 0xEEEAE3, 0x2B2525, 0x393131,
+  0xF7F2ED, 0xF0ECE6, 0x302929, 0x950D28, 0x710B21,
+  0x383435, 0x302D2E, 0x514A4B, 0x766B6C, 0xEDE8E1, 0x332D2D, 0xF8F1EA,
+  0xF5F1EA, 0x302929, 0xEEEAE3, 0xE9E1D9, 0x950D28,
+  0x363233, 0xF8F1EA, 0x393334, 0xF8F1EA, 0x2B2525, 0x353031
+};
+
 void SetTheme(int i) {
   i = Clamp(i, 0, THEME_COUNT - 1);
+  Col.hertz = i == THEME_HERTZ;
+  Col.flatControls = i == THEME_INDUSTRIAL || Col.hertz;
   Col.rowTint = 0;
   Col.gridSel = 0;
   Col.knobHalo = 0;
@@ -337,13 +354,38 @@ void SetTheme(int i) {
   Col.onAccent = 0xFF24282B;
   if (i >= THEME_BRICKS) {
     const bool bricks = i == THEME_BRICKS;
-    SoftSkin(Col, i == THEME_BRICKS ? kBricks : i == THEME_ARCADE ? kArcadeDark : i == THEME_BLUE_MATRIX ? kBlueMatrix : kHeat);
+    SoftSkin(Col, Col.hertz ? kHertz : i == THEME_INDUSTRIAL ? kIndustrial : i == THEME_BRICKS ? kBricks : i == THEME_ARCADE ? kArcadeDark : i == THEME_BLUE_MATRIX ? kBlueMatrix : kHeat);
     if (bricks) BricksTouches(Col, false);
     if (i == THEME_HEAT) HeatTouches(Col);
     if (i == THEME_ARCADE) ArcadeTouches(Col, true);
     if (i == THEME_BLUE_MATRIX) { BlueMatrixTouches(Col); SetStyleMap(kStyle_BLUEMATRIX, (int)(sizeof(kStyle_BLUEMATRIX) / sizeof(kStyle_BLUEMATRIX[0])), true); }
     Col.icon = Col.text;   // light glyphs on the dark boxes
     Col.onAccent = 0xFF15181B;
+  }
+  if (Col.flatControls) {
+    Col.readGuard = 1;
+    Col.inkDark = Col.menuInk = Col.text;
+    Col.inkLight = Col.engineText = Col.padSelText = Col.padText;
+    Col.menuInkHover = C(0x934119);
+    Col.menuBg = C(0xE8E1D5);
+    Col.menuEdge = Col.lineHi = Col.navThumb = C(0x948A7C);
+    Col.tabActive = Col.playOn = Col.marker = Col.noteTick = Col.accent;
+    Col.tabText = Col.headerText = Col.gRulerText = Col.rulerText = Col.text;
+    Col.tabTextActive = Col.onAccent = Col.accentText = C(0x211E19);
+    Col.recBtn = C(0xAE4231);
+    Col.layerDot = C(0x78736D);
+    Col.gridSel = C(0x79513A);
+  }
+  if (Col.hertz) {
+    Col.menuInkHover = C(0x760B20);
+    Col.menuBg = C(0xF7F2ED);
+    Col.menuEdge = Col.lineHi = Col.navThumb = C(0x98908E);
+    Col.tabTextActive = Col.onAccent = Col.accentText = Col.listSelText = Col.inkLight;
+    Col.marker = Col.noteTick = Col.recBtn = C(0xB5092A);
+    Col.playTint = C(0x80505A);
+    Col.layerDot = C(0x776C6D);
+    Col.gridSel = C(0x6E3D47);
+    Col.meterBg = C(0x332D2E);
   }
   Col.bigKnobText = Col.text;
   Col.boxBg = i == THEME_BLUE_MATRIX ? 0xFF353534 : Col.menuBg;

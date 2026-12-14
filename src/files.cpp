@@ -1,3 +1,4 @@
+#include "skins.h"
 #include <stdarg.h>
 #include <time.h>
 #include "files.h"
@@ -524,10 +525,6 @@ Str ConfigPath() {
 }
 #endif
 
-// 9.39: the skins' names as Heist.cfg keeps them
-static const int kSkinCount = 6;
-static const char* const kSkinNames[kSkinCount] = {"HEIST", "HEIST Dark", "Bricks", "Arcade", "Heat", "Midnight"};   // (10.43: Blue Matrix renamed Midnight; 9.92: a removed skin's name in a settings file leaves the default - 11.26: HEIST Dark)
-
 void Settings::load() {
   Str p = ConfigPath();
   Vec<u8> buf;
@@ -556,11 +553,11 @@ void Settings::load() {
     else if (!strncmp(l.c(), "autopreview ", 12)) autoPreview = atoi(l.c() + 12) != 0;
     else if (!strncmp(l.c(), "padstrack ", 10)) padsTrack = atoi(l.c() + 10) != 0;
     else if (!strncmp(l.c(), "skinname ", 9)) {   // 9.39: the skin by its name (the numbers moved when Frostline and Ivory went)
-      for (int k = 0; k < kSkinCount; k++)
-        if (!strcmp(l.c() + 9, kSkinNames[k])) theme = k;
-      if (!strcmp(l.c() + 9, "Arcade Dark")) theme = 3;   // (10.24: Arcade Dark is now the one Arcade - kSkinNames[3], THEME_ARCADE)
-      if (!strcmp(l.c() + 9, "Bricks Dark")) theme = 2;   // (10.25: one Bricks - kSkinNames[2], THEME_BRICKS)
-      if (!strcmp(l.c() + 9, "Blue Matrix")) theme = 5;   // (10.43: renamed Midnight - kSkinNames[5], THEME_BLUE_MATRIX)
+      for (int k = 0; k < THEME_COUNT; k++)
+        if (!strcmp(l.c() + 9, kThemeNames[k])) theme = k;
+      if (!strcmp(l.c() + 9, "Arcade Dark")) theme = 3;   // (10.24: Arcade Dark is now the one Arcade - kThemeNames[3], THEME_ARCADE)
+      if (!strcmp(l.c() + 9, "Bricks Dark")) theme = 2;   // (10.25: one Bricks - kThemeNames[2], THEME_BRICKS)
+      if (!strcmp(l.c() + 9, "Blue Matrix")) theme = 5;   // (10.43: renamed Midnight - kThemeNames[5], THEME_BLUE_MATRIX)
       haveSkin = haveName = true;
     } else if (!strncmp(l.c(), "skin ", 5) && !haveName) {   // before 9.39: the number in the old list
       static const int oldToNew[10] = {0, 1, 1, 1, 1, 1, 1, 1, 1, 1};   // (9.92: every skin since removed: HEIST Dark)
@@ -693,7 +690,7 @@ void Settings::save() {
   if (!lastFolder.empty()) s += Str::fmt("last %s\n", lastFolder.c()).c();
   for (int i = 0; i < recent.n; i++) s += Str::fmt("recent %s\n", recent[i].c()).c();
   s += Str::fmt("autopreview %d\npadstrack %d\n", autoPreview ? 1 : 0, padsTrack ? 1 : 0).c();
-  s += Str::fmt("skinname %s\nuiscale %d\ntreew %d\npadsplit %d\nutilw %d\n", kSkinNames[Clamp(theme, 0, kSkinCount - 1)], uiScale, treeW,
+  s += Str::fmt("skinname %s\nuiscale %d\ntreew %d\npadsplit %d\nutilw %d\n", kThemeNames[Clamp(theme, 0, THEME_COUNT - 1)], uiScale, treeW,
                 padSplit, utilW).c();
   s += Str::fmt("aload %d\nslicemode %d\n", autoLoad ? 1 : 0, sliceMode ? 1 : 0).c();
   s += Str::fmt("previewpad %d\n", previewPad ? 1 : 0).c();

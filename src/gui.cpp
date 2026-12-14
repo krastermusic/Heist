@@ -740,7 +740,7 @@ float Canvas::advOf(int font, int gi) const {
   return kFontsS[si][font].g[gi].adv;
 }
 
-float Canvas::text(int font, float x, int y, const char* s, u32 c) {
+float Canvas::text(int font, float x, int y, const char* s, u32 c, float slant, float tracking) {
   const FontInfo& f = kFontsS[si][font];
   const u8* atlas = Atlas();
   int aw = kAtlasW;
@@ -753,7 +753,7 @@ float Canvas::text(int font, float x, int y, const char* s, u32 c) {
   const bool dim = gTextDim || c == Col.textFaint;
   c = StyleMap(c);
   if (Col.readGuard && *s) {   // 10.23 (Bricks, Arcade): never unreadable on what is behind it
-    float wd = 0; for (const char* q = s; *q;) wd += advOf(font, GlyphIndex(NextCp(q)));
+    float wd = textWidth(font, s, tracking) * sc;
     int lhp = P((float)lineHeight(font));
     c = GuardInk(*this, Rect((int)pen, py, Max(2, (int)wd), Max(2, lhp)), c, dim);
   }
@@ -767,22 +767,42 @@ float Canvas::text(int font, float x, int y, const char* s, u32 c) {
 #endif
     if (sg.w > 0) {
       int gx = (int)floorf(pen + 0.5f) + sg.ox, gy = py + sg.oy;
-      Rect gr(gx, gy, sg.w, sg.h);
-      Rect cr = gr.intersect(clip);
-      for (int yy = cr.y; yy < cr.b(); yy++) {
-        const u8* src = atlas + (sg.y + yy - gy) * aw + sg.x + (cr.x - gx);
-        for (int xx = cr.x; xx < cr.r(); xx++, src++)
-          if (*src) plotRaw(xx, yy, c, *src);
+      if (slant != 0.f) {
+        for (int yy = Max(gy, clip.y); yy < Min(gy + sg.h, clip.b()); ++yy) {
+          const float offset = (py + f.asc - yy) * slant;
+          const int shift = (int)floorf(offset);
+          const int weight = (int)lroundf((offset - shift) * 256.f);
+          const int left = gx + shift;
+          const u8* src = atlas + (sg.y + yy - gy) * aw + sg.x;
+          for (int xx = Max(left, clip.x); xx < Min(left + sg.w + 1, clip.r()); ++xx) {
+            const int index = xx - left;
+            const int a = index < sg.w ? src[index] : 0;
+            const int b = index > 0 ? src[index - 1] : 0;
+            const int alpha = (a * (256 - weight) + b * weight + 128) >> 8;
+            if (alpha) plotRaw(xx, yy, c, alpha);
+          }
+        }
+      } else {
+        Rect gr(gx, gy, sg.w, sg.h);
+        Rect cr = gr.intersect(clip);
+        for (int yy = cr.y; yy < cr.b(); yy++) {
+          const u8* src = atlas + (sg.y + yy - gy) * aw + sg.x + (cr.x - gx);
+          for (int xx = cr.x; xx < cr.r(); xx++, src++)
+            if (*src) plotRaw(xx, yy, c, *src);
+        }
       }
     }
-    pen += advOf(font, gi);
+    pen += advOf(font, gi) + (*s ? tracking * sc : 0.f);
   }
   return (pen - x0) / sc;
 }
 
-float Canvas::textWidth(int font, const char* s) {
+float Canvas::textWidth(int font, const char* s, float tracking) {
   float w = 0;
-  while (*s) w += advOf(font, GlyphIndex(NextCp(s)));
+  while (*s) {
+    w += advOf(font, GlyphIndex(NextCp(s)));
+    if (*s) w += tracking * sc;
+  }
   return w / sc;
 }
 
@@ -1830,6 +1850,22 @@ void KnobLook(Canvas& cv, float cx, float cy, int size, float n, float from, boo
   if (gKnobQuiet) hot = act = moved = false, hv = 0.f;
   if (gKnobArc) moved = true;
   hv = roundf(Clamp(hv, 0.f, 1.f) * 8.f) / 8.f;
+  if (Col.flatControls) {
+    const float r = size * 0.5f, body = r - (size >= 24 ? 3.f : 1.f);
+    const float angle = (n - 0.5f) * 1.5f * kPi;
+    const u32 face = gKnobQuiet ? MixColor(Col.knobBody, Col.lineHi, 0.5f)
+                                : MixColor(Col.knobBody, Col.knobBodyHi, hv);
+    cv.circle(cx, cy, body, face);
+    if (size >= 24) cv.ring(cx, cy, r - 1.f, 1.f, Col.lineHi);
+    if (!gKnobQuiet) {
+      float start = (from - 0.5f) * 1.5f * kPi;
+      if (act || moved || hv > 0.f)
+        cv.arc(cx, cy, r - 1.f, 2.f, Min(start, angle), Max(start, angle), Col.accent);
+    }
+    const float dx = sinf(angle), dy = -cosf(angle);
+    cv.line(cx + dx * body * 0.2f, cy + dy * body * 0.2f, cx + dx * (body - 1), cy + dy * (body - 1), 1.8f, Col.inkLight);
+    return;
+  }
   if (Col.decor == DECOR_ARCADE) { ArcadeKnob(cv, cx, cy, size, n, from, hv, act, moved || act || hv > 0.f || Col.knobArcAlways, gKnobQuiet); return; }
   if (Col.decor == DECOR_HEAT) { HeatKnob(cv, cx, cy, size, n, from, hv, true, gKnobQuiet); return; }
   if (Col.decor == DECOR_BRICKS) { BricksKnob(cv, cx, cy, size, n, from, hv, act, moved || act || hv > 0.f || (Col.knobArcAlways && !gKnobQuiet), (gKnobDark ? 1 : 0) | (gKnobMix ? 2 : 0) | (gKnobQuiet ? 4 : 0)); return; }

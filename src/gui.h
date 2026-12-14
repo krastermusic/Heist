@@ -154,8 +154,8 @@ struct Canvas {
   void arc(float cx, float cy, float r, float t, float a0, float a1, u32 c);   // angles in radians, clockwise from 12 o'clock
   void tri(float x0, float y0, float x1, float y1, float x2, float y2, u32 c);
   // text: y is the top of the line box (font ascent below it)
-  float text(int font, float x, int y, const char* s, u32 c);
-  float textWidth(int font, const char* s);
+  float text(int font, float x, int y, const char* s, u32 c, float slant = 0.f, float tracking = 0.f);
+  float textWidth(int font, const char* s, float tracking = 0.f);
   void textBox(int font, Rect r, const char* s, u32 c, int align = ALIGN_LEFT);   // vertically centred, ellipsised
   static int lineHeight(int font) { return Fnt(font).asc + Fnt(font).desc; }
 };
@@ -249,15 +249,17 @@ struct Theme {
                                //  dragged handle too) - 0 = accentDim; Midnight
   int decor;         // 9.91: DECOR_* - the playful skins' own extra drawing (studs, outlines ...); 0 in every other skin
   int decorDark;     // 10.21: the dark one of a playful skin's pair (Bricks Dark, 10.22: Arcade Dark)
+  bool flatControls;
+  bool hertz;
   int readGuard;     // 10.23: text too close to what is behind it is drawn readable (Bricks, Arcade - Canvas::text)
   u32 inkDark, inkLight;   // 10.23: the skin's own dark and light ink (the guard's, and InkOn's)
 };
 // the skins: HEIST, HEIST Dark (the default), Bricks (10.25: the only Bricks), Arcade (10.24: the night cabinet, once Arcade Dark), Heat, Midnight (10.41 as Blue Matrix, renamed in 10.43)
-enum { THEME_HEIST, THEME_HEIST_DARK, THEME_BRICKS, THEME_ARCADE, THEME_HEAT, THEME_BLUE_MATRIX, THEME_COUNT };   // 9.91: Bricks, Arcade; 9.92: the six soft / machine skins removed; 9.95: Heat; 10.24: one Arcade - the night cabinet; 10.25: one Bricks (the skins are saved by name); 10.41: Blue Matrix back
+#include "skins.h"
 enum { DECOR_NONE, DECOR_BRICKS, DECOR_ARCADE, DECOR_HEAT };   // 9.91 (9.95: Heat): a skin's own extra drawing (Theme::decor)
 u32 RowColor(int pad);   // the pad's own colour (rowTint themes) or the accent
 extern Theme Col;
-extern const char* const kThemeNames[THEME_COUNT];
+
 void SetTheme(int i);
 
 // FNV-1a of a name (+ an index). constexpr: ids at file scope are constants (the Windows DLL runs no static initializers)
