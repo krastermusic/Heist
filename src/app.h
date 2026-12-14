@@ -14,6 +14,11 @@ struct WaveCache {
 
 struct SlMark { int pos; bool locked; signed char type = -1; };   // 10.33 type: the slice starting here, set by hand (-1: as heard)
 struct SlicerState {
+  // Fixed timing slots. source indexes the original hit now playing in each slot.
+  struct Hit { int pad, force, velocity, step, shift, source; };
+  Vec<Hit> hits;
+  Pattern* extracted = nullptr;
+  u32 shuffleSeed = 0;
   bool open = false;
   Str path;
   Sample* s = nullptr;
@@ -1069,6 +1074,7 @@ struct App {
   Str slicerFullNote();
   int slicerPlan(int* pad, int* layer, bool* audio, int* layersOn);
   void slicerExtract(bool audio, bool pattern);
+  void slicerShuffle(bool original);
   void drawSlicer();
   bool numBox(u32 id, Rect r, double* v, double step, double mn, double mx, const char* fmt, int font = FONT_SMALL);
   int padAt(int x, int y);
