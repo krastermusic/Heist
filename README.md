@@ -137,3 +137,10 @@ In the slicer, scroll vertically over the waveform to zoom around the pointer.
 Swipe horizontally to pan a zoomed waveform. On a Magic Mouse, use one finger
 for either direction. No modifier key is required. Shift-scroll also pans on a
 single-axis wheel. Zoom leaves slice markers unchanged.
+
+**Slicer pattern variations** — With A Load on, click Randomise below the
+pattern preview. With A Load off, first click Audio+Ptn to extract the loop.
+Each roll rearranges the existing slice triggers while retaining their timing.
+Original restores the last extracted order. Done keeps the current variation.
+Re-extracting the pattern starts over. The waveform preview plays the source
+region. Use the sequencer transport to hear the rearranged pattern.

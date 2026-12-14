@@ -25,10 +25,11 @@ static void drop(NSView* parent) {
   NSString* path = [NSString stringWithFormat:@"%s/test.wav", getenv("HOME")];
   FILE* file = fopen(path.fileSystemRepresentation, "wb");
   assert(file);
-  uint32_t header[] = {0x46464952, 36 + 9600, 0x45564157, 0x20746d66, 16,  0x10001,
-                       48000,      96000,     0x100002,   0x61746164, 9600};
+  constexpr int frames = 48000;  // A full second for layered slice tests.
+  uint32_t header[] = {0x46464952, 36 + frames * 2, 0x45564157, 0x20746d66, 16,  0x10001,
+                       48000,      96000,     0x100002,   0x61746164, frames * 2};
   fwrite(header, sizeof(header), 1, file);
-  for (int i = 0; i < 4800; i++) {
+  for (int i = 0; i < frames; i++) {
     int16_t sample = 16000 * sin(i * 0.06);
     fwrite(&sample, 2, 1, file);
   }

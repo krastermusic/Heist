@@ -15250,6 +15250,8 @@ void App::slicerExtract(bool audio, bool pattern) {
     if (sl.useLayers && n > Engine::kPads)
       for (int pad = 0; pad < Engine::kPads; pad++) if (!e.pads[pad].p.dlock) e.pads[pad].p.layerMode = LAYERS_RR_RESET;
   }
+  sl.extracted = nullptr;
+  sl.hits.clear();
   if (pattern && P.locked) p->setStatus("The current pattern is locked: the slicer leaves it alone");
   else if (pattern) {
     if (P.lockLo || P.lockHi) {   // (locked tracks keep their events)
@@ -15296,8 +15298,81 @@ void App::slicerExtract(bool audio, bool pattern) {
       if (qShift[k]) P.set(LANE_SHIFT, pad, step, qShift[k]);   // 9.27: Quantize loops on load (no Shift)
       if (layered) P.set(LANE_FORCE, pad, step, k / Engine::kPads + 1);
     }
+    // Capture only hits actually written, after classification and collision handling.
+    sl.extracted = &P;
+    for (int step = 0; step < P.length; ++step)
+      for (int pad = 0; pad < Pattern::kRows; ++pad)
+        if (!P.trackLocked(pad) && P.vel[pad][step])
+          sl.hits.push({pad, P.get(LANE_FORCE, pad, step), P.vel[pad][step], step, P.get(LANE_SHIFT, pad, step), sl.hits.n});
   }
   sl.changed = true;
+}
+
+// Permute trigger assignments only. A pad cannot play two layers on one step.
+void App::slicerShuffle(bool original) {
+  Pattern& P = p->S().pats[Clamp(p->S().current, 0, Sequencer::kPatterns - 1)];
+  auto& hits = sl.hits;
+  if (P.locked) { p->setStatus("The current pattern is locked"); return; }
+  if (&P != sl.extracted || hits.n < 2) {
+    p->setStatus("Extract a pattern with at least two slices first");
+    return;
+  }
+  // An undo, host recall or new lock may have changed the pattern since extraction.
+  bool occupied[Pattern::kRows][Pattern::kMaxSteps] = {};
+  int order[Engine::kPads * Pad::kLayers];
+  for (int i = 0; i < hits.n; ++i) {
+    const auto& t = hits[i];
+    const auto& h = hits[t.source];
+    int pad = h.pad;
+    if (P.trackLocked(pad) || p->E().pads[pad].p.dlock || p->E().pads[pad].layerP(Max(0, h.force - 1)).llock ||
+        t.step >= P.length || P.vel[pad][t.step] != h.velocity || P.get(LANE_FORCE, pad, t.step) != h.force ||
+        P.get(LANE_SHIFT, pad, t.step) != t.shift) {
+      p->setStatus("Pattern changed or locked. Extract again before shuffling");
+      return;
+    }
+    occupied[pad][t.step] = true;
+    order[i] = original ? i : t.source;
+  }
+  for (int i = 0; i < hits.n; ++i) {
+    int pad = hits[i].pad;
+    for (int step = 0; step < P.length; ++step)
+      if (P.vel[pad][step] && !occupied[pad][step]) {
+        p->setStatus("Pattern changed. Extract again before shuffling");
+        return;
+      }
+  }
+  if (!original) {
+    bool changed = false;
+    for (int i = hits.n - 1; i > 0; --i) {
+      int start = DiceRand(sl.shuffleSeed) % i;
+      for (int k = 0; k < i; ++k) {
+        int j = (start + k) % i;
+        auto& a = hits[order[i]];
+        auto& b = hits[order[j]];
+        int x = hits[i].step, y = hits[j].step;
+        if ((a.pad == b.pad && a.force == b.force) || (x == y && hits[i].shift == hits[j].shift)) continue;
+        if (a.pad != b.pad && x != y && (occupied[a.pad][y] || occupied[b.pad][x])) continue;
+        occupied[a.pad][x] = occupied[b.pad][y] = false;
+        occupied[a.pad][y] = occupied[b.pad][x] = true;
+        Swap(order[i], order[j]);
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) { p->setStatus("No distinct slice timings to shuffle"); return; }
+  }
+  for (const auto& t : hits) StepClear(P, hits[t.source].pad, t.step);
+  for (int i = 0; i < hits.n; ++i) {
+    auto& t = hits[i];
+    t.source = order[i];
+    const auto& h = hits[t.source];
+    P.set(LANE_SHIFT, h.pad, t.step, t.shift);
+    P.set(LANE_FORCE, h.pad, t.step, h.force);
+    P.vel[h.pad][t.step] = h.velocity;
+  }
+  sl.changed = true;
+  firstFrame = true;
+  p->setStatus(original ? "Original slice order restored" : "Slice order randomised");
 }
 
 // a number box like the classic: drag up / down or scroll; 9.30: click it and type a number (Enter keeps it,
@@ -15989,12 +16064,17 @@ void App::drawSlicer() {
   // ---- Cancel / Done, and the help line
   // 9.72: Cancel / Done sit at the panel's right edge whatever the browser column's width (they were off the window)
   const int slR = SL_X + SL_W + 3;   // (Cancel / Done stay where they were)
+  Rect shuffle(SL_X, 789 + slDy, 88, 18), restore(SL_X + 92, 789 + slDy, 70, 18);
+  if (btn(HashId("sl.shuffle"), shuffle, "Randomise")) slicerShuffle(false);
+  if (btn(HashId("sl.restore"), restore, "Original")) slicerShuffle(true);
+  if (ui.mouseIn(shuffle)) hint = "Shuffle the extracted slices while keeping the rhythm";
+  if (ui.mouseIn(restore)) hint = "Restore the extracted slice order";
   Str help;
   for (const char* q = !p->status.empty() && ui.now - p->statusTime < 6 ? p->status.c() : hint.c(); *q; q++) {
     if (*q == '\n') help.append(",  ");   // 10.33: (a two-line tip on one line)
     else help.append(q, 1);
   }
-  cv.textBox(FONT_SMALL, Rect(SL_X, 789 + slDy, Max(50, SL_W - 140), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
+  cv.textBox(FONT_SMALL, Rect(SL_X + 170, 789 + slDy, Max(50, SL_W - 310), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
   Rect cnr(slR - 125, 789 + slDy, 60, 18), dnr(slR - 60, 789 + slDy, 60, 18);
   if (btn(HashId("sl.cancel"), cnr, "Cancel", false, true, nullptr, FONT_NORMAL)) { closeSlicer(false); return; }
   if (ui.mouseIn(cnr)) hint = "Cancel Slicing Process";

@@ -89,6 +89,50 @@ int main(int argc, char** argv) {
     assert(fabs(sl.viewB - sl.viewA - 1) < 1e-6);
     assert(sl.a == 0 && sl.b == sl.s->frames);
     fprintf(stderr, "Slicer pan and zoom checks passed\n");
+    // Shuffle, then restore both a simple loop and a loop spanning multiple layers.
+    for (int count : {8, 80}) {
+      sl.transient = false;
+      sl.useLayers = count > 64;
+      sl.divisions = count;
+      sl.bars = count > 64 ? 6 : 1;
+      sl.beats = 0;
+      a.slicerDetect();
+      a.slicerExtract(true, true);
+      fprintf(stderr, "expected %d, marks %d, hits %d, length %d\n",count,sl.marks.n,sl.hits.n,pat.length);
+      assert(sl.hits.n == count);
+      auto* original = new Pattern(pat);
+      sl.shuffleSeed = 123;
+      auto press = [&](int x) {
+        a.in.down[0] = a.in.pressed[0] = true;
+        move(x, 798);
+        a.in.down[0] = false;
+        a.in.released[0] = true;
+        move(x, 798);
+      };
+      press(355);
+      assert(memcmp(original, &pat, sizeof pat));
+      for (int roll = 0; roll < 10; ++roll) {
+        bool seen[512] = {};
+        for (auto& t : sl.hits) {
+          assert(!seen[t.source]);
+          seen[t.source] = true;
+          auto& h = sl.hits[t.source];
+          assert(pat.vel[h.pad][t.step] == h.velocity);
+          assert(pat.get(LANE_FORCE, h.pad, t.step) == h.force);
+          assert(pat.get(LANE_SHIFT, h.pad, t.step) == t.shift);
+          assert(p->E().pads[h.pad].layerSample(Max(0, h.force - 1)) == sl.s);
+        }
+        a.slicerShuffle(false);
+      }
+      press(445);
+      assert(!memcmp(original, &pat, sizeof pat));
+      pat.locked = true;
+      a.slicerShuffle(false);
+      pat.locked = false;
+      assert(!memcmp(original, &pat, sizeof pat));
+      delete original;
+    }
+    fprintf(stderr, "Slice pattern shuffle and restore passed\n");
     p->destroy();
     [window release];
   }
