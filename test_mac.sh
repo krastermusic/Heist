@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+./build_mac.sh
+clang++ -arch arm64 -std=c++17 -Ithird_party/clap/include -Ithird_party/vst3 tools/smoke_mac.mm -framework Cocoa -o build/mac/smoke
+testdir=$(mktemp -d "$PWD/build/mac/test.XXXXXX")
+trap 'rm -rf "$testdir"' EXIT
+export HOME="$testdir" XDG_CONFIG_HOME="$testdir"
+build/mac/smoke
+
+# Use a private database so testing never changes Live's installed plug-in index.
+scanner="${LIVE_SCANNER:-/Applications/Ableton Live 12 Suite.app/Contents/App-Resources/Extensions/PluginScanner/Ableton Plugin Scanner}"
+if [[ -x "$scanner" ]]; then
+  mkdir "$testdir/plugins"
+  ditto build/mac/Heist.vst3 "$testdir/plugins/Heist.vst3"
+  "$scanner" --db "$testdir/test.db" --vst3 "test=$testdir/plugins" --verbose
+  [[ $(sqlite3 "$testdir/test.db" "select count(*) from plugins where name='Heist' and version='11.28'") == 1 ]]
+else
+  echo "Live scanner unavailable, skipping discovery test"
+fi

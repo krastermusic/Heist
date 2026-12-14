@@ -4,6 +4,9 @@
 #include "plugin.h"
 #include "files.h"
 #include <clap/clap.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +59,9 @@ struct ClapHeist {
   const clap_host_state_t* hState = nullptr;   // 10.45: (mark_dirty - Heist's own changes)
   Plugin* p = nullptr;
   clap_id timer = CLAP_INVALID_ID;
+#ifdef __APPLE__
+  CFRunLoopTimerRef fallback = nullptr;
+#endif
   // this process call's host time and output events (audio thread only)
   VstTimeInfo ti;
   bool tiValid = false;
@@ -204,6 +210,7 @@ static void ClapInEvents(ClapHeist* c, const clap_input_events_t* in) {
 }
 
 // ---------------------------------------------------------------- the plug-in
+static void ClapOnTimer(const clap_plugin_t*, clap_id);
 static bool ClapInit(const clap_plugin_t* pl) {
   ClapHeist* c = CH(pl);
   c->hParams = (const clap_host_params_t*)c->host->get_extension(c->host, CLAP_EXT_PARAMS);
@@ -215,11 +222,23 @@ static bool ClapInit(const clap_plugin_t* pl) {
   c->p->init();
   for (int i = PARAM_MASTER; i < PARAM_TOTAL; i++) c->sentPar[i - PARAM_MASTER] = c->p->params[i];
   // the editor's and the engines' housekeeping (the VST2 gets it from effEditIdle)
-  if (c->hTimer && c->hTimer->register_timer) c->hTimer->register_timer(c->host, 16, &c->timer);
+  if (c->hTimer && c->hTimer->register_timer && !c->hTimer->register_timer(c->host, 16, &c->timer))
+    c->timer = CLAP_INVALID_ID;
+#ifdef __APPLE__
+  if (c->timer == CLAP_INVALID_ID) {
+    CFRunLoopTimerContext ctx = {0, const_cast<clap_plugin_t*>(pl), nullptr, nullptr, nullptr};
+    c->fallback = CFRunLoopTimerCreate(nullptr, CFAbsoluteTimeGetCurrent()+0.016, 0.016, 0, 0,
+      [](CFRunLoopTimerRef, void* info) { ClapOnTimer(static_cast<const clap_plugin_t*>(info), CLAP_INVALID_ID); }, &ctx);
+    if (c->fallback) CFRunLoopAddTimer(CFRunLoopGetMain(), c->fallback, kCFRunLoopCommonModes);
+  }
+#endif
   return true;
 }
 static void ClapDestroy(const clap_plugin_t* pl) {
   ClapHeist* c = CH(pl);
+#ifdef __APPLE__
+  if (c->fallback) { CFRunLoopTimerInvalidate(c->fallback); CFRelease(c->fallback); }
+#endif
   if (c->timer != CLAP_INVALID_ID && c->hTimer) c->hTimer->unregister_timer(c->host, c->timer);
   if (c->p) c->p->destroy();   // (deletes the doorway too)
   c->p = nullptr;
@@ -439,6 +458,8 @@ static const clap_plugin_state_t kClapState = {ClapStateSave, ClapStateLoad};
 // ---------------------------------------------------------------- the editor (embedded in the host's window)
 #ifdef _WIN32
 static const char* const kClapApi = CLAP_WINDOW_API_WIN32;
+#elif defined(__APPLE__)
+static const char* const kClapApi = CLAP_WINDOW_API_COCOA;
 #else
 static const char* const kClapApi = CLAP_WINDOW_API_X11;
 #endif
@@ -470,6 +491,8 @@ static bool ClapGuiParent(const clap_plugin_t* pl, const clap_window_t* win) {
   if (!win || !c->p->editor || !win->api || strcmp(win->api, kClapApi)) return false;
 #ifdef _WIN32
   void* parent = win->win32;
+#elif defined(__APPLE__)
+  void* parent = win->cocoa;
 #else
   void* parent = (void*)(uintptr_t)win->x11;
 #endif
@@ -481,8 +504,14 @@ static bool ClapGuiParent(const clap_plugin_t* pl, const clap_window_t* win) {
 }
 static bool ClapGuiTransient(const clap_plugin_t*, const clap_window_t*) { return false; }
 static void ClapGuiTitle(const clap_plugin_t*, const char*) {}
+#ifdef __APPLE__
+extern bool MacShowEditor(Editor*, bool);
+static bool ClapGuiShow(const clap_plugin_t* pl) { return MacShowEditor(CH(pl)->p->editor, true); }
+static bool ClapGuiHide(const clap_plugin_t* pl) { return MacShowEditor(CH(pl)->p->editor, false); }
+#else
 static bool ClapGuiShow(const clap_plugin_t*) { return true; }
 static bool ClapGuiHide(const clap_plugin_t*) { return true; }
+#endif
 static const clap_plugin_gui_t kClapGui = {ClapGuiApiOk, ClapGuiPreferred, ClapGuiCreate, ClapGuiDestroy, ClapGuiScale,
                                            ClapGuiSize, ClapGuiCanResize, ClapGuiHints, ClapGuiAdjust, ClapGuiSetSize,
                                            ClapGuiParent, ClapGuiTransient, ClapGuiTitle, ClapGuiShow, ClapGuiHide};

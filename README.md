@@ -2,7 +2,7 @@
 
 Heist is a drum sampler and step sequencer. You load sounds onto pads, program a beat,
 and shape it with mixers, effects and modulation. It runs inside your DAW as a VST3 or
-CLAP instrument on Windows and Linux.
+CLAP instrument on Windows, Linux and Apple Silicon macOS.
 
 I built it for my own beats and kept adding to it until it did everything I needed, so
 now I share it. Download the ready-to-use build below, or build it from the full source code here.
@@ -26,6 +26,22 @@ Grab the ready-to-use build from the **[latest release](https://github.com/heist
 
 Unzip, then copy the files for your system. If your DAW is open, restart it or rescan
 your plug-ins.
+
+**macOS on Apple Silicon (local build)**
+
+With Apple Command Line Tools installed, `./build_mac.sh` builds and ad-hoc signs
+both bundles. Copy the entire bundle for each format you use.
+
+| Bundle | Goes in |
+|---|---|
+| `build/mac/Heist.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
+| `build/mac/Heist.clap` | `~/Library/Audio/Plug-Ins/CLAP/` |
+
+Run `./test_mac.sh` in a graphical session to build and exercise both formats.
+The test opens each editor twice, saves PNGs in `build/mac`, drops a generated
+WAV onto a pad and checks for audio after a MIDI note. It also checks discovery
+with Live 12 Suite's scanner when available. Set `LIVE_SCANNER` to use another
+scanner executable. Tests use a temporary home and a separate scanner database.
 
 **Windows**
 
