@@ -80,6 +80,7 @@ void LoadFxUserDefaults() {
     if (!line || !FxApplyText(tmp, line + 1, FxFileVer((const char*)b.d, "HEIST FX 2"))) continue;   // ("HEIST FX 1": old units)
     FxUserDefault& u = gFxUserDef[t];
     u.trim = tmp.trim; u.mix = tmp.mix; u.level = tmp.level;
+    u.lofi = tmp.lofi.read();
     memcpy(u.p, tmp.p, sizeof u.p);
     u.set = true;
   }
@@ -208,6 +209,7 @@ template <class F> void Plugin::forEachChain(F f) {
 // each chain's Mix glides, each mixer channel's gain / pan / send glides and its TransMod offsets (an export: two renders
 // of the same thing are the same sample for sample)
 void Plugin::freshRuns() {
+  bus->followPrevious = {};
   forEachChain([&](FxChain& c) {
     for (int k = 0; k < FxChain::kSlots; k++) {
       FxSlot& sl = c.s[k];
@@ -237,8 +239,10 @@ void Plugin::rebuildFx() {
       if (s.type == FX_NONE) continue;
       float keep[kFxParams];
       memcpy(keep, s.p, sizeof(keep));
+      const auto lofi = s.lofi.read();
       FxSetType(s, s.type, sr, engs[0].fxGy, AtomicLoad(&engs[0].epoch));
       memcpy(s.p, keep, sizeof(keep));
+      s.lofi.publish(lofi);
     }
   });
 }
@@ -2417,6 +2421,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
   }
   if (AtomicLoad(&panicFx)) {   // 9.97: Panic - delays and reverbs stop ringing too ("stop all playing audio")
     AtomicStore(&panicFx, 0);
+    bus->followPrevious = {};
     forEachChain([&](FxChain& c) { for (int k = 0; k < FxChain::kSlots; k++) if (FxDsp* d = AtomicLoad(&c.s[k].dsp)) d->reset(); });
   }
   // denormals off for this thread (flush-to-zero + denormals-are-zero)
@@ -4314,6 +4319,7 @@ void Plugin::copyEngine(Engine& d, Sequencer& dq, Engine& s, Sequencer& sq) {
         FxSetType(dc.s[k], sc.s[k].type, sr, engs[0].fxGy, ep);
         dc.s[k].active = sc.s[k].active; dc.s[k].trim = sc.s[k].trim; dc.s[k].mix = sc.s[k].mix; dc.s[k].level = sc.s[k].level;
         memcpy(dc.s[k].p, sc.s[k].p, sizeof(sc.s[k].p));
+        dc.s[k].lofi.publish(sc.s[k].lofi.read());
       }
       dc.power = sc.power;
       dc.mix = sc.mix;

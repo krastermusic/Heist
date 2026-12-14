@@ -1,14 +1,15 @@
 # Heist for Apple Silicon
 
-**[Download Heist 11.28 for Apple Silicon macOS](https://github.com/krastermusic/Heist/releases/download/v11.28-macos/Heist-11.28-macOS-Apple-Silicon.zip)**
+**[Download Heist 11.28-macos.2 for Apple Silicon](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.2/Heist-11.28-macos.2-Apple-Silicon.zip)**
 
 The ZIP includes native ARM64 VST3 and CLAP bundles, installation instructions,
 and license notices. Both bundles are ad hoc signed and have no Apple notarization.
-The VST3 has been tested in Ableton Live 12.4.7. The CLAP bundle uses the same source
-code and passed an automated smoke test, but has not been tested in a DAW.
+This build passed the Ableton Live 12.4.17 VST3 scan and automated audio and editor
+checks for both formats. The previous macOS VST3 build was tested in Ableton Live
+12.4.7. CLAP DAW testing is pending.
 
 See [installation and troubleshooting](#install-on-macos) and the
-[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos).
+[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.2).
 
 Heist is a drum sampler and step sequencer. Load sounds onto pads, program a beat,
 and shape it with mixers, effects and modulation. This fork builds native ARM64 VST3
@@ -22,7 +23,7 @@ The [original Heist project](https://github.com/heistaudio/Heist) created the in
 - **Slice a loop** — it finds the hits and sorts kicks, snares and hats onto pads, pattern included
 - **Generate** — a beat in the genre you pick, roll the dice until you like it
 - **Sequence it** — 24 patterns per engine, scenes to trigger live, a song to arrange
-- **Mix it** — mixers, sends, 47 effects, modulation, per-pad outputs to your DAW
+- **Mix it** — mixers, sends, 50 effects, modulation, per-pad outputs to your DAW
 - **Export it** — song, patterns, stems or one-shots, straight to WAV
 - **Your packs, sorted** — Heist listens to your samples and groups them by type
 
@@ -48,7 +49,7 @@ allowing it. [Apple’s guidance on opening software](https://support.apple.com/
 **Security note.** Removing quarantine bypasses a macOS protection for the affected
 bundle. It does not notarize it or establish that it is safe. Only consider this
 for a copy downloaded from this repository's release page after checking the ZIP's
-SHA-256 against the [published checksum](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos).
+SHA-256 against the [published checksum](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.2).
 In Terminal, type `shasum -a 256`, add a space, then drag the downloaded ZIP into
 the window and press Return. If the hash differs, discard that download.
 
@@ -157,6 +158,13 @@ In the slicer, scroll vertically over the waveform to zoom around the pointer.
 Swipe horizontally to pan a zoomed waveform. On a Magic Mouse, use one finger
 for either direction. No modifier key is required. Shift-scroll also pans on a
 single-axis wheel. Zoom leaves slice markers unchanged.
+
+To edit a loop you already sliced, click **Reslice** below the Pattern grid.
+If the pattern uses more than one candidate source, pick the loop from the
+menu. Opening Reslice leaves the pads and pattern as they are until you
+click **Audio**, **Pattern** or **Audio+Ptn**. Choose **Revert slices** to
+restore the markers and settings you opened with, or **Cancel** to undo
+extraction changes from the current slicer session. **Done** keeps the result.
 
 **Pattern variations** — Open the Pattern tab. Below the step grid, click
 Randomise to rearrange triggers without changing samples or hit timing.

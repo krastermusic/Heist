@@ -57,9 +57,11 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
     GlobalChan& c = ech[e];
     memcpy(L, b.engIn[e][0], n * sizeof(float));
     memcpy(R, b.engIn[e][1], n * sizeof(float));
-    c.fx.process(L, R, n, tempo, scratch);
     bool muted = c.mute || (engSolo && !c.solo);
     const float* xm = c.run.xm;   // TransMod of the engine (9.14)
+    float g = muted ? 0.f : FaderGain(xm[XP_LEVEL] != 0 ? XFaderDb(c.level, xm[XP_LEVEL], 2.f) : c.level);
+    if (g > 0) b.followNow.capture(FxNoiseSource::engine(e), L, R, n, g);
+    c.fx.process(L, R, n, tempo, scratch, &b.followPrevious);
     float snd[kAuxes];
     float snd0[kAuxes];
     for (int s = 0; s < kAuxes; s++) {
@@ -71,7 +73,6 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
       if ((snd[s] > 0 || snd0[s] > 0) && aux[s].pre && !muted) AddToRamp(b.aux[s][0], b.aux[s][1], L, R, n, snd0[s], snd[s]);
     float bl, br;
     BalancePan(Clamp(c.pan + xm[XP_PAN] * 2.f, -1.f, 1.f), &bl, &br);
-    float g = muted ? 0.f : FaderGain(xm[XP_LEVEL] != 0 ? XFaderDb(c.level, xm[XP_LEVEL], 2.f) : c.level);
     Gain(L, R, n, c.run, g * bl, g * br);
     for (int s = 0; s < kAuxes; s++)
       if ((snd[s] > 0 || snd0[s] > 0) && !aux[s].pre) AddToRamp(b.aux[s][0], b.aux[s][1], L, R, n, snd0[s], snd[s]);
@@ -82,7 +83,7 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
     GlobalChan& c = aux[a];
     memcpy(L, b.aux[a][0], n * sizeof(float));
     memcpy(R, b.aux[a][1], n * sizeof(float));
-    c.fx.process(L, R, n, tempo, scratch);
+    c.fx.process(L, R, n, tempo, scratch, &b.followPrevious);
     bool muted = c.mute || (auxSolo && !c.solo);
     float g = muted ? 0.f : FaderGain(c.run.xm[XP_LEVEL] != 0 ? XFaderDb(c.level, c.run.xm[XP_LEVEL], 2.f) : c.level);   // (10.8: TransMod)
     Gain(L, R, n, c.run, g, g);
@@ -93,8 +94,11 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
   // master
   memcpy(L, b.master[0], n * sizeof(float));
   memcpy(R, b.master[1], n * sizeof(float));
-  master.fx.process(L, R, n, tempo, scratch);
   float g = FaderGain(master.run.xm[XP_LEVEL] != 0 ? XFaderDb(master.level, master.run.xm[XP_LEVEL], 2.f) : master.level);   // (10.8: TransMod)
+  // Read before the destination effects to avoid feeding the main's own hiss back into its detector.
+  if (g > 0) b.followNow.capture(FxNoiseSource::Main, L, R, n, g);
+  master.fx.process(L, R, n, tempo, scratch, &b.followPrevious);
+  b.followPrevious = b.followNow;
   Gain(L, R, n, master.run, g, g);
   if (nOut > 0 && out[0]) memcpy(out[0] + off, L, n * sizeof(float));
   if (nOut > 1 && out[1]) memcpy(out[1] + off, R, n * sizeof(float));

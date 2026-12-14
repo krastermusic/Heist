@@ -14,14 +14,12 @@
 #include <windows.h>
 #endif
 
-#define HEIST_STR2(x) #x
-#define HEIST_STR(x) HEIST_STR2(x)
 
 static const char* const kClapFeatures[] = {CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_DRUM_MACHINE,
                                             CLAP_PLUGIN_FEATURE_SAMPLER, CLAP_PLUGIN_FEATURE_STEREO, nullptr};
 static const clap_plugin_descriptor_t kClapDesc = {
   CLAP_VERSION_INIT, "com.heistplugins.heist", PLUG_NAME, PLUG_VENDOR, "", "", "",
-  HEIST_STR(HEIST_VER_MAJOR) "." HEIST_STR(HEIST_VER_MINOR), "Drum sampler and step sequencer", kClapFeatures};
+  HEIST_DISPLAY_VERSION, "Drum sampler and step sequencer", kClapFeatures};
 
 static const int kClapOutPorts = 32;   // Master + 31 stereo sub outputs (the VST2's 64 outputs)
 static const clap_id kClapInPortId = 100;

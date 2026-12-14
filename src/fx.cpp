@@ -40,9 +40,9 @@ const FxMenuEntry kFxMenuList[kFxMenu] = {   // in the design's order (chapter 7
     {"Child Genius Filter", 3, FX_FGENIUS}, {"Japan Filter", 3, FX_FJAPAN}, {"Morph Filter", 3, FX_FMORPH},
     {"Delay", 4, FX_DELAY}, {"Flanger", 4, FX_FLANGER}, {"Chorus", 4, FX_CHORUS}, {"Phaser", 4, FX_PHASER},
     {"Frequency Shifter", 4, FX_FREQSHIFT}, {"Amber Chorus", 4, FX_AMBER}, {"PhaseMod Array", 4, FX_PHASEMOD},
-    {"Audio Freezer", 4, FX_FREEZER}, {"Bloom", 4, FX_BLOOM},
+    {"Audio Freezer", 4, FX_FREEZER}, {"Bloom", 4, FX_BLOOM}, {"Lo-Fi", 4, FX_LOFI}, {"HI SPEED DUPE", 0, FX_HISPEEDDUPE},
     {"Hall Reverb", 5, FX_HALL}, {"Plate Reverb", 5, FX_PLATE}, {"Room Reverb", 5, FX_ROOM}, {"Inverse Reverb", 5, FX_INVERSE},
-    {"Tin Can Verb", 5, FX_TINCAN}, {"Reverb", 5, FX_REVERB},
+    {"Tin Can Verb", 5, FX_TINCAN}, {"Reverb", 5, FX_REVERB}, {"Steel Plate", 5, FX_STEELPLATE},
 };
 
 // 9.31: the Input control is "for certain devices such as delays and reverbs" (it keeps their tails)
@@ -499,6 +499,33 @@ static const FxDef kDefs[FX_TYPES] = {
       {"Pinch", "Pinch", FK_PCT, 0, 1, 0.2485f, false, nullptr, 145, 50, 50},
       {"Squeeze", "Squeeze", FK_PCT, 0, 1, 0.3991f, false, nullptr, 109, 117, 50}},
      250, 0},
+    {"Steel Plate", 5,
+     {{"Decay", "Reverb Time", FK_MS, 550, 5500, 2200, false, nullptr, 82, 50, 50, FC_LIN},
+      {"Predelay", "Pre Delay", FK_MS, 0, 180, 0, false, nullptr, 145, 50, 50},
+      {"Tone", "Plate tone", FK_PCT, 0, 1, .53f, false, nullptr, 207, 50, 50},
+      {"Low Cut", "Input low cut", FK_HZ, 35, 450, 110, false, nullptr, 109, 117, 50},
+      {"Width", "Pickup stereo width", FK_PCT, 0, 1, 1, false, nullptr, 176, 117, 50}},
+     250, 0},
+    {"Lo-Fi", 12,
+     {{"Tape", "Magnetic tape saturation", FK_PCT, 0, 1, .32f, false, nullptr, 77, 49, 40},
+      {"Tube", "Asymmetric tube drive", FK_PCT, 0, 1, .12f, false, nullptr, 136, 49, 40},
+      {"Wow", "Slow transport drift", FK_PCT, 0, 1, .1f, false, nullptr, 195, 49, 40},
+      {"Flutter", "Fast transport instability", FK_PCT, 0, 1, .04f, false, nullptr, 254, 49, 40},
+      {"High Pass", "High-pass cutoff (20 Hz bypasses)", FK_HZ, 20, 3200, 35, false, nullptr, 313, 49, 40},
+      {"Low Pass", "Low-pass cutoff (20 kHz bypasses)", FK_HZ, 400, 20000, 11500, false, nullptr, 372, 49, 40},
+      {"Threshold", "Compressor threshold", FK_DB, -48, 0, -15, false, nullptr, 77, 117, 40},
+      {"Ratio", "Compression ratio (1:1 bypasses)", FK_RATIO, 1, 20, 2, false, nullptr, 136, 117, 40},
+      {"Attack", "Compressor attack", FK_MS, .1f, 160, 12, false, nullptr, 195, 117, 40},
+      {"Release", "Compressor release", FK_MS, 8, 1600, 145, false, nullptr, 254, 117, 40},
+      {"Makeup", "Compressor makeup gain", FK_DB, 0, 18, 0, false, nullptr, 313, 117, 40},
+      {"Noise", "Generated noise level", FK_PCT, 0, 1, 0, false, nullptr, 372, 117, 40}},
+     771, 0},
+    {"HI SPEED DUPE", 4,
+     {{"Operating Level", "Recording amplifier operating level", FK_PCT, 0, 1, .30f, false, nullptr, 91, 52, 48},
+      {"Bias", "Diode and transistor symmetry", FK_BIP, -1, 1, 0, false, nullptr, 183, 52, 42},
+      {"Recovery", "Automatic level control recovery", FK_MS, 5, 100, 34, false, nullptr, 261, 52, 42},
+      {"Out Trim", "Output gain compensation trim", FK_DB, -24, 12, 0, false, nullptr, 340, 52, 42}},
+     382, 1, -1, -1, -1, 131, 111, 130, 48},
 };
 
 const FxDef& FxInfo(int type) { return kDefs[(type > 0 && type < FX_TYPES) ? type : 0]; }
@@ -1001,6 +1028,7 @@ static float FxDefaultMix(int type) {
     case FX_HALL: return 0.2097f;
     case FX_INVERSE: return 0.11f;
     case FX_PLATE: return 0.1698f;
+    case FX_STEELPLATE: return 0.22f;
     case FX_ROOM: return 0.2097f;
     case FX_BUSCOMP: case FX_FMORPH: case FX_DRUMDYN: case FX_ENHANCER: case FX_FLANGER: case FX_HILO: case FX_PHASEMOD: case FX_PHASER:
       return 0.5f;
@@ -1013,10 +1041,12 @@ static float FxDefaultMix(int type) {
 void FxSlot::setDefaults() {
   const FxDef& d = FxInfo(type);
   pname[0] = 0;
+  lofi.publish({});
   const FxUserDefault& u = gFxUserDef[(type > 0 && type < FX_TYPES) ? type : 0];
   if (type > 0 && u.set) {   // 9.29: Save as default
     for (int i = 0; i < kFxParams; i++) p[i] = i < d.nParams ? u.p[i] : 0;
     trim = u.trim; mix = u.mix; level = u.level;
+    lofi.publish(u.lofi);
     return;
   }
   for (int i = 0; i < kFxParams; i++) p[i] = i < d.nParams ? d.p[i].def : 0;
@@ -1048,6 +1078,7 @@ static void FxUpgradeUnits(FxSlot& s) {
 }
 void FxApplyValues(FxSlot& s, const char* vals, const char* name, bool oldUnits) {
   const FxDef& d = FxInfo(s.type);
+  s.lofi.publish({});
   for (int i = 0; i < kFxParams; i++) s.p[i] = i < d.nParams ? d.p[i].def : 0;   // from the factory settings, not the user's defaults
   s.trim = s.level = 1;
   s.mix = FxDefaultMix(s.type);
@@ -1184,7 +1215,35 @@ const float* FxDspUnits(int type, const float* in, float* out) {
     default: return in;
   }
 }
-void FxChain::process(float* L, float* R, int n, double tempo, float* scratch) {
+FxLofiSettings FxLofiSettings::read() const {
+  return {AtomicLoad(&source), AtomicLoad(&noiseType), AtomicLoad(&filters), AtomicLoad(&compressor),
+          AtomicLoad(&noisePosition), AtomicLoad(&highQ), AtomicLoad(&lowQ),
+          AtomicLoad(&noiseAttack), AtomicLoad(&noiseDecay), AtomicLoad(&driveOrder), AtomicLoad(&age),
+          AtomicLoad(&highModel), AtomicLoad(&lowModel)};
+}
+void FxLofiSettings::publish(const FxLofiSettings& values) {
+  AtomicStore(&source, Clamp(values.source, 0, FxNoiseSource::Count - 1));
+  AtomicStore(&noiseType, Clamp(values.noiseType, 0, NoiseTypes - 1));
+  AtomicStore(&filters, Clamp(values.filters, 0, FilterPositions - 1));
+  AtomicStore(&compressor, Clamp(values.compressor, (int)Pre, (int)Post));
+  AtomicStore(&noisePosition, Clamp(values.noisePosition, (int)Pre, (int)Post));
+  AtomicStore(&highQ, Clamp(values.highQ, 5000, 80000));
+  AtomicStore(&lowQ, Clamp(values.lowQ, 5000, 80000));
+  AtomicStore(&noiseAttack, Clamp(values.noiseAttack, 1, 5000));
+  AtomicStore(&noiseDecay, Clamp(values.noiseDecay, 50, 20000));
+  AtomicStore(&driveOrder, values.filters == Last ? (int)FollowChain : Clamp(values.driveOrder, (int)FollowChain, (int)AfterFilters));
+  AtomicStore(&age, Clamp(values.age, 0, 10000));
+  AtomicStore(&highModel, Clamp(values.highModel, 0, FilterModels - 1));
+  AtomicStore(&lowModel, Clamp(values.lowModel, 0, FilterModels - 1));
+}
+
+void FxFollowLevels::capture(int source, const float* l, const float* r, int n, float gain) {
+  float level = 0;
+  for (int i = 0; i < n; ++i) level = Max(level, Max(fabsf(l[i]), fabsf(r[i])));
+  peak[source] = Max(peak[source], level * gain);
+}
+
+void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, const FxFollowLevels* follow) {
   if (!any()) return;
   float* dryL = scratch;
   float* dryR = scratch + n;
@@ -1200,6 +1259,14 @@ void FxChain::process(float* L, float* R, int n, double tempo, float* scratch) {
     FxSlot& sl = s[k];
     FxDsp* d = AtomicLoad(&sl.dsp);
     if (!d || !sl.active) continue;
+    if (d->type == FX_LOFI) {
+      const auto settings = sl.lofi.read();
+      float envelope = 0;
+      if (settings.source == FxNoiseSource::Free) envelope = 1.f;
+      else if (settings.source == FxNoiseSource::Input) envelope = -1.f;
+      else if (follow) envelope = follow->peak[settings.source];
+      d->setLofiSettings(settings, envelope);
+    }
     float trim = FxHasInput(sl.type) ? Clamp(sl.trim + sl.xm[FXI_TRIM], 0.f, 1.f) : 1.f, m = Clamp(sl.mix + sl.xm[FXI_MIX], 0.f, 1.f), lv = Clamp(sl.level + sl.xm[FXI_LEVEL], 0.f, 1.f);
     const float* pv = sl.p;
     float pm[kFxParams];
@@ -1311,6 +1378,16 @@ void FxSetType(FxSlot& s, int type, double sr, FxGraveyard& gy, int epoch) {
 void FxSaveSlot(const FxSlot& s, Str& out) {
   out += Str::fmt("\"%s\" %d %g %g %g", FxInfo(s.type).name, s.active, s.trim, s.mix, s.level).c();
   for (int i = 0; i < kFxParams; i++) out += Str::fmt(" %g", s.p[i]).c();
+  if (s.type == FX_LOFI) {
+    const auto settings = s.lofi.read();
+    if (settings.source != FxNoiseSource::Free) out += Str::fmt(" follow=%d", settings.source).c();
+    out += Str::fmt(" lofi=%d,%d,%d,%d,%d,%d,%d,%d", settings.noiseType, settings.filters, settings.compressor,
+                    settings.noisePosition, settings.highQ, settings.lowQ, settings.noiseAttack, settings.noiseDecay).c();
+    if (settings.driveOrder != FxLofiSettings::FollowChain || settings.age)
+      out += Str::fmt(" tape=%d,%d", settings.driveOrder, settings.age).c();
+    if (settings.highModel != FxLofiSettings::Sem || settings.lowModel != FxLofiSettings::Sem)
+      out += Str::fmt(" models=%d,%d", settings.highModel, settings.lowModel).c();
+  }
   if (s.pname[0]) out += Str::fmt(" \"%s\"", s.pname).c();   // 9.75: its preset's name (older builds stop reading before it)
 }
 
@@ -1341,6 +1418,33 @@ static void ParseSlotValues(FxSlot& s, const char* q) {
   }
   s.active = act != 0;
   while (*q == ' ') q++;
+  if (s.type == FX_LOFI) {
+    FxLofiSettings settings;
+    if (sscanf(q, "follow=%d%n", &settings.source, &pos) == 1) q += pos;
+    while (*q == ' ') q++;
+    auto extended = settings;
+    if (sscanf(q, "lofi=%d,%d,%d,%d,%d,%d,%d,%d%n", &extended.noiseType, &extended.filters, &extended.compressor,
+               &extended.noisePosition, &extended.highQ, &extended.lowQ, &extended.noiseAttack, &extended.noiseDecay, &pos) == 8) {
+      settings = extended;
+      q += pos;
+    }
+    while (*q == ' ') q++;
+    int order = 0, age = 0;
+    if (sscanf(q, "tape=%d,%d%n", &order, &age, &pos) == 2) {
+      settings.driveOrder = order;
+      settings.age = age;
+      q += pos;
+    }
+    while (*q == ' ') q++;
+    int high = 0, low = 0;
+    if (sscanf(q, "models=%d,%d%n", &high, &low, &pos) == 2) {
+      settings.highModel = high;
+      settings.lowModel = low;
+      q += pos;
+    }
+    s.lofi.publish(settings);
+    while (*q == ' ') q++;
+  }
   if (*q == '"') {   // 9.75: the preset's name
     const char* e = strchr(q + 1, '"');
     if (e) { int n = Min((int)(e - q - 1), (int)sizeof s.pname - 1); memcpy(s.pname, q + 1, n); s.pname[n] = 0; }
@@ -1383,6 +1487,7 @@ bool FxApplyText(FxSlot& s, const char* t, int ver) {
   FxClampSlot(tmp);
   memcpy(s.p, tmp.p, sizeof s.p);
   s.trim = tmp.trim; s.mix = tmp.mix; s.level = tmp.level; s.active = tmp.active;
+  s.lofi.publish(tmp.lofi.read());
   memcpy(s.pname, tmp.pname, sizeof s.pname);
   return true;
 }

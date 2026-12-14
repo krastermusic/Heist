@@ -1291,13 +1291,17 @@ void Engine::render(MixBus& bus, int off, int n) {
     const float* xm = pd.prun.xm;
     for (int k = 0; k < 4; k++) ps[k] = Clamp(pp.psend[k] + pd.sendMod[k] + xm[XP_SEND1 + k], 0.f, 1.f);
     float plev = xm[XP_LEVEL] != 0 ? XFaderDb(pp.padLevel, xm[XP_LEVEL], 2.f) : pp.padLevel;
-    runChannel(pL, pR, n, pd.pfx, pd.prun, FaderGain(plev), Clamp(pp.padPan + xm[XP_PAN] * 2.f, -1.f, 1.f), muted, ps, pp.padOut, bus, off,
+    const float padGain = FaderGain(plev);
+    if (!muted && pused[pad] && padGain > 0)
+      bus.followNow.capture(FxNoiseSource::pad(index, pad), pL, pR, n, padGain);
+    runChannel(pL, pR, n, pd.pfx, pd.prun, padGain, Clamp(pp.padPan + xm[XP_PAN] * 2.f, -1.f, 1.f), muted, ps, pp.padOut, bus, off,
                bus.engIn[index][0] + off, bus.engIn[index][1] + off, false);
   }
   AtomicAdd(&epoch, 1);
 }
 
 void MixBus::clear() {
+  followNow = {};
   memset(engIn, 0, sizeof(engIn));
   memset(aux, 0, sizeof(aux));
   memset(master, 0, sizeof(master));
@@ -1324,7 +1328,7 @@ void BusAdd(MixBus& b, int out, int off, const float* L, const float* R, int n, 
 void Engine::runChannel(float* L, float* R, int n, FxChain& fx, ChanRun& run, float gain, float pan, bool muted, const float* send,
                         int out, MixBus& b, int off, float* parentL, float* parentR, bool layer) {
   (void)layer;
-  fx.process(L, R, n, fxTempo, scratch);
+  fx.process(L, R, n, fxTempo, scratch, &b.followPrevious);
   float bl, br;
   BalancePan(Clamp(pan, -1.f, 1.f), &bl, &br);
   float tl = muted ? 0.f : gain * bl, tr = muted ? 0.f : gain * br;
@@ -1382,6 +1386,9 @@ void Engine::render(float* outL, float* outR, int n) {
     }
     peak[0] = pl;
     peak[1] = pr;
+    ownBus->followNow.capture(FxNoiseSource::engine(index), ownBus->engIn[index][0], ownBus->engIn[index][1], c, 1.f);
+    ownBus->followNow.capture(FxNoiseSource::Main, outL + pos, outR + pos, c, 1.f);
+    ownBus->followPrevious = ownBus->followNow;
     pos += c;
   }
 }

@@ -2433,6 +2433,10 @@ struct FxInverse : FxDsp {
   void reset() override { line.clear(); for (int c = 0; c < 2; c++) for (int a = 0; a < 4; a++) ap[c][a].clear(); hp[0] = hp[1] = lp[0] = lp[1] = 0; for (int k = 0; k < K; k++) tsC[k][0] = tsC[k][1] = -1; }
 };
 
+#include "fxsteelplate.inc"
+#include "fxlofi.inc"
+#include "fxdupe.inc"
+
 FxDsp* FxCreateDev(int type, double sr) {
   switch (type) {
     case FX_SHAPEDIST: return new FxShapeDist(sr);
@@ -2464,6 +2468,9 @@ FxDsp* FxCreateDev(int type, double sr) {
     case FX_BLOOM: return new FxBloom(sr);
     case FX_HALL: return new FxHallV(sr);
     case FX_PLATE: return new FxPlateV(sr);
+    case FX_STEELPLATE: return new FxSteelPlate(sr);
+    case FX_LOFI: return new FxLofi(sr);
+    case FX_HISPEEDDUPE: return new FxDupe(sr);
     case FX_ROOM: return new FxRoomV(sr);
     case FX_REVERB: return new FxReverbV(sr);
     case FX_INVERSE: return new FxInverse(sr);

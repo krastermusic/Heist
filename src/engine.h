@@ -32,12 +32,13 @@ struct ChanRun { float gl = 1, gr = 1; float meter[2] = {0, 0}; bool init = fals
 // everything below the engine channel sums into these (one block piece at a time)
 static const int kMixChunk = 64;   // 9.64: was 256 - the Global Mixer's modulated Level / Pan / sends moved in 256-sample segments
 static const int kModBlock = 32;   // 9.61: the most samples between two modulation / live-knob updates
-static const int kMaxEngines = 8;
+static const int kMaxEngines = FxNoiseSource::kEngines;
 struct MixBus {
   float engIn[kMaxEngines][2][kMixChunk];   // each engine's pads (Output = Parent) sum here
   float aux[kAuxes][2][kMixChunk];
   float sub[kSubOuts][2][kMixChunk];
   float master[2][kMixChunk];
+  FxFollowLevels followNow, followPrevious;  // all followers read the previous mixer chunk, independent of channel order
   u32 subUsed = 0;
   int auxPre[kAuxes] = {0, 0, 0, 0};   // the Aux's "Pre" button (sends taken before the fader)
   void clear();
@@ -305,7 +306,7 @@ const int KEY_REPEAT = -3;   // 9.27: Pad Repeat hits (recorded like hand-played
 const int KEY_GUI = -2;   // voices started by a click: released when the mouse button goes up
 
 struct Engine {
-  static const int kPads = 64;
+  static const int kPads = FxNoiseSource::kPads;
   static const int kVoices = 64;
   Pad pads[kPads];
   Voice voices[kVoices];

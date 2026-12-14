@@ -17,7 +17,9 @@ if [[ -x "$scanner" ]]; then
   mkdir "$testdir/plugins"
   ditto build/mac/Heist.vst3 "$testdir/plugins/Heist.vst3"
   "$scanner" --db "$testdir/test.db" --vst3 "test=$testdir/plugins" --verbose
-  [[ $(sqlite3 "$testdir/test.db" "select count(*) from plugins where name='Heist' and version='11.28'") == 1 ]]
+  version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/mac/Heist.vst3/Contents/Info.plist)
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+  [[ $(sqlite3 "$testdir/test.db" "select count(*) from plugins where name='Heist' and version='$version'") == 1 ]]
 else
   echo "Live scanner unavailable, skipping discovery test"
 fi

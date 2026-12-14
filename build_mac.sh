@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+major=$(awk '$2 == "HEIST_VER_MAJOR" {print $3}' src/plugin.h)
+minor=$(awk '$2 == "HEIST_VER_MINOR" {print $3}' src/plugin.h)
+build=$(awk '$2 == "HEIST_MAC_BUILD" {print $3}' src/plugin.h)
+version="$major.$minor.$build"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 make -f Makefile.mac -j"${JOBS:-4}" all
 for format in vst3 clap; do
 bundle="build/mac/Heist.$format"
@@ -12,8 +17,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <key>CFBundleIdentifier</key><string>audio.heist.Heist.$format</string>
 <key>CFBundleName</key><string>Heist</string>
 <key>CFBundlePackageType</key><string>BNDL</string>
-<key>CFBundleShortVersionString</key><string>11.28</string>
-<key>CFBundleVersion</key><string>11.28</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 </dict></plist>
 PLIST
 codesign --force --sign - "$bundle"

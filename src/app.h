@@ -13,21 +13,25 @@ struct WaveCache {
 };
 
 struct SlMark { int pos; bool locked; signed char type = -1; };   // 10.33 type: the slice starting here, set by hand (-1: as heard)
-struct SlicerState {
-  bool open = false;
-  Str path;
-  Sample* s = nullptr;
+struct SlicerLayout {
   int a = 0, b = 0;                 // start / end markers (frames)
   Vec<SlMark> marks;                // slice points after the start, ascending
-  SliceCache flux;                  // 10.38: the detector's analysis of this sample (Sensitivity drags and markers reuse it)
   bool transient = true;            // off = Divide
   float sens = 0.75f;
   int divisions = 16;
   bool autoTempo = true;
   double bpm = 120, bars = 1, beats = 0;
   bool useLayers = false;
-  bool classify = false;            // 10.33 (the classic slicer's Classify): kicks to pads 1-4, snares 5-8, hihats 9-12, percussion 13-16
-  signed char type0 = -1;           // 10.33: the first slice's type set by hand (-1: as heard)
+  bool classify = false;
+  signed char type0 = -1;           // the first slice's type set by hand (-1: as heard)
+};
+struct SlicerState : SlicerLayout {
+  bool open = false;
+  bool manualExtract = false;       // Reslice waits for an explicit Audio / Pattern extraction
+  Str path;
+  Sample* s = nullptr;
+  SlicerLayout original;
+  SliceCache flux;                  // the detector's analysis, shared by subsequent edits
   Vec<signed char> heard;           // 10.33: each slice's type as heard (0 kick, 1 snare, 2 hihat, 3 percussion, 10.67: 4 melodic)
   Vec<int> heardA, heardB;          //        and the slice it was heard for (a slice not changed isn't heard again)
   u32 heardKey = 0;                 //        for these slices
@@ -297,6 +301,21 @@ struct App {
   void padPaste(int pad, bool withPattern);
   void padClear(int pad);
   void padClone(int pad, int how);
+  struct MelodicSpreadSettings {
+    int engine = -1, source = -1, serial = -1;
+    int sampleNote = 0, key = 0, scale = 0, firstBank = 0, lastBank = 3;
+    bool replace = false;
+  } melodicSpread;
+  struct MelodicSpreadPlan {
+    bool fill[Engine::kPads] = {};
+    int offset[Engine::kPads] = {};
+    int count = 0, occupied = 0, replaced = 0, locked = 0, outOfRange = 0, rootShift = 0;
+    bool lockedRoot = false, rootOutOfRange = false;
+  };
+  void openMelodicSpread(int pad);
+  MelodicSpreadPlan planMelodicSpread();
+  bool applyMelodicSpread(const MelodicSpreadPlan& plan);
+  void drawMelodicSpread();
   bool saveLayerSample(int pad, int l);
   void padMenu(int pad, int x, int y);
   void padMenuResult();
@@ -685,7 +704,7 @@ struct App {
   bool extPlayKey = false;       // Space with extended keyboard controls: the Play button
   double allUpSince = 0;              // 9.42: since when no mouse button is down (a lost release must not leave a drag)
   // 9.27: modal panels (Tools menu): Preferences, Find missing files, Export as audio
-  enum { PANEL_NONE, PANEL_PREFS, PANEL_MISSING, PANEL_EXPORT, PANEL_ABOUT };   // (9.87: Help > About)
+  enum { PANEL_NONE, PANEL_PREFS, PANEL_MISSING, PANEL_EXPORT, PANEL_ABOUT, PANEL_MELODIC_SPREAD };   // (9.87: Help > About)
   int panel = PANEL_NONE;
   // 9.87 (as designed): Preferences: Cancel puts back what the panel had when it opened; UI scaling asks to keep it
   struct PrefsKeep {
@@ -1067,7 +1086,11 @@ struct App {
   u32 numEditId = 0;   // 9.30: the number box being typed into
   TextEdit numEdit;
   bool numMoved = false;
-  void openSlicer(const char* path);
+  void openSlicer(const char* path, bool manualExtract = false);
+  void resliceButton(Rect r);
+  void revertSliceLayout();
+  bool slicerAutoLoad() const { return settings.autoLoad && !sl.manualExtract; }
+  Vec<Str> resliceSources;
   void closeSlicer(bool done);
   void slicerTempo();
   void slicerDetect();
