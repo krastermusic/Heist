@@ -144,3 +144,7 @@ Each roll rearranges the existing slice triggers while retaining their timing.
 Original restores the last extracted order. Done keeps the current variation.
 Re-extracting the pattern starts over. The waveform preview plays the source
 region. Use the sequencer transport to hear the rearranged pattern.
+
+Enable **Keep beats** before clicking Randomise to preserve the original
+numbered beats and “ands” on a 1/16 grid. In a 16-step bar, steps 1, 3, 5, 7,
+9, 11, 13 and 15 stay fixed. Only the intervening hits trade places.

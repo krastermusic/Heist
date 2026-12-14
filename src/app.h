@@ -19,6 +19,7 @@ struct SlicerState {
   Vec<Hit> hits;
   Pattern* extracted = nullptr;
   u32 shuffleSeed = 0;
+  bool keepBeats = false;
   bool open = false;
   Str path;
   Sample* s = nullptr;
