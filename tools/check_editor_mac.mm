@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
     assert(sl.a == 0 && sl.b == sl.s->frames);
     fprintf(stderr, "Slicer pan and zoom checks passed\n");
     // Shuffle, then restore both a simple loop and a loop spanning multiple layers.
-    for (int count : {8, 80}) {
+    for (int count : {8, 16, 80}) {
       sl.transient = false;
       sl.useLayers = count > 64;
       sl.divisions = count;
@@ -123,6 +123,25 @@ int main(int argc, char** argv) {
           assert(p->E().pads[h.pad].layerSample(Max(0, h.force - 1)) == sl.s);
         }
         a.slicerShuffle(false);
+      }
+      if (count == 16) {
+        press(520);  // Keep beats after an unrestricted shuffle
+        assert(sl.keepBeats);
+        for (int roll = 0; roll < 5; ++roll) {
+          press(355);
+          bool changed = false;
+          bool used[16] = {};
+          for (int i = 0; i < 16; ++i) {
+            int source = sl.hits[i].source;
+            assert(!used[source] && pat.vel[source][i]);
+            used[source] = true;
+            if (i % 2 == 0) assert(source == i);
+            else if (source != i) changed = true;
+          }
+          assert(changed);
+        }
+        press(520);
+        assert(!sl.keepBeats);
       }
       press(445);
       assert(!memcmp(original, &pat, sizeof pat));
