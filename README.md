@@ -1,11 +1,13 @@
-# Heist
+# Heist for Apple Silicon
 
-Heist is a drum sampler and step sequencer. You load sounds onto pads, program a beat,
-and shape it with mixers, effects and modulation. It runs inside your DAW as a VST3 or
-CLAP instrument on Windows, Linux and Apple Silicon macOS.
+Heist is a drum sampler and step sequencer. Load sounds onto pads, program a beat,
+and shape it with mixers, effects and modulation. This fork builds native ARM64 VST3
+and CLAP instruments for macOS.
 
-I built it for my own beats and kept adding to it until it did everything I needed, so
-now I share it. Download the ready-to-use build below, or build it from the full source code here.
+Heist was created by the [upstream Heist developers](https://github.com/heistaudio/Heist).
+For Windows and Linux builds, see the [upstream releases](https://github.com/heistaudio/Heist/releases).
+The upstream project documentation and version history are available in the
+[original repository](https://github.com/heistaudio/Heist).
 
 ## What it does
 
@@ -17,49 +19,32 @@ now I share it. Download the ready-to-use build below, or build it from the full
 - **Export it** — song, patterns, stems or one-shots, straight to WAV
 - **Your packs, sorted** — Heist listens to your samples and groups them by type
 
-## Download
+## Build and install on macOS
 
-Grab the ready-to-use build from the **[latest release](https://github.com/heistaudio/Heist/releases/latest)**.
-64-bit, Windows and Linux.
+Install the Apple Command Line Tools, then run this from the checkout:
 
-## Install
+```sh
+./build_mac.sh
+```
 
-Unzip, then copy the files for your system. If your DAW is open, restart it or rescan
-your plug-ins.
+The script compiles and ad hoc signs both Apple Silicon bundles. Copy the entire
+bundle for each format you use.
 
-**macOS on Apple Silicon (local build)**
-
-With Apple Command Line Tools installed, `./build_mac.sh` builds and ad-hoc signs
-both bundles. Copy the entire bundle for each format you use.
-
-| Bundle | Goes in |
+| Built bundle | User plug-in folder |
 |---|---|
 | `build/mac/Heist.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
 | `build/mac/Heist.clap` | `~/Library/Audio/Plug-Ins/CLAP/` |
 
-Run `./test_mac.sh` in a graphical session to build and exercise both formats.
-The test opens each editor twice, saves PNGs in `build/mac`, drops a generated
-WAV onto a pad and checks for audio after a MIDI note. It also checks discovery
-with Live 12 Suite's scanner when available. Set `LIVE_SCANNER` to use another
-scanner executable. Tests use a temporary home and a separate scanner database.
+If your DAW is open, restart it or rescan your plug-ins. For Ableton Live, use VST3.
 
-**Windows**
+### Test locally
 
-| File | Goes in |
-|---|---|
-| `Windows\Heist.vst3` | `C:\Program Files\Common Files\VST3\` |
-| `Windows\Heist.clap` | `C:\Program Files\Common Files\CLAP\` |
-
-**Linux**
-
-| File | Goes in |
-|---|---|
-| `Linux/Heist.vst3` | `~/.vst3/` |
-| `Linux/Heist.clap` | `~/.clap/` |
-
-For everyone on the machine instead of just you, use `/usr/lib/vst3/` and `/usr/lib/clap/`.
-
-Your presets, kits and engines are saved in `Documents/Heist`.
+Run `./test_mac.sh` in a graphical macOS session. The smoke host opens both editors,
+loads a generated WAV, and checks audio output from a MIDI note. Editor checks cover
+pattern shortcuts, slicer zoom and pan, and pattern randomisation. The test also checks
+VST3 discovery using Ableton Live 12 Suite's scanner when available. Set `LIVE_SCANNER`
+to use a different scanner executable. The tests use a temporary configuration and a
+separate scanner database.
 
 ## First run — point Heist at your samples
 
@@ -107,26 +92,20 @@ with "All assigned outputs". Every file is the same length, so they line up in y
 detected" asks you; the other two normalize for you. **Loop** renders two passes so the
 tail of the last hit carries over, and **AutoCrop** trims the silence off the end.
 
-## Build it yourself
-
-```
-bash build_linux.sh                          # Linux: clang and X11
-WINE_DIR=/path/to/wine bash build_win.sh     # Windows: cross-compiled with clang + lld and Wine's Windows headers
-```
-
-The plug-ins land in `build/lin` and `build/win`.
-
 ## License
 
-Heist is free software under the GNU General Public License v3 — see [LICENSE](LICENSE).
-Use it, change it, share it. Anything you release built on it has to stay free the same way.
+Heist and this fork are licensed under the GNU General Public License v3.
+See [LICENSE](LICENSE). The fork retains the upstream project history and attribution.
 
-The code in `third_party/` isn't mine: the CLAP headers (MIT) and Steinberg's VST3 C API
-header (BSD). The fonts are LGPL 2.1+ — see [FONT_LICENSE.txt](FONT_LICENSE.txt).
+The bundled CLAP headers use the [MIT license](third_party/clap/LICENSE). Steinberg's
+VST3 C API header uses the [BSD license](third_party/vst3/LICENSE.txt). The bundled
+fonts use the LGPL 2.1 or later. See [FONT_LICENSE.txt](FONT_LICENSE.txt).
 
-[CHANGELOG.txt](CHANGELOG.txt) has what changed in each version.
+[CHANGELOG.txt](CHANGELOG.txt) records the upstream project history.
 
 ## macOS editor controls
+
+Use the **Skin** menu to choose Industrial Light, Hertz, or an upstream skin.
 
 With Heist focused and the pointer over the Pattern steps, use ⌘A to select
 all events across all pad banks and ⇧⌘A to deselect. ⌘C copies, ⌘X cuts and
