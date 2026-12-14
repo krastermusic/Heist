@@ -145,6 +145,7 @@ Original restores the last extracted order. Done keeps the current variation.
 Re-extracting the pattern starts over. The waveform preview plays the source
 region. Use the sequencer transport to hear the rearranged pattern.
 
-Enable **Keep beats** before clicking Randomise to preserve the original
-numbered beats and “ands” on a 1/16 grid. In a 16-step bar, steps 1, 3, 5, 7,
-9, 11, 13 and 15 stay fixed. Only the intervening hits trade places.
+Enable **Keep beats** to hold the original hits on steps 1, 5, 9 and 13 of
+each 16-step bar. Enable **Allow repeats** to let any slice play more than
+once on the remaining hits. Some slices may be skipped. With repeats off,
+each extracted trigger is used once. Both options apply on the next roll.

@@ -15342,23 +15342,38 @@ void App::slicerShuffle(bool original) {
       }
   }
   if (!original) {
-    // At 1/16 resolution keep the counted beats and the "ands" of the
-    // extracted loop, even if a previous roll moved them. Shift stays with its slot.
-    auto fixed = [&](int i) { return sl.keepBeats && hits[i].step % 2 == 0; };
-    if (sl.keepBeats) {
-      if (P.res != RES_16) { p->setStatus("Keep beats requires a 1/16 pattern"); return; }
+    if (sl.keepBeats && P.res != RES_16) { p->setStatus("Keep beats requires a 1/16 pattern"); return; }
+    auto fixed = [&](int i) { return sl.keepBeats && hits[i].step % 4 == 0; };
+    // A repeat roll can omit sources. Rebuild the full pool when returning to
+    // exclusive mode, or when a previously shuffled downbeat needs restoring.
+    bool seen[Engine::kPads * Pad::kLayers] = {};
+    bool reset = sl.allowRepeats;
+    for (int i = 0; i < hits.n; ++i) {
+      if (seen[order[i]] || (fixed(i) && order[i] != i)) reset = true;
+      seen[order[i]] = true;
+    }
+    if (reset) {
+      memset(occupied, 0, sizeof occupied);
       for (int i = 0; i < hits.n; ++i) {
-        if (!fixed(i) || order[i] == i) continue;
-        memset(occupied, 0, sizeof occupied);
-        for (int j = 0; j < hits.n; ++j) {
-          order[j] = j;
-          occupied[hits[j].pad][hits[j].step] = true;
-        }
-        break;
+        order[i] = i;
+        occupied[hits[i].pad][hits[i].step] = true;
       }
     }
     bool changed = false;
-    for (int i = hits.n - 1; i > 0; --i) {
+    if (sl.allowRepeats) {
+      // Draw with replacement from the original hits. Reserve unprocessed
+      // slots so simultaneous hits can never overwrite each other.
+      for (int i = 0; i < hits.n; ++i) {
+        if (fixed(i)) continue;
+        int step = hits[i].step;
+        occupied[hits[i].pad][step] = false;
+        int choices = 0;
+        for (int j = 0; j < hits.n; ++j)
+          if (!occupied[hits[j].pad][step] && DiceRand(sl.shuffleSeed) % ++choices == 0) order[i] = j;
+        occupied[hits[order[i]].pad][step] = true;
+        changed |= order[i] != hits[i].source;
+      }
+    } else for (int i = hits.n - 1; i > 0; --i) {
       if (fixed(i)) continue;
       int start = DiceRand(sl.shuffleSeed) % i;
       for (int k = 0; k < i; ++k) {
@@ -15375,6 +15390,9 @@ void App::slicerShuffle(bool original) {
         changed = true;
         break;
       }
+    }
+    if (!changed && reset) {
+      for (int i = 0; i < hits.n; ++i) changed |= order[i] != hits[i].source;
     }
     if (!changed) {
       p->setStatus(sl.keepBeats ? "Not enough free hits. Turn off Keep beats to shuffle all" : "No distinct slice timings to shuffle");
@@ -16089,7 +16107,10 @@ void App::drawSlicer() {
   if (btn(HashId("sl.restore"), restore, "Original")) slicerShuffle(true);
   Rect keep(SL_X + 166, 789 + slDy, 84, 18);
   if (btn(HashId("sl.keepBeats"), keep, "Keep beats", sl.keepBeats)) sl.keepBeats = !sl.keepBeats;
-  if (ui.mouseIn(keep)) hint = "Keep original hits on steps 1, 3, 5, 7... when randomising a 1/16 pattern";
+  if (ui.mouseIn(keep)) hint = "Keep original hits on steps 1, 5, 9 and 13 of each 1/16 bar";
+  Rect repeats(SL_X + 254, 789 + slDy, 100, 18);
+  if (btn(HashId("sl.repeats"), repeats, "Allow repeats", sl.allowRepeats)) sl.allowRepeats = !sl.allowRepeats;
+  if (ui.mouseIn(repeats)) hint = "Allow the same slice to play more than once when randomising";
   if (ui.mouseIn(shuffle)) hint = "Shuffle the extracted slices while keeping the rhythm";
   if (ui.mouseIn(restore)) hint = "Restore the extracted slice order";
   Str help;
@@ -16097,7 +16118,7 @@ void App::drawSlicer() {
     if (*q == '\n') help.append(",  ");   // 10.33: (a two-line tip on one line)
     else help.append(q, 1);
   }
-  cv.textBox(FONT_SMALL, Rect(SL_X + 258, 789 + slDy, Max(50, SL_W - 398), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
+  cv.textBox(FONT_SMALL, Rect(SL_X + 362, 789 + slDy, Max(50, SL_W - 502), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
   Rect cnr(slR - 125, 789 + slDy, 60, 18), dnr(slR - 60, 789 + slDy, 60, 18);
   if (btn(HashId("sl.cancel"), cnr, "Cancel", false, true, nullptr, FONT_NORMAL)) { closeSlicer(false); return; }
   if (ui.mouseIn(cnr)) hint = "Cancel Slicing Process";
