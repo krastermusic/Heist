@@ -135,10 +135,34 @@ int main(int argc, char** argv) {
             int source = sl.hits[i].source;
             assert(!used[source] && pat.vel[source][i]);
             used[source] = true;
-            if (i % 2 == 0) assert(source == i);
+            if (i % 4 == 0) assert(source == i);
             else if (source != i) changed = true;
           }
           assert(changed);
+        }
+        press(615);
+        assert(sl.allowRepeats);
+        bool repeated = false, offbeatMoved = false;
+        for (int roll = 0; roll < 5; ++roll) {
+          press(355);
+          bool used[16] = {};
+          for (int i = 0; i < 16; ++i) {
+            int source = sl.hits[i].source;
+            assert(pat.vel[source][i]);
+            if (i % 4 == 0) assert(source == i);
+            if (i % 4 == 2 && source != i) offbeatMoved = true;
+            repeated |= used[source];
+            used[source] = true;
+          }
+        }
+        assert(repeated && offbeatMoved);
+        press(615);
+        assert(!sl.allowRepeats);
+        press(355);
+        bool restoredPool[16] = {};
+        for (auto& hit : sl.hits) {
+          assert(!restoredPool[hit.source]);
+          restoredPool[hit.source] = true;
         }
         press(520);
         assert(!sl.keepBeats);
