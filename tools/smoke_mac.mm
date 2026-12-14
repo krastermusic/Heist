@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <cassert>
 #include <cmath>
+#include <initializer_list>
 #include <clap/clap.h>
 #include <vst3_c_api.h>
 
@@ -57,6 +58,24 @@ static void capture(NSView* parent, NSString* name) {
   assert(parent.subviews.count == 1);
   NSView* v = parent.subviews.firstObject;
   assert(v.bounds.size.width > 500 && v.bounds.size.height > 300);
+  // Check the actual AppKit cursor on grid entry, during hover and on exit.
+  for (int x : {550, 750, 350}) {
+    NSPoint pos = [v convertPoint:NSMakePoint(x, 200) toView:nil];
+    NSEvent* move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:pos modifierFlags:0
+                                    timestamp:0 windowNumber:v.window.windowNumber context:nil
+                                    eventNumber:0 clickCount:0 pressure:0];
+    [v mouseMoved:move];
+    NSCursor* pointer = NSCursor.currentCursor;
+    if (x == 350) {
+      assert(pointer == NSCursor.arrowCursor);
+    } else {
+      assert(NSEqualPoints(pointer.hotSpot, NSMakePoint(2, 2)));
+      NSBitmapImageRep* bitmap = [NSBitmapImageRep imageRepWithData:pointer.image.TIFFRepresentation];
+      assert(bitmap.pixelsWide == 20 && bitmap.pixelsHigh == 20);
+      assert([bitmap colorAtX:2 y:2].alphaComponent > 0.9);
+      assert([bitmap colorAtX:4 y:15].alphaComponent > 0.9);
+    }
+  }
   auto rep = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
   [v cacheDisplayInRect:v.bounds toBitmapImageRep:rep];
   NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];

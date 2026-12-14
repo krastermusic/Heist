@@ -75,25 +75,42 @@ struct MacEditor : Editor {
   NSPoint motion{};
   NSCursor* cursor() {
     int c = app->cursor;
+    if (c == CURSOR_NONE && !app->in.down[0]) return NSCursor.arrowCursor;
     if (c == CURSOR_IBEAM) return NSCursor.IBeamCursor;
     if (c == CURSOR_NS) return NSCursor.resizeUpDownCursor;
     if (c == CURSOR_WE) return NSCursor.resizeLeftRightCursor;
     int index = CursorArtIndex(c);
     if (index < 0 && c != CURSOR_NONE && c != CURSOR_NWSE) return NSCursor.arrowCursor;
     if (custom[c]) return custom[c];
+    // The grid has its own full-colour pencil. Convert straight ARGB to Cocoa's
+    // premultiplied RGBA bitmap without relying on NSColor conversions.
+    const CursorArgb* art32 = CursorArgbOf(c);
+    int width = art32 ? art32->w : 24;
+    int height = art32 ? art32->h : 24;
     auto rep = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil
-                                                        pixelsWide:24
-                                                        pixelsHigh:24
+                                                        pixelsWide:width
+                                                        pixelsHigh:height
                                                      bitsPerSample:8
                                                    samplesPerPixel:4
                                                           hasAlpha:YES
                                                           isPlanar:NO
                                                     colorSpaceName:NSDeviceRGBColorSpace
-                                                       bytesPerRow:96
+                                                       bytesPerRow:width * 4
                                                       bitsPerPixel:32] autorelease];
-    memset(rep.bitmapData, 0, 24 * 96);
+    if (!rep.bitmapData) return NSCursor.arrowCursor;
+    memset(rep.bitmapData, 0, height * rep.bytesPerRow);
     NSPoint hot = NSZeroPoint;
-    if (index >= 0) {
+    if (art32) {
+      hot = NSMakePoint(art32->hx, art32->hy);
+      for (int i = 0; i < width * height; ++i) {
+        u32 px = art32->px[i], a = px >> 24;
+        auto* dst = rep.bitmapData + 4 * i;
+        dst[0] = (((px >> 16) & 255) * a + 127) / 255;
+        dst[1] = (((px >> 8) & 255) * a + 127) / 255;
+        dst[2] = ((px & 255) * a + 127) / 255;
+        dst[3] = a;
+      }
+    } else if (index >= 0) {
       auto& art = kCursorArt[index];
       hot = NSMakePoint(art.hx, art.hy);
       for (int y = 0; y < 24 && art.rows[y]; ++y)
@@ -114,7 +131,7 @@ struct MacEditor : Editor {
           }
       }
     }
-    NSImage* img = [[[NSImage alloc] initWithSize:NSMakeSize(24, 24)] autorelease];
+    NSImage* img = [[[NSImage alloc] initWithSize:NSMakeSize(width, height)] autorelease];
     [img addRepresentation:rep];
     return custom[c] = [[NSCursor alloc] initWithImage:img hotSpot:hot];
   }
@@ -207,7 +224,8 @@ struct MacEditor : Editor {
     bool changed = app->frame();
     if (shownCursor != app->cursor) {
       shownCursor = app->cursor;
-      [view.window invalidateCursorRectsForView:view];
+      if (view.window.isKeyWindow && NSPointInRect([view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil], view.visibleRect))
+        [cursor() set];
     }
     if (changed || resized) present(false);
     if (!app->dragOutPath.empty() && NSApp.currentEvent.type == NSEventTypeLeftMouseDragged) {
@@ -253,6 +271,7 @@ struct MacEditor : Editor {
     }
     in.any = true;
     idle();
+    if (view && NSPointInRect(pt, view.bounds)) [cursor() set];
   }
 };
 @implementation HeistNativeView
@@ -303,8 +322,11 @@ struct MacEditor : Editor {
   in.down[0] = false;
   in.released[0] = in.any = true;
 }
-- (void)resetCursorRects {
-  if (self.owner) [self addCursorRect:self.bounds cursor:self.owner->cursor()];
+- (void)cursorUpdate:(NSEvent*)event {
+  if (self.owner) [self.owner->cursor() set];
+}
+- (void)mouseEntered:(NSEvent*)event {
+  if (self.owner) self.owner->mouse(event);
 }
 - (BOOL)isFlipped {
   return YES;
@@ -322,7 +344,7 @@ struct MacEditor : Editor {
   for (NSTrackingArea* a in [self trackingAreas]) [self removeTrackingArea:a];
   NSTrackingArea* a = [[[NSTrackingArea alloc] initWithRect:NSZeroRect
                                                     options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved |
-                                                            NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                                                            NSTrackingActiveInActiveApp | NSTrackingCursorUpdate | NSTrackingInVisibleRect
                                                       owner:self
                                                    userInfo:nil] autorelease];
   [self addTrackingArea:a];
