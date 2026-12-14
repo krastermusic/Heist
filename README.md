@@ -4,10 +4,7 @@ Heist is a drum sampler and step sequencer. Load sounds onto pads, program a bea
 and shape it with mixers, effects and modulation. This fork builds native ARM64 VST3
 and CLAP instruments for macOS.
 
-Heist was created by the [upstream Heist developers](https://github.com/heistaudio/Heist).
-For Windows and Linux builds, see the [upstream releases](https://github.com/heistaudio/Heist/releases).
-The upstream project documentation and version history are available in the
-[original repository](https://github.com/heistaudio/Heist).
+The [original Heist project](https://github.com/heistaudio/Heist) created the instrument and provides the Windows and Linux builds.
 
 ## What it does
 
