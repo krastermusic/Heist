@@ -12416,6 +12416,134 @@ void App::drawGrid() {
   drawGraphHeader(Rect(RX + 4, LANE_Y, SX - 6 - RX, LANE_B - LANE_Y), p->selPad, &p->splitLane, 1);
 }
 
+// Permute trigger assignments only. A pad cannot play two layers on one step.
+void App::shufflePattern(bool original) {
+  int cur = Clamp(p->S().current, 0, Sequencer::kPatterns - 1);
+  Pattern& P = p->S().pats[cur];
+  if (P.locked) { p->setStatus("The current pattern is locked"); return; }
+  auto& v = variations[p->cur][cur];
+  auto& hits = v.hits;
+  int length = Clamp(P.length, 1, Pattern::kMaxSteps);
+  bool eligible[Pattern::kRows] = {};
+  int count = 0;
+  for (int r = 0; r < Pattern::kRows; ++r) {
+    auto& pad = p->E().pads[r];
+    if (P.trackLocked(r) || pad.p.dlock || P.tlen(r) != length) continue;
+    eligible[r] = true;
+    for (int l = 0; l < Pad::kLayers; ++l)
+      if (pad.layerP(l).llock) eligible[r] = false;
+    if (eligible[r])
+      for (int s = 0; s < length; ++s) count += P.vel[r][s] != 0;
+  }
+  // Manual edits become the starting point for the next roll. Never restore
+  // over a different pattern, a new project or a user's subsequent edits.
+  bool match = count == hits.n && count && v.serial == p->stateSerial && v.length == length && v.res == P.res;
+  for (int i = 0; match && i < hits.n; ++i) {
+    const auto& t = hits[i];
+    const auto& h = hits[t.source];
+    match = eligible[t.pad] && P.vel[h.pad][t.step] == h.velocity &&
+            P.get(LANE_FORCE, h.pad, t.step) == h.force && P.get(LANE_SHIFT, h.pad, t.step) == t.shift;
+  }
+  if (!match) {
+    if (original) { p->setStatus("No matching original for this pattern"); return; }
+    if (count < 2) { p->setStatus("Need two unlocked hits on full-length tracks"); return; }
+    hits.clear();
+    v.serial = p->stateSerial;
+    v.length = length;
+    v.res = P.res;
+    for (int s = 0; s < length; ++s)
+      for (int r = 0; r < Pattern::kRows; ++r)
+        if (eligible[r] && P.vel[r][s])
+          hits.push({r, P.get(LANE_FORCE, r, s), P.vel[r][s], s, P.get(LANE_SHIFT, r, s), hits.n, 0, 0});
+  }
+  bool occupied[Pattern::kRows][Pattern::kMaxSteps] = {};
+  int order[Pattern::kRows * Pattern::kMaxSteps];
+  for (int i = 0; i < hits.n; ++i) {
+    const auto& t = hits[i];
+    occupied[hits[t.source].pad][t.step] = true;
+    order[i] = original ? i : t.source;
+  }
+  if (!original) {
+    if (keepBeats && P.res != RES_16) { p->setStatus("Keep beats requires a 1/16 pattern"); return; }
+    auto fixed = [&](int i) { return keepBeats && hits[i].step % 4 == 0; };
+    // A repeat roll can omit sources. Rebuild the full pool when returning to
+    // exclusive mode, or when a previously shuffled downbeat needs restoring.
+    bool seen[Pattern::kRows * Pattern::kMaxSteps] = {};
+    bool reset = allowRepeats;
+    for (int i = 0; i < hits.n; ++i) {
+      if (seen[order[i]] || (fixed(i) && order[i] != i)) reset = true;
+      seen[order[i]] = true;
+    }
+    if (reset) {
+      memset(occupied, 0, sizeof occupied);
+      for (int i = 0; i < hits.n; ++i) {
+        order[i] = i;
+        occupied[hits[i].pad][hits[i].step] = true;
+      }
+    }
+    bool changed = false;
+    if (allowRepeats) {
+      // Draw with replacement from the original hits. Reserve unprocessed
+      // slots so simultaneous hits can never overwrite each other.
+      for (int i = 0; i < hits.n; ++i) {
+        if (fixed(i)) continue;
+        int step = hits[i].step;
+        occupied[hits[i].pad][step] = false;
+        int choices = 0;
+        for (int j = 0; j < hits.n; ++j)
+          if (!occupied[hits[j].pad][step] && DiceRand(shuffleSeed) % ++choices == 0) order[i] = j;
+        occupied[hits[order[i]].pad][step] = true;
+        changed |= order[i] != hits[i].source;
+      }
+    } else for (int i = hits.n - 1; i > 0; --i) {
+      if (fixed(i)) continue;
+      int start = DiceRand(shuffleSeed) % i;
+      for (int k = 0; k < i; ++k) {
+        int j = (start + k) % i;
+        if (fixed(j)) continue;
+        auto& a = hits[order[i]];
+        auto& b = hits[order[j]];
+        int x = hits[i].step, y = hits[j].step;
+        if ((a.pad == b.pad && a.force == b.force) || (x == y && hits[i].shift == hits[j].shift)) continue;
+        if (a.pad != b.pad && x != y && (occupied[a.pad][y] || occupied[b.pad][x])) continue;
+        occupied[a.pad][x] = occupied[b.pad][y] = false;
+        occupied[a.pad][y] = occupied[b.pad][x] = true;
+        Swap(order[i], order[j]);
+        changed = true;
+        break;
+      }
+    }
+    if (!changed && reset) {
+      for (int i = 0; i < hits.n; ++i) changed |= order[i] != hits[i].source;
+    }
+    if (!changed) {
+      p->setStatus(keepBeats ? "Not enough free hits. Turn off Keep beats to shuffle all" : "No distinct hits to shuffle");
+      return;
+    }
+  }
+  // Only trigger, timing and layer change. Restore graph values under moved
+  // hits so rolling again or choosing Original leaves other automation alone.
+  for (const auto& t : hits) {
+    int r = hits[t.source].pad;
+    P.vel[r][t.step] = 0;
+    P.set(LANE_SHIFT, r, t.step, t.priorShift);
+    P.set(LANE_FORCE, r, t.step, t.priorForce);
+  }
+  for (int i = 0; i < hits.n; ++i) {
+    auto& t = hits[i];
+    t.source = order[i];
+    const auto& h = hits[t.source];
+    t.priorShift = P.get(LANE_SHIFT, h.pad, t.step);
+    t.priorForce = P.get(LANE_FORCE, h.pad, t.step);
+    P.set(LANE_SHIFT, h.pad, t.step, t.shift);
+    P.set(LANE_FORCE, h.pad, t.step, h.force);
+    P.vel[h.pad][t.step] = h.velocity;
+  }
+  clearSel();
+  firstFrame = true;
+  p->setStatus(original ? "Original pattern restored" : "Pattern randomised");
+}
+
 // ---------------------------------------------------------------- the bar under the grid (classic): track / nudge buttons,
 // horizontal scroll and zoom; Heist's status messages show here for a moment
 void App::drawFooter() {
@@ -12451,9 +12579,20 @@ void App::drawFooter() {
         else nudge(k == 4 ? -1 : 1, -1);
       }
     }
+    // Pattern variations stay beside the nudge controls even when the toolbar folds.
+    Rect roll(418, NAV_Y, 76, 13), restore(497, NAV_Y, 57, 13);
+    Rect keep(557, NAV_Y, 74, 13), repeats(634, NAV_Y, 90, 13);
+    if (btn(HashId("pat.shuffle"), roll, "Randomise", false, true, nullptr, FONT_CAP)) shufflePattern(false);
+    if (btn(HashId("pat.restore"), restore, "Original", false, true, nullptr, FONT_CAP)) shufflePattern(true);
+    if (btn(HashId("pat.beats"), keep, "Keep beats", keepBeats, true, nullptr, FONT_CAP)) keepBeats = !keepBeats;
+    if (btn(HashId("pat.repeats"), repeats, "Allow repeats", allowRepeats, true, nullptr, FONT_CAP)) allowRepeats = !allowRepeats;
+    if (ui.mouseIn(roll)) hint = "Shuffle the current pattern's hits while keeping their timing";
+    if (ui.mouseIn(restore)) hint = "Restore this pattern's order before randomising";
+    if (ui.mouseIn(keep)) hint = "Keep original hits on steps 1, 5, 9 and 13 of each 1/16 bar";
+    if (ui.mouseIn(repeats)) hint = "Allow the same hit to play more than once when randomising";
     // horizontal scroll bar and zoom
     int fullW = gridFullW(Clamp(p->S().pats[Clamp(p->S().current, 0, Sequencer::kPatterns - 1)].length, 1, Pattern::kMaxSteps));
-    Rect track(SX + 1, NAV_Y + 2, SW - 22, 8);
+    Rect track(732, NAV_Y + 2, SX + SW - 753, 8);
     int tw = Max(20, track.w * SW / Max(1, fullW));
     int maxS = Max(0, fullW - SW);
     int tx = track.x + (maxS > 0 ? (track.w - tw) * hScroll / maxS : 0);
@@ -12476,7 +12615,8 @@ void App::drawFooter() {
   bool fresh = !p->status.empty() && ui.now - p->statusTime < 4;
   if (fresh && (rightTab == 0 || Col.hstyle)) {   // (9.80: in its box on every page - the pages run down over that bar now)
     float w = cv.textWidth(FONT_SMALL, p->status.c()) + 16;
-    Rect m(rightTab == 0 ? SX + 20 : RX + 8, NAV_Y - 1, (int)Min(w, (float)SW - 60), 15);
+    int left = rightTab == 0 ? 732 : RX + 8;
+    Rect m(left, NAV_Y - 1, (int)Min(w, (float)(SX + SW - left - 22)), 15);
     cv.fill(m, Col.tipBg);
     cv.frame(m, Col.tipEdge);
     cv.textBox(FONT_SMALL, Rect(m.x + 6, m.y, m.w - 10, m.h), p->status.c(), Col.tipText);
@@ -15250,8 +15390,6 @@ void App::slicerExtract(bool audio, bool pattern) {
     if (sl.useLayers && n > Engine::kPads)
       for (int pad = 0; pad < Engine::kPads; pad++) if (!e.pads[pad].p.dlock) e.pads[pad].p.layerMode = LAYERS_RR_RESET;
   }
-  sl.extracted = nullptr;
-  sl.hits.clear();
   if (pattern && P.locked) p->setStatus("The current pattern is locked: the slicer leaves it alone");
   else if (pattern) {
     if (P.lockLo || P.lockHi) {   // (locked tracks keep their events)
@@ -15298,119 +15436,9 @@ void App::slicerExtract(bool audio, bool pattern) {
       if (qShift[k]) P.set(LANE_SHIFT, pad, step, qShift[k]);   // 9.27: Quantize loops on load (no Shift)
       if (layered) P.set(LANE_FORCE, pad, step, k / Engine::kPads + 1);
     }
-    // Capture only hits actually written, after classification and collision handling.
-    sl.extracted = &P;
-    for (int step = 0; step < P.length; ++step)
-      for (int pad = 0; pad < Pattern::kRows; ++pad)
-        if (!P.trackLocked(pad) && P.vel[pad][step])
-          sl.hits.push({pad, P.get(LANE_FORCE, pad, step), P.vel[pad][step], step, P.get(LANE_SHIFT, pad, step), sl.hits.n});
+    variations[p->cur][Clamp(sq.current, 0, Sequencer::kPatterns - 1)].hits.clear();
   }
   sl.changed = true;
-}
-
-// Permute trigger assignments only. A pad cannot play two layers on one step.
-void App::slicerShuffle(bool original) {
-  Pattern& P = p->S().pats[Clamp(p->S().current, 0, Sequencer::kPatterns - 1)];
-  auto& hits = sl.hits;
-  if (P.locked) { p->setStatus("The current pattern is locked"); return; }
-  if (&P != sl.extracted || hits.n < 2) {
-    p->setStatus("Extract a pattern with at least two slices first");
-    return;
-  }
-  // An undo, host recall or new lock may have changed the pattern since extraction.
-  bool occupied[Pattern::kRows][Pattern::kMaxSteps] = {};
-  int order[Engine::kPads * Pad::kLayers];
-  for (int i = 0; i < hits.n; ++i) {
-    const auto& t = hits[i];
-    const auto& h = hits[t.source];
-    int pad = h.pad;
-    if (P.trackLocked(pad) || p->E().pads[pad].p.dlock || p->E().pads[pad].layerP(Max(0, h.force - 1)).llock ||
-        t.step >= P.length || P.vel[pad][t.step] != h.velocity || P.get(LANE_FORCE, pad, t.step) != h.force ||
-        P.get(LANE_SHIFT, pad, t.step) != t.shift) {
-      p->setStatus("Pattern changed or locked. Extract again before shuffling");
-      return;
-    }
-    occupied[pad][t.step] = true;
-    order[i] = original ? i : t.source;
-  }
-  for (int i = 0; i < hits.n; ++i) {
-    int pad = hits[i].pad;
-    for (int step = 0; step < P.length; ++step)
-      if (P.vel[pad][step] && !occupied[pad][step]) {
-        p->setStatus("Pattern changed. Extract again before shuffling");
-        return;
-      }
-  }
-  if (!original) {
-    if (sl.keepBeats && P.res != RES_16) { p->setStatus("Keep beats requires a 1/16 pattern"); return; }
-    auto fixed = [&](int i) { return sl.keepBeats && hits[i].step % 4 == 0; };
-    // A repeat roll can omit sources. Rebuild the full pool when returning to
-    // exclusive mode, or when a previously shuffled downbeat needs restoring.
-    bool seen[Engine::kPads * Pad::kLayers] = {};
-    bool reset = sl.allowRepeats;
-    for (int i = 0; i < hits.n; ++i) {
-      if (seen[order[i]] || (fixed(i) && order[i] != i)) reset = true;
-      seen[order[i]] = true;
-    }
-    if (reset) {
-      memset(occupied, 0, sizeof occupied);
-      for (int i = 0; i < hits.n; ++i) {
-        order[i] = i;
-        occupied[hits[i].pad][hits[i].step] = true;
-      }
-    }
-    bool changed = false;
-    if (sl.allowRepeats) {
-      // Draw with replacement from the original hits. Reserve unprocessed
-      // slots so simultaneous hits can never overwrite each other.
-      for (int i = 0; i < hits.n; ++i) {
-        if (fixed(i)) continue;
-        int step = hits[i].step;
-        occupied[hits[i].pad][step] = false;
-        int choices = 0;
-        for (int j = 0; j < hits.n; ++j)
-          if (!occupied[hits[j].pad][step] && DiceRand(sl.shuffleSeed) % ++choices == 0) order[i] = j;
-        occupied[hits[order[i]].pad][step] = true;
-        changed |= order[i] != hits[i].source;
-      }
-    } else for (int i = hits.n - 1; i > 0; --i) {
-      if (fixed(i)) continue;
-      int start = DiceRand(sl.shuffleSeed) % i;
-      for (int k = 0; k < i; ++k) {
-        int j = (start + k) % i;
-        if (fixed(j)) continue;
-        auto& a = hits[order[i]];
-        auto& b = hits[order[j]];
-        int x = hits[i].step, y = hits[j].step;
-        if ((a.pad == b.pad && a.force == b.force) || (x == y && hits[i].shift == hits[j].shift)) continue;
-        if (a.pad != b.pad && x != y && (occupied[a.pad][y] || occupied[b.pad][x])) continue;
-        occupied[a.pad][x] = occupied[b.pad][y] = false;
-        occupied[a.pad][y] = occupied[b.pad][x] = true;
-        Swap(order[i], order[j]);
-        changed = true;
-        break;
-      }
-    }
-    if (!changed && reset) {
-      for (int i = 0; i < hits.n; ++i) changed |= order[i] != hits[i].source;
-    }
-    if (!changed) {
-      p->setStatus(sl.keepBeats ? "Not enough free hits. Turn off Keep beats to shuffle all" : "No distinct slice timings to shuffle");
-      return;
-    }
-  }
-  for (const auto& t : hits) StepClear(P, hits[t.source].pad, t.step);
-  for (int i = 0; i < hits.n; ++i) {
-    auto& t = hits[i];
-    t.source = order[i];
-    const auto& h = hits[t.source];
-    P.set(LANE_SHIFT, h.pad, t.step, t.shift);
-    P.set(LANE_FORCE, h.pad, t.step, h.force);
-    P.vel[h.pad][t.step] = h.velocity;
-  }
-  sl.changed = true;
-  firstFrame = true;
-  p->setStatus(original ? "Original slice order restored" : "Slice order randomised");
 }
 
 // a number box like the classic: drag up / down or scroll; 9.30: click it and type a number (Enter keeps it,
@@ -16102,23 +16130,12 @@ void App::drawSlicer() {
   // ---- Cancel / Done, and the help line
   // 9.72: Cancel / Done sit at the panel's right edge whatever the browser column's width (they were off the window)
   const int slR = SL_X + SL_W + 3;   // (Cancel / Done stay where they were)
-  Rect shuffle(SL_X, 789 + slDy, 88, 18), restore(SL_X + 92, 789 + slDy, 70, 18);
-  if (btn(HashId("sl.shuffle"), shuffle, "Randomise")) slicerShuffle(false);
-  if (btn(HashId("sl.restore"), restore, "Original")) slicerShuffle(true);
-  Rect keep(SL_X + 166, 789 + slDy, 84, 18);
-  if (btn(HashId("sl.keepBeats"), keep, "Keep beats", sl.keepBeats)) sl.keepBeats = !sl.keepBeats;
-  if (ui.mouseIn(keep)) hint = "Keep original hits on steps 1, 5, 9 and 13 of each 1/16 bar";
-  Rect repeats(SL_X + 254, 789 + slDy, 100, 18);
-  if (btn(HashId("sl.repeats"), repeats, "Allow repeats", sl.allowRepeats)) sl.allowRepeats = !sl.allowRepeats;
-  if (ui.mouseIn(repeats)) hint = "Allow the same slice to play more than once when randomising";
-  if (ui.mouseIn(shuffle)) hint = "Shuffle the extracted slices while keeping the rhythm";
-  if (ui.mouseIn(restore)) hint = "Restore the extracted slice order";
   Str help;
   for (const char* q = !p->status.empty() && ui.now - p->statusTime < 6 ? p->status.c() : hint.c(); *q; q++) {
     if (*q == '\n') help.append(",  ");   // 10.33: (a two-line tip on one line)
     else help.append(q, 1);
   }
-  cv.textBox(FONT_SMALL, Rect(SL_X + 362, 789 + slDy, Max(50, SL_W - 502), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
+  cv.textBox(FONT_SMALL, Rect(SL_X, 789 + slDy, Max(50, SL_W - 140), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
   Rect cnr(slR - 125, 789 + slDy, 60, 18), dnr(slR - 60, 789 + slDy, 60, 18);
   if (btn(HashId("sl.cancel"), cnr, "Cancel", false, true, nullptr, FONT_NORMAL)) { closeSlicer(false); return; }
   if (ui.mouseIn(cnr)) hint = "Cancel Slicing Process";

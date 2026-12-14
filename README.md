@@ -138,14 +138,16 @@ Swipe horizontally to pan a zoomed waveform. On a Magic Mouse, use one finger
 for either direction. No modifier key is required. Shift-scroll also pans on a
 single-axis wheel. Zoom leaves slice markers unchanged.
 
-**Slicer pattern variations** — With A Load on, click Randomise below the
-pattern preview. With A Load off, first click Audio+Ptn to extract the loop.
-Each roll rearranges the existing slice triggers while retaining their timing.
-Original restores the last extracted order. Done keeps the current variation.
-Re-extracting the pattern starts over. The waveform preview plays the source
-region. Use the sequencer transport to hear the rearranged pattern.
+**Pattern variations** — Open the Pattern tab. Below the step grid, click
+Randomise to rearrange triggers without changing samples or hit timing.
+For sliced loops, extract Audio+Ptn and click Done first. Hand-entered patterns
+work too. Locked rows and tracks with independent lengths stay unchanged.
+
+Original restores the order before the first roll for the current engine and
+pattern in this editor session. If you edit the hits, the next roll starts
+from those edits. Save a copy of the pattern to keep the original across sessions.
 
 Enable **Keep beats** to hold the original hits on steps 1, 5, 9 and 13 of
-each 16-step bar. Enable **Allow repeats** to let any slice play more than
-once on the remaining hits. Some slices may be skipped. With repeats off,
-each extracted trigger is used once. Both options apply on the next roll.
+each 16-step bar. Enable **Allow repeats** to let any hit play more than
+once on the remaining steps. Some hits may be skipped. With repeats off,
+each eligible trigger is used once. Both options apply on the next roll.

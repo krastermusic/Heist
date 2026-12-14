@@ -91,6 +91,7 @@ int main(int argc, char** argv) {
     fprintf(stderr, "Slicer pan and zoom checks passed\n");
     // Shuffle, then restore both a simple loop and a loop spanning multiple layers.
     for (int count : {8, 16, 80}) {
+      if (!sl.open) a.openSlicer(argv[1]);
       sl.transient = false;
       sl.useLayers = count > 64;
       sl.divisions = count;
@@ -98,41 +99,44 @@ int main(int argc, char** argv) {
       sl.beats = 0;
       a.slicerDetect();
       a.slicerExtract(true, true);
-      fprintf(stderr, "expected %d, marks %d, hits %d, length %d\n",count,sl.marks.n,sl.hits.n,pat.length);
-      assert(sl.hits.n == count);
+      auto* sample = sl.s;
+      a.closeSlicer(true);
+      move(450, 431);
+      auto& hits = a.variations[0][0].hits;
       auto* original = new Pattern(pat);
-      sl.shuffleSeed = 123;
+      a.shuffleSeed = 123;
       auto press = [&](int x) {
         a.in.down[0] = a.in.pressed[0] = true;
-        move(x, 798);
+        move(x, 431);
         a.in.down[0] = false;
         a.in.released[0] = true;
-        move(x, 798);
+        move(x, 431);
       };
-      press(355);
+      press(450);
+      assert(hits.n == count);
       assert(memcmp(original, &pat, sizeof pat));
       for (int roll = 0; roll < 10; ++roll) {
         bool seen[512] = {};
-        for (auto& t : sl.hits) {
+        for (auto& t : hits) {
           assert(!seen[t.source]);
           seen[t.source] = true;
-          auto& h = sl.hits[t.source];
+          auto& h = hits[t.source];
           assert(pat.vel[h.pad][t.step] == h.velocity);
           assert(pat.get(LANE_FORCE, h.pad, t.step) == h.force);
           assert(pat.get(LANE_SHIFT, h.pad, t.step) == t.shift);
-          assert(p->E().pads[h.pad].layerSample(Max(0, h.force - 1)) == sl.s);
+          assert(p->E().pads[h.pad].layerSample(Max(0, h.force - 1)) == sample);
         }
-        a.slicerShuffle(false);
+        a.shufflePattern(false);
       }
       if (count == 16) {
-        press(520);  // Keep beats after an unrestricted shuffle
-        assert(sl.keepBeats);
+        press(590);  // Keep beats after an unrestricted shuffle
+        assert(a.keepBeats);
         for (int roll = 0; roll < 5; ++roll) {
-          press(355);
+          press(450);
           bool changed = false;
           bool used[16] = {};
           for (int i = 0; i < 16; ++i) {
-            int source = sl.hits[i].source;
+            int source = hits[i].source;
             assert(!used[source] && pat.vel[source][i]);
             used[source] = true;
             if (i % 4 == 0) assert(source == i);
@@ -140,14 +144,14 @@ int main(int argc, char** argv) {
           }
           assert(changed);
         }
-        press(615);
-        assert(sl.allowRepeats);
+        press(680);
+        assert(a.allowRepeats);
         bool repeated = false, offbeatMoved = false;
         for (int roll = 0; roll < 5; ++roll) {
-          press(355);
+          press(450);
           bool used[16] = {};
           for (int i = 0; i < 16; ++i) {
-            int source = sl.hits[i].source;
+            int source = hits[i].source;
             assert(pat.vel[source][i]);
             if (i % 4 == 0) assert(source == i);
             if (i % 4 == 2 && source != i) offbeatMoved = true;
@@ -156,24 +160,51 @@ int main(int argc, char** argv) {
           }
         }
         assert(repeated && offbeatMoved);
-        press(615);
-        assert(!sl.allowRepeats);
-        press(355);
+        press(680);
+        assert(!a.allowRepeats);
+        press(450);
         bool restoredPool[16] = {};
-        for (auto& hit : sl.hits) {
+        for (auto& hit : hits) {
           assert(!restoredPool[hit.source]);
           restoredPool[hit.source] = true;
         }
-        press(520);
-        assert(!sl.keepBeats);
+        press(590);
+        assert(!a.keepBeats);
       }
-      press(445);
+      press(525);
       assert(!memcmp(original, &pat, sizeof pat));
       pat.locked = true;
-      a.slicerShuffle(false);
+      a.shufflePattern(false);
       pat.locked = false;
       assert(!memcmp(original, &pat, sizeof pat));
       delete original;
+    }
+    // Hand-entered patterns have separate originals per engine and pattern.
+    for (int engine : {0, 1}) {
+      p->cur = engine;
+      for (int index : {1, 2}) {
+        p->S().current = index;
+        auto& pattern = p->S().pats[index];
+        pattern.vel[2][0] = 100 + engine;
+        pattern.vel[4][3] = 80 + index;
+        pattern.set(LANE_SHIFT, 4, 0, 7);
+        a.shufflePattern(false);
+        assert(pattern.vel[4][0] == 80 + index);
+      }
+    }
+    for (int engine : {0, 1}) {
+      p->cur = engine;
+      for (int index : {1, 2}) {
+        p->S().current = index;
+        auto& pattern = p->S().pats[index];
+        a.shufflePattern(true);
+        assert(pattern.vel[2][0] == 100 + engine && pattern.vel[4][3] == 80 + index);
+        assert(pattern.get(LANE_SHIFT, 4, 0) == 7);
+        a.shufflePattern(false);
+        pattern.vel[4][0] = 55;
+        a.shufflePattern(true);
+        assert(pattern.vel[4][0] == 55);
+      }
     }
     fprintf(stderr, "Slice pattern shuffle and restore passed\n");
     p->destroy();

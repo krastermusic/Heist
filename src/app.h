@@ -14,12 +14,6 @@ struct WaveCache {
 
 struct SlMark { int pos; bool locked; signed char type = -1; };   // 10.33 type: the slice starting here, set by hand (-1: as heard)
 struct SlicerState {
-  // Fixed timing slots. source indexes the original hit now playing in each slot.
-  struct Hit { int pad, force, velocity, step, shift, source; };
-  Vec<Hit> hits;
-  Pattern* extracted = nullptr;
-  u32 shuffleSeed = 0;
-  bool keepBeats = false, allowRepeats = false;
   bool open = false;
   Str path;
   Sample* s = nullptr;
@@ -392,6 +386,15 @@ struct App {
   int colXf(double s, int L) const;
   double stepAtXf(int x, int L) const;
   void duplicateSteps(Pattern& P, int cur);
+  struct Variation {
+    // Each slot keeps its original time and indexes the hit playing there.
+    struct Hit { int pad, force, velocity, step, shift, source, priorForce, priorShift; };
+    Vec<Hit> hits;
+    int serial = -1, length = 0, res = 0;
+  } variations[Plugin::kEngines][Sequencer::kPatterns];
+  bool keepBeats = false, allowRepeats = false;
+  u32 shuffleSeed = 0;
+  void shufflePattern(bool original);
   void eventMenu(int pad, int step, int x, int y, bool fromName = false);
   void eventMenuResult();
   enum StepAction { CutSteps = 1, CopySteps, PasteSteps, DuplicateSteps, SelectSteps = 18, DeselectSteps };
@@ -1075,7 +1078,7 @@ struct App {
   Str slicerFullNote();
   int slicerPlan(int* pad, int* layer, bool* audio, int* layersOn);
   void slicerExtract(bool audio, bool pattern);
-  void slicerShuffle(bool original);
+
   void drawSlicer();
   bool numBox(u32 id, Rect r, double* v, double step, double mn, double mx, const char* fmt, int font = FONT_SMALL);
   int padAt(int x, int y);
