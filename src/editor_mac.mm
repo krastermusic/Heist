@@ -417,6 +417,14 @@ struct MacEditor : Editor {
   if (!e) return;
   std::lock_guard<std::recursive_mutex> g(e->lock);
   float div = ev.hasPreciseScrollingDeltas ? 10.f : 1.f;
+  // Keep a Magic Mouse swipe on its initial axis even if the finger drifts.
+  // Unphased wheel events still choose their direction independently.
+  auto& axis = e->app->in.slicerAxis;
+  if (ev.phase == NSEventPhaseBegan || (ev.phase == NSEventPhaseNone && ev.momentumPhase == NSEventPhaseNone))
+    axis = Input::AxisAuto;
+  if (axis == Input::AxisAuto && (ev.phase == NSEventPhaseBegan || ev.phase == NSEventPhaseChanged) &&
+      (ev.scrollingDeltaX || ev.scrollingDeltaY))
+    axis = fabs(ev.scrollingDeltaX) > fabs(ev.scrollingDeltaY) ? Input::AxisPan : Input::AxisZoom;
   e->app->in.waveWheelScale = ev.momentumPhase != NSEventPhaseNone ? 0.f : ev.hasPreciseScrollingDeltas ? 0.25f : 1.f;
   e->app->in.wheel += ev.scrollingDeltaY / div;
   e->app->in.hwheel += ev.scrollingDeltaX / div;
