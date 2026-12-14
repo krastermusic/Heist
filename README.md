@@ -1,5 +1,11 @@
 # Heist for Apple Silicon
 
+**[Download Heist 11.28 for Apple Silicon macOS](https://github.com/krastermusic/Heist/releases/download/v11.28-macos/Heist-11.28-macOS-Apple-Silicon.zip)**
+
+The ZIP includes native ARM64 VST3 and CLAP bundles, installation instructions,
+and license notices. Both bundles are ad hoc signed and have no Apple notarization.
+See the [release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos).
+
 Heist is a drum sampler and step sequencer. Load sounds onto pads, program a beat,
 and shape it with mixers, effects and modulation. This fork builds native ARM64 VST3
 and CLAP instruments for macOS.
