@@ -377,6 +377,10 @@ void App::drawMelody() {
   // inspector whose selector changes the value displayed next to it.
   x = RX + 5;
   y += 21;
+  const bool toggleDragEdit = button("melody.dragEdit", "Drag Edit", 72, melodyDragEdit, true,
+                                    "Drag notes up or down to edit the selected Drag Edits parameter. Edges resize notes.");
+  if (toggleDragEdit) melodyDragEdit = !melodyDragEdit;
+  const int editLane = melodyDragTarget;
   if (melodyView == 1 && melodyGenerator) {
     MelodyGeneration cfg = lane.generationSaved ? lane.generation : MelodyGeneration();
     auto pitchBound = [&](const char* id, const char* label, int pitch) {
@@ -478,6 +482,7 @@ void App::drawMelody() {
   if (roll.h < 10) return;
   if (in.pressed[0] && (in.my >= HEAD_Y || in.mx < RX))
     melodyFocus = roll.contains(in.mx, in.my) || keys.contains(in.mx, in.my);
+  if (toggleDragEdit) melodyFocus = true;
   const int window = Max(1, (end + melodyZoom - 1) / melodyZoom);
   int visible[128];
   const int count = MelodyPitchRows(lane, melodyView == 2, end, visible);
@@ -508,7 +513,8 @@ void App::drawMelody() {
     for (int i = 0; i < (chord ? e.tones : 1); ++i) {
       const int pitch = e.pitch + (chord ? e.intervals[i] : 0);
       p->E().post(MSG_MELODY_AUDITION, baseSource,
-                  e.velocity + 256 * (Clamp(pitch - root, -127, 127) + 128) + 65536 * lane.mono + (Clamp(pitch, 0, 127) + 1) * 262144);
+                  Clamp(int(e.velocity) + (chord ? e.dynamics[i] : 0), 1, 127) + 256 * (Clamp(pitch - root, -127, 127) + 128) +
+                  65536 * lane.mono + (Clamp(pitch, 0, 127) + 1) * 262144, &e);
     }
   };
   if (ui.mouseIn(keys) && in.pressed[0] && !ui.menu.open) {
@@ -584,6 +590,11 @@ void App::drawMelody() {
     const u32 color = e.locked ? MixColor(Col.accent, Col.raised, 0.62f) : on ? Col.accent : MixColor(Col.accent, Col.raised, 0.28f);
     cv.rrect(r, 2, color);
     if (on) cv.frame(r, InkOnShown(color));
+    if (melodyDragEdit && r.w > 10) {
+      const auto& graph = kLanes[editLane];
+      const int y = r.b() - 3 - (r.h - 5) * (e.editValue(editLane) - graph.mn) / (graph.mx - graph.mn);
+      cv.fill(Rect(r.x + 2, y, Min(8, r.w - 8), 2), InkOnShown(color));
+    }
     if (r.w > 8) cv.fill(Rect(r.r() - 3, r.y + 2, 1, Max(1, r.h - 4)), InkOnShown(color));
     if (r.w > 32 && (e.tones || e.tied))
       cv.textBox(FONT_CAP, r.inset(3, 0), e.tones ? kMelodyChords[e.quality].name : "Tie", InkOnShown(color));
@@ -606,16 +617,24 @@ void App::drawMelody() {
       const auto& e = lane.events[hovered];
       const Rect hit = rectangle(e);
       const bool edge = in.mx >= hit.r() - Min(7, hit.w / 3);
-      if (!e.locked) cursor = edge ? CURSOR_WE : CURSOR_ARROW;
-      hint = Str::fmt("%s%d  Velocity %d  Gate %d%%  Probability %d%%", kNoteNames[e.pitch % 12],
-                      e.pitch / 12 + gOctBase, e.velocity, e.gate, e.probability);
+      if (!e.locked) cursor = edge ? CURSOR_WE : melodyDragEdit ? CURSOR_MODVAL : CURSOR_ARROW;
+      if (melodyDragEdit && !edge) {
+        char value[64];
+        FormatLane(editLane, e.editValue(editLane), value);
+        hint = Str::fmt("%s  %s", kLanes[editLane].name, value);
+      } else {
+        hint = Str::fmt("%s%d  Velocity %d  Gate %d%%  Probability %d%%", kNoteNames[e.pitch % 12],
+                        e.pitch / 12 + gOctBase, e.velocity, e.gate, e.probability);
+      }
       if (in.pressed[1] && canEdit && !e.locked) lane.erase(hovered);
       else if (in.pressed[0]) {
         if (in.shift || in.ctrl) melodyToggleSelection(e.id);
         else if (!edited(e)) { melodySelectionCount = 0; melodyToggleSelection(e.id); }
         if (!in.shift && !in.ctrl && !e.locked && canEdit) {
           if (!edge) audition(e);
-          melodyDrag = edge ? 2 : 1;
+          melodyDrag = edge ? 2 : melodyDragEdit ? 4 : 1;
+          melodyEditLane = editLane;
+          melodyEditDelta = 0;
           melodyDragBase = lane;
           melodyAnchorPitch = pitchAt(in.my);
           melodyDragX = in.mx;
@@ -654,7 +673,18 @@ void App::drawMelody() {
     }
   }
 
-  if (melodyDrag && in.down[0] && (in.mx != melodyDragX || in.my != melodyDragY) && canEdit && melodyDrag != 3) {
+  if (melodyDrag == 4 && in.down[0] && canEdit) {
+    const auto& graph = kLanes[melodyEditLane];
+    const float span = (float)(graph.mx - graph.mn);
+    melodyEditDelta = Clamp(melodyEditDelta + (melodyDragY - in.my) * span / kDragEditPx * (in.shift ? .1f : 1.f), -span, span);
+    melodyDragY = in.my;
+    for (int i = 0; i < lane.count && i < melodyDragBase.count; ++i) {
+      auto& note = lane.events[i];
+      const auto& before = melodyDragBase.events[i];
+      if (edited(note) && !note.locked && note.id == before.id)
+        note.setEditValue(melodyEditLane, before.editValue(melodyEditLane) + (int)lroundf(melodyEditDelta));
+    }
+  } else if ((melodyDrag == 1 || melodyDrag == 2) && in.down[0] && (in.mx != melodyDragX || in.my != melodyDragY) && canEdit) {
     int dt = snapped(tick(in.mx) - tick(melodyDragX));
     int dp = pitchAt(in.my) - melodyAnchorPitch;
     if (melodyDrag == 1) {

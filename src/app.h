@@ -1060,6 +1060,9 @@ struct App {
   u32 modulationDragId = 0;
   bool importMelodicInstrument(const char* path, int scale, int layer);
   bool melodyGenerator = false, melodyFocus = false;
+  bool melodyDragEdit = false;
+  int melodyDragTarget = LANE_VEL, melodyEditLane = LANE_VEL;
+  float melodyEditDelta = 0;
   int melodyEngine = -1, melodyPattern = -1, melodySerial = -1;
   u32 melodySelected[kMelodyEvents] = {};
   int melodySelectionCount = 0, melodyDrag = 0, melodyDragX = 0, melodyDragY = 0, melodyAnchorPitch = 60;

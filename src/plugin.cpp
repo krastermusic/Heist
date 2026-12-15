@@ -571,6 +571,14 @@ Str Plugin::save() {
                         note.velocitySpread, note.voiceLead, note.customCount).c();
           for (int tone = 0; tone < note.customCount; ++tone) s += Str::fmt(" %d", note.custom[tone]).c();
         }
+        bool firstEdit = true;
+        for (int ln = LANE_PAN; ln < LANE_COUNT; ++ln) {
+          if (ln == LANE_PROB || !IsMelodyEditLane(ln)) continue;
+          const int value = note.editValue(ln);
+          if (value == kLanes[ln].def) continue;
+          s += Str::fmt(firstEdit ? " edits=%d:%d" : ",%d:%d", ln, value).c();
+          firstEdit = false;
+        }
         s += "\n";
       }
       if (anyTl) {   // 9.24: track lengths (polymeter)
@@ -1437,6 +1445,14 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
           data += used;
         }
       }
+      if (const char* edits = strstr(data, "edits=")) {
+        edits += 6;
+        for (int ln, value; sscanf(edits, "%d:%d%n", &ln, &value, &used) == 2; ++edits) {
+          if (ln != LANE_VEL && ln != LANE_PROB) note.setEditValue(ln, value);
+          edits += used;
+          if (*edits != ',') break;
+        }
+      }
       auto& lane = seq.pats[i].melody;
       for (int j = 0; j < lane.count; ++j) if (lane.events[j].id == note.id) { note.id = 0; break; }
       lane.add(note);
@@ -2227,34 +2243,41 @@ void Plugin::patternToMidi(int e, int pat, Vec<u8>& out) {
     }
   const Melody& lane = P.melody;
   if (lane.count) {
-    const double tickScale = ppq / (kMelodyPPQ * sq.tmRatio());
     const int limit = Max(1, (int)lround(L * sb * ppq));
+    const int limitTicks = (int)lround(L * StepBeats(P.res) * kMelodyPPQ);
     struct PitchedMidi { int start, end, pitch, velocity, order; };
     for (long pass = 0; pass * L < total; ++pass) {
-      PitchedMidi mono[kMelodyEvents];
+      PitchedMidi mono[kMelodyEvents * 8];
       int monoCount = 0;
       for (int i = 0; i < lane.count; ++i) {
         const auto& note = lane.events[i];
         if (!note.probability || MelodyTieContinuation(lane, note)) continue;
         const int len = note.tones ? MelodyGateTicks(note) : MelodyTiedTicks(lane, note);
         const bool chord = note.tones && !lane.mono;
+        const int pitchOffset = note.editValue(LANE_OCTAVE) * 12 + note.editValue(LANE_COARSE) +
+                                (int)lround(note.editValue(LANE_FINE) / 100.0);
         for (int tone = 0; tone < (chord ? note.tones : 1) && n < kMaxEv - 1; ++tone) {
           const int tick = chord ? MelodyToneStart(note, tone) : note.start;
-          const double grid = tick / (double(kMelodyPPQ) * StepBeats(P.res));
-          const int step = (int)floor(grid);
-          if (step >= L || tick >= note.start + len) continue;
-          const double swing = (sq.swingT[step & 15] + (grid - step) *
-                                (sq.swingT[((step + 1) % L) & 15] - sq.swingT[step & 15])) * swAmt * ppq;
+          if (tick >= limitTicks || tick >= note.start + len) continue;
+          double on, off;
+          sq.melodyTiming(P, note, tick, len, on, off);
           const int start = (int)(pass * limit);
-          const int a = start + Clamp((int)lround(tick * tickScale + swing), 0, limit - 1);
+          const int a = start + Clamp((int)lround(on * ppq), 0, limit - 1);
           if (a >= cycleEnd) continue;
-          const int b = Clamp(start + (int)lround((note.start + len) * tickScale + swing), a + 1, Min(start + limit, cycleEnd));
-          const int pitch = note.pitch + (chord ? note.intervals[tone] : 0);
+          const int b = Clamp(start + (int)lround(off * ppq), a + 1, Min(start + limit, cycleEnd));
+          const int pitch = Clamp(note.pitch + (chord ? note.intervals[tone] : 0) + pitchOffset, 0, 127);
           const int vel = Clamp(int(note.velocity) + (chord ? note.dynamics[tone] : 0), 1, 127);
-          if (lane.mono) mono[monoCount++] = {a, b, pitch, vel, i};
-          else {
-            ev[n++] = {a, 1, pitch, vel};
-            ev[n++] = {b, 0, pitch, 0};
+          const int reps = Min(note.editValue(LANE_REPEAT), b - a);
+          for (int repeat = 0; repeat < reps && n < kMaxEv - 1; ++repeat) {
+            const int begin = a + (b - a) * repeat / reps;
+            const int end = a + (b - a) * (repeat + 1) / reps;
+            if (lane.mono) {
+              mono[monoCount] = {begin, end, pitch, vel, monoCount};
+              ++monoCount;
+            } else {
+              ev[n++] = {begin, 1, pitch, vel};
+              ev[n++] = {end, 0, pitch, 0};
+            }
           }
         }
       }
@@ -3287,7 +3310,9 @@ void Plugin::processBlock(float** in, float** out, int n) {
               if (laneCC[e][l] >= 0) midiOut(sh.offset, 0xB0 | e, laneCC[e][l], LaneToCC(l, P.get(l, sh.pad, sh.step)));
           }
           if (midiOutNote) {   // Send Note: the hit goes out on the engine's channel with the pad's note
-            int note = sh.melodicPitch >= 0 ? sh.melodicPitch : Clamp((int)engs[e].pads[sh.pad].p.note, 0, 127);
+            int note = sh.melodicPitch >= 0
+                ? Clamp(sh.melodicPitch + (int)lroundf(sh.mods.melodyPitchOffset), 0, 127)
+                : Clamp((int)engs[e].pads[sh.pad].p.note, 0, 127);
             int len = sh.gate > 0 ? sh.gate : (int)(sr * 60.0 / tmp / 4);   // a 16th when the pad isn't gated
             for (int k = 0; k < nOutNotes;) {
               const auto& previous = outNotes[k];

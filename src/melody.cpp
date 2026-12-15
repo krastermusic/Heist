@@ -140,21 +140,45 @@ int MelodyTiedTicks(const Melody& lane, const MelodyEvent& event) {
   }
   return last->start - event.start + MelodyGateTicks(*last);
 }
+int MelodyEvent::editValue(int lane) const {
+  if (!IsMelodyEditLane(lane)) return 0;
+  if (lane == LANE_VEL) return velocity;
+  if (lane == LANE_PROB) return probability;
+  if (IsSynthLane(lane)) return synthEdits[SynthLaneParam(lane)];
+  return (signed char)(edits[lane] ^ (signed char)kLanes[lane].def);
+}
+
+void MelodyEvent::setEditValue(int lane, int value) {
+  if (!IsMelodyEditLane(lane)) return;
+  value = Clamp(value, kLanes[lane].mn, kLanes[lane].mx);
+  if (lane == LANE_VEL) velocity = (u8)value;
+  else if (lane == LANE_PROB) probability = (u8)value;
+  else if (IsSynthLane(lane)) synthEdits[SynthLaneParam(lane)] = (signed char)value;
+  else edits[lane] = (signed char)((signed char)value ^ (signed char)kLanes[lane].def);
+}
+
+bool MelodyEvent::hasSoundEdits() const {
+  for (int i = LANE_PAN; i < LANE_PFX1; ++i)
+    if (i != LANE_REPEAT && i != LANE_SHIFT && edits[i]) return true;
+  for (signed char offset : synthEdits) if (offset) return true;
+  return false;
+}
+
 bool ExpandMelodyChord(Melody& lane, int index, int end) {
   if (index < 0 || index >= lane.count) return false;
   const MelodyEvent chord = lane.events[index];
   if (!chord.tones || lane.count - 1 + chord.tones > kMelodyEvents) return false;
   lane.erase(index);
   for (int i = 0; i < chord.tones; ++i) {
-    MelodyEvent note = {};
+    MelodyEvent note = chord;
+    note.id = 0;
+    note.tones = note.tied = 0;
     note.start = MelodyToneStart(chord, i);
     if (note.start >= end || note.start >= chord.start + chord.length) continue;
     note.length = Min(end, chord.start + MelodyGateTicks(chord)) - note.start;
     note.pitch = (u8)(chord.pitch + chord.intervals[i]);
     note.velocity = (u8)Clamp(int(chord.velocity) + chord.dynamics[i], 1, 127);
-    note.probability = chord.probability;
     note.gate = 100;
-    note.locked = chord.locked;
     if (note.length > 0) lane.add(note);
   }
   return true;

@@ -33,11 +33,11 @@ int Engine::padForNote(int note) const {
   return -1;
 }
 
-bool Engine::post(int type, int a, int b) {
+bool Engine::post(int type, int a, int b, const MelodyEvent* note) {
   int t = AtomicLoad(&qTail);
   int nt = (t + 1) & 255;
   if (nt == AtomicLoad(&qHead)) return false;   // full
-  q[t] = {type, a, b};
+  q[t] = {type, a, b, note ? *note : MelodyEvent{}};
   AtomicStore(&qTail, nt);
   return true;
 }
@@ -633,8 +633,10 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     rh.pitch = mods && !mods->seq ? (int)lroundf(mods->pitch) : -999;   // Chromatic: written into the pitch graphs
     recHead++;
   }
-  if (mods && mods->seq) {   // Sends / Pad FX graphs: this hit sets the pad's offsets
+  if (mods && (mods->seq || mods->melodic)) {   // Sends are shared by all voices of this pad.
     for (int k = 0; k < 4; k++) pd.sendMod[k] = mods->send[k];
+  }
+  if (mods && mods->seq) {   // Step graphs set the shared Pad FX offsets.
     static_assert(kPfxParams == kFxParams + 1, "a Pad FX graph per knob, plus Mix");
     float v[6][kPfxParams];
     if (mods->pfxPat) mods->pfxPat->pfxValues(mods->pfxRow, mods->pfxStep, v, mods->pfxRng);   // 9.29: every parameter
@@ -764,8 +766,9 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
       v->eRel = .0055f;
       v->melodic = mods && mods->melodic;
       v->melodyChord = mods && mods->melodyChord;
+      v->melodyEdited = mods && mods->melodyEdits;
       v->gateLeft = v->mode == MODE_GATE && gateSamples > 0 ? gateSamples : -1;
-      v->hitSemis = mods ? mods->pitch : 0;
+      v->hitSemis = mods ? mods->synthPitch() : 0;
       v->mpan = mods ? mods->pan : 0;
       rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
       auto& synth = percussionVoices[v - voices];
@@ -775,9 +778,10 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
       signed char offsets[PS_COUNT];
       const bool stepGraph = mods && mods->pfxPat;
       if (stepGraph) mods->pfxPat->synthValues(mods->pfxRow, mods->pfxStep, offsets, mods->pfxRng);
+      const auto* synthEdits = stepGraph ? offsets : mods && mods->melodyEdits ? mods->melodyEdits->synthEdits : nullptr;
       synth.start(pd.percussion, (float)sr, vel01, (float)pitch,
                   mods ? mods->cutoff : 0.f, mods ? mods->repeatRamp : 0.f, rng, percussionClock, (float)tempo,
-                  &transMod, stepGraph ? offsets : nullptr);
+                  &transMod, synthEdits);
       continue;
     }
     Sample* s = AtomicLoad(&pd.layerSample(l));
@@ -794,6 +798,7 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     }
     v->melodic = mods && mods->melodic;
     v->melodyChord = mods && mods->melodyChord;
+    v->melodyEdited = mods && mods->melodyEdits;
     v->gain *= gain[k];
     v->gl *= gain[k];
     v->gr *= gain[k];
@@ -900,13 +905,14 @@ void Engine::triggerMelody(const SeqHit& hit, double beat, double samplesPerBeat
       if (v.key != outgoing) { retire(v); continue; }
       const double tail = v.glideEnd > v.et && v.glideEnd > v.glideStart
           ? v.glideFrom * (v.glideEnd - v.et) / (v.glideEnd - v.glideStart) : 0;
-      const double delta = v.hitSemis + tail - hit.mods.pitch;
+      const float pitch = v.synthesized ? hit.mods.synthPitch() : hit.mods.pitch;
+      const double delta = v.hitSemis + tail - pitch;
       from = delta;
       previous = true;
-      if (hit.melodicMono == 2 && v.pad == hit.pad && !v.melodyFadeTotal && v.eRelT < 0 &&
+      if (hit.melodicMono == 2 && v.pad == hit.pad && !v.melodyEdited && !hit.mods.melodyEdits && !v.melodyFadeTotal && v.eRelT < 0 &&
           v.melodyEnd >= beat - 1e-8 && (v.mode == MODE_GATE || v.mode == MODE_LOOP)) {
         v.key = token;
-        v.hitSemis = hit.mods.pitch;
+        v.hitSemis = pitch;
         if (v.synthesized && hit.mods.pitchedNote >= 0)
           percussionVoices[&v - voices].note = (float)hit.mods.pitchedNote;
         v.glideFrom = delta;
@@ -1137,8 +1143,9 @@ void Engine::render(MixBus& bus, int off, int n) {
     }
     else if (m.type == MSG_MELODY_AUDITION) {
       HitMods mods;
+      FillMelodyEdits(m.note, mods);
       mods.melodic = true;
-      mods.pitch = float(((m.b >> 8) & 255) - 128);
+      mods.pitch += float(((m.b >> 8) & 255) - 128);
       mods.pitchedNote = ((m.b >> 18) & 255) - 1;
       SeqHit hit = {};
       hit.pad = m.a;
@@ -1230,8 +1237,7 @@ void Engine::render(MixBus& bus, int off, int n) {
       float blend = v.synthBlend;
       v.synthBlend = PercBlendGain(soundMode, pad.percussion.get(PS_BALANCE), true);
       const float blendDelta = (v.synthBlend - blend) / n;
-      const float notePitch = v.melodic ? synth.note - 60.f : v.hitSemis;
-      const float semis = Clamp(pad.p.padPitch + pad.prun.xm[XP_PITCH] * 24.f, -12.f, 12.f) + (float)busPitch + notePitch;
+      const float semis = Clamp(pad.p.padPitch + pad.prun.xm[XP_PITCH] * 24.f, -12.f, 12.f) + (float)busPitch + v.hitSemis;
       for (int i = 0; i < n; ++i) {
         if (v.melodyFadeTotal && !v.melodyFadeOut) {
           v.active = false;

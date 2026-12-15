@@ -14,6 +14,8 @@ Select any source on Heist's bottom **TransMod** strip and drag a synth control 
 
 In the Step editor, choose **Drag Edits → Synth**, then choose a parameter and drag a hit up or down. The graph offsets that parameter from the pad's base setting for that hit. At **0%** the hit uses the base value. The same synth graphs are available as automation lanes below the step grid.
 
+In **Melody** and **Chord**, enable **Drag Edit** above the piano roll. Choose the synth parameter from the same **Drag Edits** menu, then drag the note or chord vertically. The offset is stored on the event in the pattern and applies to each tone of a chord.
+
 ## Architecture audit
 
 The existing drum-synth module converts imported text patches into WAV files. That offline import path remains in use. Live synthesis enters the established pad trigger used by MIDI, the sequencer, chromatic pads and the piano roll. The synth uses one slot from the existing 64-voice pool in each engine and has preallocated DSP storage indexed by that slot. It enters the pad bus directly, where mute, solo, pan, pitch, sends, routing, effects and mixer stages already apply. Sample layers and their envelopes continue through the existing layer buses. Choke groups, gate release, melodic mono/glide and pad links use the shared trigger path.

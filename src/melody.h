@@ -1,5 +1,6 @@
 #pragma once
 #include "base.h"
+#include "seq_lanes.h"
 
 constexpr int kMelodyPPQ = 960;
 constexpr int kMelodyEvents = 256;
@@ -48,6 +49,11 @@ struct MelodyEvent {
   signed char dynamics[kMelodyTones];
   u8 inversion, spread, voiceCount, velocitySpread, voiceLead, customCount;
   signed char custom[kMelodyTones];
+  signed char edits[LANE_PFX1];             // graph values XOR their defaults
+  signed char synthEdits[PS_COUNT];         // offsets in percent of parameter travel
+  int editValue(int lane) const;
+  void setEditValue(int lane, int value);
+  bool hasSoundEdits() const;
 };
 struct Melody {
   int count, source, root, key, scale, fold, scaleLock, mono, glideMs;

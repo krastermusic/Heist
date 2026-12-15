@@ -1,6 +1,6 @@
 # Heist for Apple Silicon
 
-**[Download Heist 11.28-macos.17 for Apple Silicon](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.17/Heist-11.28-macos.17-Apple-Silicon.zip)**
+**[Download Heist 11.28-macos.18 for Apple Silicon](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.18/Heist-11.28-macos.18-Apple-Silicon.zip)**
 
 The ZIP includes native ARM64 VST3 and CLAP bundles, installation instructions,
 and license notices. Both bundles are ad hoc signed and have no Apple notarization.
@@ -8,7 +8,7 @@ This build passed the Ableton Live VST3 scan and automated audio and editor
 checks for both formats. CLAP DAW testing is pending.
 
 See [installation and troubleshooting](#install-on-macos) and the
-[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.17).
+[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.18).
 
 Heist is a drum sampler and step sequencer. Load sounds onto pads, program a beat,
 and shape it with mixers, effects and modulation. This fork builds native ARM64 VST3
@@ -48,7 +48,7 @@ allowing it. [Apple’s guidance on opening software](https://support.apple.com/
 **Security note.** Removing quarantine bypasses a macOS protection for the affected
 bundle. It does not notarize it or establish that it is safe. Only consider this
 for a copy downloaded from this repository's release page after checking the ZIP's
-SHA-256 against the [published checksum](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.17).
+SHA-256 against the [published checksum](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.18).
 In Terminal, type `shasum -a 256`, add a space, then drag the downloaded ZIP into
 the window and press Return. If the hash differs, discard that download.
 
@@ -195,6 +195,7 @@ Open **Pattern**, then click **Melody** at the left of the ruler. **Step** retur
 
 - **Import a melodic instrument.** Select an engine and layer, right-click an audio file in Heist's Browser, and choose **Import Melodic…**. Pick Chromatic or a scale to spread the sample into that layer. The first pad in Bank C becomes the root, with lower pitches below it and higher pitches above it. The import skips locked destinations and pitches outside Heist's tuning range. It detects the sample root from a steady pitch in the audio or a filename note tag and tunes added layers to the bound pad's root. Each Melody or Chord note plays all loaded sample layers and the pad synth, according to the **Samples** and **Synth** switches. Click **Pad** in the Melody editor to bind a different pad.
 - **Edit notes.** Click to place, drag to move, and drag the right edge to resize. Shift-drag to select a group. Right-click or use **Delete** to remove a note. **Duplicate** copies the selected phrase after itself. Option/Alt bypasses snapping while dragging. Scroll over the roll to change register. Shift-scroll or swipe sideways to pan when zoomed in.
+- **Drag Edit.** Turn on **Drag Edit** above the piano roll and drag a note or chord up or down. Velocity is the default. Use the toolbar's **Drag Edits** menu to choose another parameter, including sample filter controls and synth parameters. Shift gives finer adjustment during the drag. The right edge still resizes the event. Repeats divide the event's gated length, and Shift offsets its timing by a share of the pattern's step length. Edits save with the pattern.
 - **Transpose notes and chords.** Use Up/Down to move the selection by a semitone, Shift–Up/Down for an octave, or Control–Up/Down for a scale degree. The **Transpose** menu applies semitone and octave shifts to the selection or the whole melodic pattern. **Fold** hides unused non-scale pitches and **Scale Lock** keeps drawn and dragged notes in key.
 - **Shape playback.** The inspector sets velocity, gate, and probability for selected events. **Tie** joins adjacent notes of the same pitch. **Mono** plays one pitched note at a time. The outgoing note gets a 1 ms fade before the next starts, including when the old note is releasing. **Legato** reuses a sustained voice where possible. A chord plays its root in Mono or Legato. Glide is measured in milliseconds. One-shot samples retain their normal envelope behavior.
 - **Generate a phrase.** Open **Generate**, set **Low** and **High**, then generate a phrase in that register. **Regenerate** produces a new variation. **Protect** keeps selected notes.

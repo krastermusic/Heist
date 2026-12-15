@@ -661,6 +661,7 @@ static void checkMelody(Plugin& plugin, const char* wave) {
   voicing.strum = -20;
   VoiceMelodyChord(lane, chord, voicing);
   assert(chord.tones == 4 && chord.intervals[1] == 3 && chord.intervals[3] == 10);
+  chord.setEditValue(LaneSynth(PS_SHAPE), 25);
   Melody folded = lane;
   folded.fold = 1;
   folded.add(pitched(120, 480, 66));   // outside D Dorian, still editable
@@ -730,16 +731,28 @@ static void checkMelody(Plugin& plugin, const char* wave) {
   Melody expanded = lane;
   assert(ExpandMelodyChord(expanded, 3, 3840) && expanded.count == 7);
   assert(expanded.events[3].pitch == 62 && expanded.events[3].start == 1020 && expanded.events[3].length == 390);
+  assert(expanded.events[3].editValue(LaneSynth(PS_SHAPE)) == 25);
 
   lane.generation = settings;
   lane.generationSaved = 1;
   lane.protectedRanges[lane.rangeCount++] = {3300, 3840};
+  lane.events[2].setEditValue(LANE_CUTOFF, 37);
+  lane.events[2].setEditValue(LANE_SHIFT, 50);
+  lane.events[2].setEditValue(LANE_REPEAT, 2);
+  lane.events[2].setEditValue(LaneSynth(PS_CUTOFF), -48);
+  assert(seq.collectMelody(lane, 0, 14000, spb, 0, hits, 32) == 3);
+  assert(hits[1].offset == 9000 && hits[2].offset == 12750);
+  assert(hits[1].gate == 3750 && fabsf(hits[1].mods.cutoff - .37f) < .001f);
+  assert(hits[1].mods.melodyEdits->synthEdits[PS_CUTOFF] == -48);
   const Str part = plugin.savePart(Plugin::PART_PATTERN, plugin.cur, 0);
   assert(strstr(part.c(), "mnote ") && plugin.loadPart(Plugin::PART_PATTERN, plugin.cur, 1, part.c()));
   auto& loaded = seq.pats[1].melody;
   assert(loaded.count == 4 && loaded.events[0].id == firstId && loaded.root == 60 && loaded.events[3].strum == -20);
   assert(loaded.events[3].voiceCount == 4 && loaded.generationSaved && loaded.generation.profile == 5);
+  assert(loaded.events[3].editValue(LaneSynth(PS_SHAPE)) == 25);
   assert(loaded.rangeCount == 1 && loaded.protectedRanges[0].start == 3300);
+  assert(loaded.events[2].editValue(LANE_CUTOFF) == 37 && loaded.events[2].editValue(LaneSynth(PS_CUTOFF)) == -48);
+  assert(loaded.events[2].editValue(LANE_REPEAT) == 2 && loaded.events[2].editValue(LANE_SHIFT) == 50);
   assert(plugin.loadPart(Plugin::PART_PATTERN, plugin.cur, 1,
                          "HEIST 2\npart pattern\nmelody 0 1 3 62 2 3 0 0 0 0 0 0 4\nend\n"));
   assert(loaded.source == 3 && loaded.root == 62 && loaded.scale == 3);
@@ -1231,6 +1244,18 @@ int main(int argc, char** argv) {
       a.in.released[0] = true;
       move(toX, toY);
     };
+    assert(!a.melodyDragEdit && a.melodyDragTarget == LANE_VEL);
+    click(353, 164);
+    assert(a.melodyDragEdit);
+    drag(650, 231, 650, 211);
+    const auto& edit = p->S().pats[0].melody.events[0];
+    assert(edit.velocity > beforeDrag.velocity && edit.pitch == beforeDrag.pitch && edit.start == beforeDrag.start);
+    a.melodyDragTarget = LaneSynth(PS_CUTOFF);
+    drag(650, 231, 650, 251);
+    assert(edit.editValue(a.melodyDragTarget) < 0 && edit.pitch == beforeDrag.pitch && edit.length == beforeDrag.length);
+    a.melodyDragTarget = LANE_VEL;
+    click(353, 164);
+    assert(!a.melodyDragEdit);
     drag(680, 231, 745, 231);
     const auto afterResize = p->S().pats[0].melody.events[0];
     assert(afterResize.start == beforeDrag.start && afterResize.length > beforeDrag.length);
@@ -1340,6 +1365,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 9600; ++i) tone[i] = .5f * sinf(2 * kPi * 440 * i / 48000);
     assert(WriteWav24(layerWave.c(), tone, nullptr, 9600, 48000));
     assert(imported.add(pitched(0, 480, 70)) && imported.add(pitched(0, 480, 74)));
+    imported.events[1].setEditValue(LaneSynth(PS_CUTOFF), 40);
     for (int layer : {0, 2}) {
       const int otherLayer = 2 - layer;
       auto* preserved = importedPad.layerSample(otherLayer);
@@ -1361,13 +1387,17 @@ int main(int argc, char** argv) {
     for (int i = 0; i < Engine::kVoices; ++i) {
       const auto& voice = layeredEngine.voices[i];
       if (!voice.active || !voice.melodic || voice.eRelT >= 0) continue;
-      assert(voice.hitSemis == 0 || voice.hitSemis == 4);
-      const int note = voice.hitSemis == 0 ? 0 : 1;
+      const float interval = voice.hitSemis - (voice.synthesized ? 10 : 0);
+      assert(interval == 0 || interval == 4);
+      const int note = interval == 0 ? 0 : 1;
       const int source = voice.synthesized ? 2 : voice.layer == 0 ? 0 : 1;
       assert(voice.synthesized || voice.layer == 0 || voice.layer == 2);
       assert(!(voicesPerNote[note] & (1 << source)));
       voicesPerNote[note] |= 1 << source;
-      if (voice.synthesized) assert(layeredEngine.percussionVoices[i].note == 70 + 4 * note);
+      if (voice.synthesized) {
+        assert(layeredEngine.percussionVoices[i].note == 70 + 4 * note);
+        assert(layeredEngine.percussionVoices[i].stepOffsets[PS_CUTOFF] == 40 * note);
+      }
     }
     assert(voicesPerNote[0] == 7 && voicesPerNote[1] == 7);
     layeredEngine.releaseMelody();

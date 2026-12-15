@@ -427,23 +427,35 @@ static int Vary(const Pattern& P, int lane, int r, int s, u32& rng) {
   return VaryValue(P, lane, r, P.get(lane, r, s), rng);
 }
 // a step's graphs as what they do to its hit (shared by the sequencer and by MIDI from the host - 10.38)
+template <typename Get>
+static void FillSoundEdits(Get get, HitMods& m) {
+  m.pitch = (float)(get(LANE_OCTAVE) * 12 + get(LANE_COARSE) + get(LANE_FINE) / 100.0);
+  m.pan = get(LANE_PAN) / 100.f;
+  m.start = get(LANE_START) / 100.f;
+  m.reverse = get(LANE_REVERSE);
+  m.cutoff = get(LANE_CUTOFF) / 100.f;
+  m.reso = get(LANE_RESO) / 100.f;
+  m.drive = get(LANE_DRIVE) / 100.f;
+  m.ftype = get(LANE_FTYPE);
+  m.force = get(LANE_FORCE);
+  m.loopS = get(LANE_LOOPS) / 100.f;
+  m.loopE = get(LANE_LOOPE) / 100.f;
+  for (int e = 0; e < 8; e++) m.env[e] = get(LANE_AATK + e) / 100.f;
+  for (int e = 0; e < 8; e++) m.fenv[e] = get(LANE_FATK + e) / 100.f;
+  for (int e = 0; e < 4; e++) m.send[e] = get(LANE_SEND1 + e) / 100.f;
+}
+
 void FillHitMods(const Pattern& P, int pad, int s, u32& vr, HitMods& m) {
-  m.pitch = (float)(Vary(P, LANE_OCTAVE, pad, s, vr) * 12 + Vary(P, LANE_COARSE, pad, s, vr) + Vary(P, LANE_FINE, pad, s, vr) / 100.0);
-  m.pan = Vary(P, LANE_PAN, pad, s, vr) / 100.f;
-  m.start = Vary(P, LANE_START, pad, s, vr) / 100.f;
-  m.reverse = Vary(P, LANE_REVERSE, pad, s, vr);
-  m.cutoff = Vary(P, LANE_CUTOFF, pad, s, vr) / 100.f;
-  m.reso = Vary(P, LANE_RESO, pad, s, vr) / 100.f;
-  m.drive = Vary(P, LANE_DRIVE, pad, s, vr) / 100.f;
-  m.ftype = Vary(P, LANE_FTYPE, pad, s, vr);
-  m.force = Vary(P, LANE_FORCE, pad, s, vr);
-  m.loopS = Vary(P, LANE_LOOPS, pad, s, vr) / 100.f;
-  m.loopE = Vary(P, LANE_LOOPE, pad, s, vr) / 100.f;
-  for (int e = 0; e < 8; e++) m.env[e] = Vary(P, LANE_AATK + e, pad, s, vr) / 100.f;
-  for (int e = 0; e < 8; e++) m.fenv[e] = Vary(P, LANE_FATK + e, pad, s, vr) / 100.f;
-  for (int e = 0; e < 4; e++) m.send[e] = Vary(P, LANE_SEND1 + e, pad, s, vr) / 100.f;
+  FillSoundEdits([&](int lane) { return Vary(P, lane, pad, s, vr); }, m);
   m.pfxPat = &P; m.pfxRow = (short)pad; m.pfxStep = (short)s; m.pfxRng = vr;   // 9.29: read by the engine (every parameter)
   m.seq = true;
+}
+
+void FillMelodyEdits(const MelodyEvent& note, HitMods& mods) {
+  if (!note.hasSoundEdits()) return;
+  FillSoundEdits([&](int lane) { return note.editValue(lane); }, mods);
+  mods.melodyPitchOffset = mods.pitch;
+  mods.melodyEdits = &note;
 }
 
 void Pattern::pfxValues(int r, int s, float out[6][kPfxParams], u32 rng) const {
@@ -597,16 +609,23 @@ void Sequencer::updatePlayhead(double beat) {
   playPattern = current;
 }
 
-double Sequencer::melodySwing(int tick) const {
+void Sequencer::melodyTiming(const Pattern& pattern, const MelodyEvent& note, int tick, int noteLength,
+                             double& on, double& off) const {
   // Interpolate the same swing template between swung step lines so notes off
   // the drum grid still follow the groove and don't jump at a grid boundary.
-  const Pattern& p = pats[Clamp(current, 0, kPatterns - 1)];
-  const double grid = (tick / double(kMelodyPPQ)) / StepBeats(p.res);
+  const double stepLength = StepBeats(pattern.res);
+  const double rate = 1.0 / (kMelodyPPQ * tmRatio());
+  const double stepBeats = stepLength / tmRatio();
+  const double grid = tick / (kMelodyPPQ * stepLength);
   const int step = (int)floor(grid);
-  const int length = Clamp(p.length, 1, Pattern::kMaxSteps);
+  const int length = Clamp(pattern.length, 1, Pattern::kMaxSteps);
   const double a = swingT[(step % length) & 15];
   const double b = swingT[((step + 1) % length) & 15];
-  return (a + (b - a) * (grid - step)) * Clamp(swingDepth, 0.f, 1.f) * stepBeats();
+  const double swing = (a + (b - a) * (grid - step)) * Clamp(swingDepth, 0.f, 1.f);
+  const double offset = (swing + note.editValue(LANE_SHIFT) / 100.0) * stepBeats;
+  const double cycle = length * stepBeats;
+  on = Clamp(tick * rate + offset, 0.0, cycle);
+  off = Min(cycle, (note.start + noteLength) * rate + offset);
 }
 
 int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb, int base,
@@ -629,8 +648,10 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
     for (int i = 0; i < lane.count && count < capacity; ++i) {
       const auto& e = lane.events[i];
       if (e.start >= limit || !e.probability) continue;
-      const double window = stepBeats();
-      if (start + e.start * rate > end + window || start + (e.start + abs(e.strum) * kMelodyTones) * rate < beat0 - window) continue;
+      const int reps = e.editValue(LANE_REPEAT);
+      const double window = 2 * stepBeats();
+      const double earliest = start + e.start * rate;
+      if (earliest > end + window || (reps == 1 && earliest + abs(e.strum) * kMelodyTones * rate < beat0 - window)) continue;
       if (MelodyTieContinuation(lane, e)) continue;
       u32 draw = StepSeed(pass, i, playSalt ^ e.id);
       if (draw % 100 >= e.probability) continue;
@@ -639,26 +660,36 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
       for (int tone = 0; tone < (chord ? e.tones : 1) && count < capacity; ++tone) {
         const int tick = chord ? MelodyToneStart(e, tone) : e.start;
         if (tick >= limit || tick >= e.start + length) continue;
-        const double swing = melodySwing(tick);
-        double on = Clamp(start + tick * rate + swing, start, Max(start, finish - 1.0 / spb));
         if (exStart && pass < 0) continue;
-        const double offset = (on - beat0) * spb + 1e-4;
-        if (offset < 0 || offset >= n) continue;
-        const double off = Min(finish, start + (e.start + length) * rate + swing);
-        auto& hit = out[count++];
-        hit = {};
-        hit.offset = base + (int)offset;
-        hit.pad = pad;
-        hit.vel = Clamp(int(e.velocity) + (chord ? int(e.dynamics[tone]) : 0), 1, 127);
-        hit.melodicPitch = Clamp(int(e.pitch) + (chord ? int(e.intervals[tone]) : 0), 0, 127);
-        hit.mods.melodic = true;
-        hit.mods.pitchedNote = hit.melodicPitch;
-        hit.mods.melodyChord = chord;
-        hit.mods.pitch = (float)(hit.melodicPitch - lane.root);
-        hit.melodicEnd = Max(on + 1.0 / spb, off);
-        hit.gate = Max(1, (int)lround((hit.melodicEnd - on) * spb));
-        hit.melodicMono = (u8)lane.mono;
-        hit.glideMs = (u16)lane.glideMs;
+        double on, off;
+        melodyTiming(p, e, tick, length, on, off);
+        on = Min(start + on, Max(start, finish - 1.0 / spb));
+        off = Max(on + 1.0 / spb, start + off);
+        if (on >= end || (reps == 1 ? on < beat0 - 1e-8 : off < beat0)) continue;
+        const double interval = (off - on) / reps;
+        const int pitch = Clamp(int(e.pitch) + (chord ? int(e.intervals[tone]) : 0), 0, 127);
+        for (int repeat = 0; repeat < reps && count < capacity; ++repeat) {
+          const double offset = (on + repeat * interval - beat0) * spb + 1e-4;
+          if (offset < 0 || offset >= n) continue;
+          // A note squeezed into a single sample at the loop edge still starts once.
+          if (repeat && offset < (on + (repeat - 1) * interval - beat0) * spb + 1.0001) continue;
+          auto& hit = out[count++];
+          hit = {};
+          hit.offset = base + (int)offset;
+          hit.pad = pad;
+          hit.vel = Clamp(int(e.velocity) + (chord ? int(e.dynamics[tone]) : 0), 1, 127);
+          hit.melodicPitch = pitch;
+          FillMelodyEdits(e, hit.mods);
+          hit.mods.melodic = true;
+          hit.mods.pitchedNote = pitch;
+          hit.mods.melodyChord = chord;
+          hit.mods.pitch += pitch - lane.root;
+          hit.mods.repeatRamp = reps > 1 ? 1.f - float(repeat) / (reps - 1) : 0.f;
+          hit.melodicEnd = on + (repeat + 1) * interval;
+          hit.gate = Max(1, (int)lround(interval * spb));
+          hit.melodicMono = lane.mono == 2 && repeat > 0 ? 1 : (u8)lane.mono;
+          hit.glideMs = (u16)lane.glideMs;
+        }
       }
     }
   }

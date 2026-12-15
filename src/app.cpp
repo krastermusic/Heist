@@ -8334,7 +8334,8 @@ static const int kGraphMenuN = LANE_COUNT + 48;
 static const char* kGraphMenu[kGraphMenuN];
 static int kGraphMenuLane[kGraphMenuN], kGraphMenuParam[kGraphMenuN];
 static int gGraphMenuCount = 0;
-static void BuildGraphMenu(Engine* e = nullptr, int pad = -1, const Pattern* P = nullptr, bool flat = false, bool compactDrag = false) {
+static void BuildGraphMenu(Engine* e = nullptr, int pad = -1, const Pattern* P = nullptr, bool flat = false,
+                           bool compactDrag = false, bool pitched = false) {
   static char store[6][16][48];
   static char marked[LANE_COUNT][48];
   int k = 0;
@@ -8358,7 +8359,8 @@ static void BuildGraphMenu(Engine* e = nullptr, int pad = -1, const Pattern* P =
   end();
   group(">Playback...");
   if (!flat) add("Start Point", LANE_START);
-  add("Force Layer", LANE_FORCE); add("Probability", LANE_PROB); add("Loop Start", LANE_LOOPS); add("Loop End", LANE_LOOPE);
+  if (!pitched) add("Force Layer", LANE_FORCE);
+  add("Probability", LANE_PROB); add("Loop Start", LANE_LOOPS); add("Loop End", LANE_LOOPE);
   end();
   group(">Sends...");
   add("Send 1", LANE_SEND1); add("Send 2", LANE_SEND2); add("Send 3", LANE_SEND3); add("Send 4", LANE_SEND4);
@@ -8441,6 +8443,7 @@ static const char* LaneTitle(Engine& e, int pad, int lane) {
 static bool gGenInGear = false;   // 10.59: Generate... is in the gear's menu (no room for its button)
 void App::drawPatternToolbar() {
   Sequencer& sq = p->S();
+  int& dragTarget = melodyView ? melodyDragTarget : p->dragLane;
   int cur = Clamp(sq.current, 0, Sequencer::kPatterns - 1);
   Pattern& P = sq.pats[cur];
   cv.fill(Rect(RX, TB_Y - 2, RR - RX, HEAD_Y - TB_Y + 2), Col.toolbarBg);
@@ -8469,11 +8472,11 @@ void App::drawPatternToolbar() {
       static const char* items[kGraphMenuN + 12];
       static char tk[3][40];
       int n = 0;
-      BuildGraphMenu(&p->E(), p->selPad, &P, true, true);
+      BuildGraphMenu(&p->E(), p->selPad, melodyView ? nullptr : &P, true, true, melodyView != 0);
       items[n++] = ">Drag Edits...";
       for (int k = 0; k < gGraphMenuCount; k++) {
         static char lt[kGraphMenuN][48];
-        snprintf(lt[k], 48, "%s%s", kGraphMenuLane[k] == p->dragLane ? "\x02" : "", kGraphMenu[k][0] == 3 ? kGraphMenu[k] + 1 : kGraphMenu[k]);
+        snprintf(lt[k], 48, "%s%s", kGraphMenuLane[k] == dragTarget ? "\x02" : "", kGraphMenu[k][0] == 3 ? kGraphMenu[k] + 1 : kGraphMenu[k]);
         items[n++] = lt[k];
       }
       items[n++] = "<";
@@ -8492,8 +8495,8 @@ void App::drawPatternToolbar() {
     genGear = Rect(gr.x + cv.tx, gr.y + cv.ty, 485, gr.h);   // 10.59: (the Generate panel hangs from here when its button doesn't fit)
     caption(318, 358, cy, "Options");
     int r = ui.menuResult(idOpt);
-    if (r >= 0) BuildGraphMenu(&p->E(), p->selPad, &P, true, true);
-    if (r >= 1 && r <= gGraphMenuCount) { int ln = kGraphMenuLane[r - 1]; if (ln > 0) p->dragLane = ln; }
+    if (r >= 0) BuildGraphMenu(&p->E(), p->selPad, melodyView ? nullptr : &P, true, true, melodyView != 0);
+    if (r >= 1 && r <= gGraphMenuCount) { int ln = kGraphMenuLane[r - 1]; if (ln > 0) dragTarget = ln; }
     else if (r == gGraphMenuCount + 3) { p->page = p->page == 1 ? 0 : 1; rowScroll = 99999; }
     else if (r == gGraphMenuCount + 5) quantize();
     else if (r == gGraphMenuCount + 6) duplicateSteps(P, cur);
@@ -8641,11 +8644,12 @@ void App::drawPatternToolbar() {
   else genBtn = genGear;   // (in the gear's menu: the panel hangs from the gear)
   if (stage == 0) {
   // Drag Edits: the graph that dragging a step up and down changes (9.74, as designed: one flat list)
-  BuildGraphMenu(&p->E(), p->selPad, &P, true);
-  int dl = dropdown(HashId("tb.lane"), Rect(818, y, dragW - dragCut, h), LaneTitle(p->E(), p->selPad, p->dragLane), kGraphMenu, gGraphMenuCount);
+  BuildGraphMenu(&p->E(), p->selPad, melodyView ? nullptr : &P, true, false, melodyView != 0);
+  int dl = dropdown(HashId("tb.lane"), Rect(818, y, dragW - dragCut, h), LaneTitle(p->E(), p->selPad, dragTarget), kGraphMenu, gGraphMenuCount);
   int dlane = GraphMenuPick(dl);
-  if (dlane > 0) p->dragLane = dlane;
-  if (ui.mouseIn(Rect(818, y, 90 - dragCut, h))) hint = "When the mouse is dragged up and down over a step, which graph is changed";
+  if (dlane > 0) dragTarget = dlane;
+  if (ui.mouseIn(Rect(818, y, 90 - dragCut, h))) hint = melodyView ? "Parameter to change when Drag Edit is enabled in the piano roll"
+                                                               : "When the mouse is dragged up and down over a step, which graph is changed";
   caption(818, 907 - dragCut, cy, "Drag Edits...");
   }
   // 9.98: no Pattern Name box (the design has none, checked live; patterns are still named from the pattern key menu)

@@ -242,7 +242,7 @@ struct Voice {
   float sampleSourceL = 1.f, sampleSourceR = 1.f, synthBlend = 1.f;
   PadAmpEnvelope padAmp;
   int pad = -1;
-  bool melodic = false, melodyChord = false;
+  bool melodic = false, melodyChord = false, melodyEdited = false;
   double melodyEnd = -1;
   int melodyWait = 0, melodyFadeIn = 0, melodyFadeOut = 0, melodyFadeTotal = 0;
   double glideFrom = 0, glideStart = 0, glideEnd = 0;
@@ -319,7 +319,7 @@ struct Voice {
 };
 
 // messages from the GUI to the audio thread (single producer, single consumer)
-struct EngineMsg { int type, a, b; };
+struct EngineMsg { int type, a, b; MelodyEvent note; };
 enum { MSG_TRIGGER = 1, MSG_STOP_PREVIEW = 2, MSG_PREVIEW = 3, MSG_TRIGGER_LAYER = 4, MSG_RELEASE_GUI = 5, MSG_TRIGGER_PITCH = 6, MSG_PANIC = 7,
        MSG_PAD_AUDITION = 8, MSG_MELODY_AUDITION = 9 };   // 10.71: a = pad * Pad::kLayers + layer, b = vel (0: only stop it) - the browser's preview through the pad   // PITCH: b = vel + 256 * (semitones + 64)
 const int KEY_REPEAT = -3;   // 9.27: Pad Repeat hits (recorded like hand-played ones)
@@ -441,7 +441,7 @@ struct Engine {
   // GUI -> audio queue
   EngineMsg q[256];
   int qHead = 0, qTail = 0;
-  bool post(int type, int a, int b);
+  bool post(int type, int a, int b, const MelodyEvent* note = nullptr);
 
   // browser / slicer preview: plays previewSample from previewFrom to previewTo (frames), looping if asked
   Sample* previewSample = nullptr;

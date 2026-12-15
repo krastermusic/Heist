@@ -11,35 +11,6 @@ double StepBeats(int res);           // length of one step in quarter notes
 extern const char* const kResNames[RES_COUNT];
 extern const int kResMenu[RES_COUNT];   // the classic Length menu order: 1, 1T, 1/2, 1/2T ... 1/64T
 
-// graphs (the classic graph types; per step per track)
-enum {
-  LANE_NONE, LANE_VEL, LANE_PAN, LANE_REPEAT, LANE_SHIFT, LANE_REVERSE, LANE_OCTAVE, LANE_COARSE, LANE_FINE,
-  LANE_CUTOFF, LANE_RESO, LANE_FTYPE, LANE_DRIVE,
-  LANE_START, LANE_FORCE, LANE_PROB, LANE_LOOPS, LANE_LOOPE,
-  LANE_AATK, LANE_ADEC, LANE_ASUS, LANE_AHOLD, LANE_AREL, LANE_AAC, LANE_ADC, LANE_ARC,
-  LANE_SEND1, LANE_SEND2, LANE_SEND3, LANE_SEND4,                                             // Sends... (pad sends 1-4)
-  LANE_FATK, LANE_FDEC, LANE_FSUS, LANE_FHOLD, LANE_FREL, LANE_FAC, LANE_FDC, LANE_FRC,       // Free Envelope...
-  // 9.29: Pad FX 1-6, one graph per device parameter (12 knobs + Mix); kept apart from gx (only the used ones are stored)
-  LANE_PFX1,
-  LANE_SYNTH1 = LANE_PFX1 + 6 * 13,
-  LANE_COUNT = LANE_SYNTH1 + PS_SAMPLE_PAN - 1
-};
-static const int kPfxParams = 13;   // the device's knobs (kFxParams) + Mix
-static inline int LanePfx(int slot, int param) { return LANE_PFX1 + slot * kPfxParams + param; }
-static inline bool IsPfxLane(int lane) { return lane >= LANE_PFX1 && lane < LANE_SYNTH1; }
-static inline int PfxLaneSlot(int lane) { return (lane - LANE_PFX1) / kPfxParams; }
-static inline int PfxLaneParam(int lane) { return (lane - LANE_PFX1) % kPfxParams; }
-static inline bool IsSynthLane(int lane) { return lane >= LANE_SYNTH1 && lane < LANE_COUNT; }
-static inline int LaneSynth(int param) { return LANE_SYNTH1 + param - (param > PS_SAMPLE_LEVEL); }
-static inline int SynthLaneParam(int lane) {
-  const int index = lane - LANE_SYNTH1;
-  return index + (index >= PS_SAMPLE_LEVEL);
-}
-static_assert(LANE_COUNT - LANE_PFX1 <= 255);
-enum { LK_INT, LK_PAN, LK_SPCT, LK_PCT, LK_SEMI, LK_OCT, LK_CENT, LK_REP, LK_SHIFT, LK_REV, LK_FTYPE, LK_FORCE };
-struct LaneInfo { const char* name; const char* key; int mn, mx, def; bool bipolar; int kind; };
-extern const LaneInfo kLanes[LANE_COUNT];
-void FormatLane(int lane, int v, char* out);   // "127", "L30", "+12 st", "-0.50 step", "Reverse" ...
 // 9.21: graphs as MIDI CCs (Send CC and dragged-out .mid files): the CC number of a graph (-1 none) and its value 0..127
 int LaneCC(int lane);
 int LaneToCC(int lane, int v);
@@ -117,6 +88,8 @@ struct HitMods {
   bool melodic = false, melodyChord = false;
   float repeatRamp = 0;
   int pitchedNote = -1;
+  float melodyPitchOffset = 0;
+  const MelodyEvent* melodyEdits = nullptr;
   float pitch = 0;     // semitones (octave + coarse + fine)
   float pan = 0;       // -1..1 added
   float decay = 1;     // (old) scale of decay / release
@@ -134,9 +107,11 @@ struct HitMods {
   u32 pfxRng = 0;
   bool seq = false;                          // a sequencer hit (sets the pad's send / effect offsets)
   bool fromStep = false;                     // 10.61: played by a pattern's step (not a note from the host)
+  float synthPitch() const { return melodic && pitchedNote >= 0 ? pitchedNote - 60.f + melodyPitchOffset : pitch; }
 };
 
 void FillHitMods(const Pattern& P, int pad, int s, u32& rng, HitMods& m);   // a step's graphs -> its hit (10.38)
+void FillMelodyEdits(const MelodyEvent& note, HitMods& mods);
 
 struct SeqHit {
   int offset;      // sample within the block
@@ -198,7 +173,8 @@ struct Sequencer {
   // Hits of the current pattern whose time falls in [beat0, beat0 + n / spb) (spb = samples per beat).
   int collect(double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut);
   int collectMelody(const Melody& lane, double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut) const;
-  double melodySwing(int tick) const;
+  void melodyTiming(const Pattern& pattern, const MelodyEvent& note, int tick, int length,
+                    double& on, double& off) const;
   void updatePlayhead(double beat);
   double stepBeats() const;  // with the tempo modifier
   double patternBeats(int pat) const;   // length of a pattern in beats
