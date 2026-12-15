@@ -740,6 +740,11 @@ static void checkMelody(Plugin& plugin, const char* wave) {
   assert(loaded.count == 4 && loaded.events[0].id == firstId && loaded.root == 60 && loaded.events[3].strum == -20);
   assert(loaded.events[3].voiceCount == 4 && loaded.generationSaved && loaded.generation.profile == 5);
   assert(loaded.rangeCount == 1 && loaded.protectedRanges[0].start == 3300);
+  assert(plugin.loadPart(Plugin::PART_PATTERN, plugin.cur, 1,
+                         "HEIST 2\npart pattern\nmelody 0 1 3 62 2 3 0 0 0 0 0 0 4\nend\n"));
+  assert(loaded.source == 3 && loaded.root == 62 && loaded.scale == 3);
+  loaded.add(pitched(0, 480, 62));
+  assert(seq.collectMelody(loaded, 0, 64, spb, 0, hits, 32) == 1 && hits[0].mods.force == 0);
   assert(plugin.loadPart(Plugin::PART_PATTERN, plugin.cur, 1, "HEIST 2\npart pattern\npat 0 len=12 res=1\nend\n"));
   assert(seq.pats[1].length == 12 && seq.pats[1].melody.count == 0);
   Vec<u8> midi;
@@ -1232,6 +1237,29 @@ int main(int argc, char** argv) {
     drag(640, 231, 705, 207);
     const auto afterMove = p->S().pats[0].melody.events[0];
     assert(afterMove.start > afterResize.start && afterMove.pitch > afterResize.pitch && afterMove.length == afterResize.length);
+    auto arrow = [&](unichar character, NSEventModifierFlags modifiers) {
+      NSString* chars = [NSString stringWithCharacters:&character length:1];
+      auto event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:modifiers
+                                  timestamp:0 windowNumber:window.windowNumber context:nil characters:chars
+                charactersIgnoringModifiers:chars isARepeat:NO keyCode:0];
+      [v keyDown:event];
+    };
+    auto& transposed = p->S().pats[0].melody.events[0];
+    arrow(NSUpArrowFunctionKey, 0);
+    assert(transposed.pitch == afterMove.pitch + 1);
+    arrow(NSDownArrowFunctionKey, NSEventModifierFlagShift);
+    assert(transposed.pitch == afterMove.pitch - 11);
+    a.in.shift = false;
+    auto transposeMenu = [&](int item) {
+      a.ui.menu.resultOwner = HashId("melody.transpose");
+      a.ui.menu.result = item;
+      move(700, 200);
+    };
+    transposeMenu(3);
+    assert(transposed.pitch == afterMove.pitch + 1);
+    a.melodySelectionCount = 0;
+    transposeMenu(1);
+    assert(transposed.pitch == afterMove.pitch);
     click(458, 143);
     assert(a.melodyView == 2);
     click(650, 224);
@@ -1290,7 +1318,7 @@ int main(int argc, char** argv) {
     auto& imported = p->S().pats[2].melody;
     auto& importedPad = p->E().pads[32];
     assert(imported.source == 32 && imported.root == 70 && imported.key == 10 && p->bank == 2);
-    assert(imported.scale == 1 && imported.forceLayer == 3 && a.curLayer() == 2);
+    assert(imported.scale == 1 && a.curLayer() == 2);
     assert(p->S().editorView == 1 && p->S().current == 2);
     assert(p->S().pats[2].vel[32][0] == 100 && p->seqs[otherEngine].pats[0].vel[32][0] == 94);
     assert(p->song.clips.n == 2 && engineEffects.s[0].type == FX_LOFI);
@@ -1305,7 +1333,46 @@ int main(int argc, char** argv) {
     assert(p->S().tmNum == 3 && p->mix.ech[melodicEngineIndex].out == 2);
     a.redo();
     assert(p->S().editorView == 1 && importedPad.layerSample(2) && engineEffects.s[0].type == FX_LOFI);
-    assert(imported.forceLayer == 3 && importedPad.sample == originalSample);
+    assert(importedPad.sample == originalSample);
+
+    const Str layerWave = Str::fmt("%s-layer.wav", argv[1]);
+    float tone[9600];
+    for (int i = 0; i < 9600; ++i) tone[i] = .5f * sinf(2 * kPi * 440 * i / 48000);
+    assert(WriteWav24(layerWave.c(), tone, nullptr, 9600, 48000));
+    assert(imported.add(pitched(0, 480, 70)) && imported.add(pitched(0, 480, 74)));
+    for (int layer : {0, 2}) {
+      const int otherLayer = 2 - layer;
+      auto* preserved = importedPad.layerSample(otherLayer);
+      assert(a.importMelodicInstrument(layerWave.c(), 1, layer));
+      assert(imported.root == 70 && imported.count == 2 && importedPad.layerSample(otherLayer) == preserved);
+      assert(importedPad.layerP(layer).tune == 1 && importedPad.layerP(layer).mode == MODE_GATE);
+      assert(importedPad.percussion.equals(originalPatch));
+    }
+    auto& melodicSeq = p->S();
+    melodicSeq.held = melodicSeq.power = melodicSeq.active = true;
+    melodicSeq.origin = 0;
+    SeqHit layeredHits[2] = {};
+    assert(melodicSeq.collectMelody(imported, 0, 64, 24000, 0, layeredHits, 2) == 2);
+    auto& layeredEngine = p->E();
+    importedPad.p.layerMode = LAYERS_RANDOM;
+    layeredEngine.releaseMelody();
+    for (const auto& hit : layeredHits) layeredEngine.triggerMelody(hit, 0, 24000);
+    int voicesPerNote[2] = {};
+    for (int i = 0; i < Engine::kVoices; ++i) {
+      const auto& voice = layeredEngine.voices[i];
+      if (!voice.active || !voice.melodic || voice.eRelT >= 0) continue;
+      assert(voice.hitSemis == 0 || voice.hitSemis == 4);
+      const int note = voice.hitSemis == 0 ? 0 : 1;
+      const int source = voice.synthesized ? 2 : voice.layer == 0 ? 0 : 1;
+      assert(voice.synthesized || voice.layer == 0 || voice.layer == 2);
+      assert(!(voicesPerNote[note] & (1 << source)));
+      voicesPerNote[note] |= 1 << source;
+      if (voice.synthesized) assert(layeredEngine.percussionVoices[i].note == 70 + 4 * note);
+    }
+    assert(voicesPerNote[0] == 7 && voicesPerNote[1] == 7);
+    layeredEngine.releaseMelody();
+    melodicSeq.held = false;
+    importedPad.p.layerMode = LAYERS_ALL;
     p->selectEngine(otherEngine);
     move(800, 170);
     assert(a.melodyView == 0 && p->S().pats[0].vel[32][0] == 94);
@@ -1353,7 +1420,7 @@ int main(int argc, char** argv) {
     a.in.released[0] = true;
     move(620, 240);
     assert(a.modulationDragId == 0 && a.cursor != CURSOR_NONE);
-    fprintf(stderr, "Browser melodic import, per-engine view, full Undo/Redo and shared modulation cursor passed\n");
+    fprintf(stderr, "Browser melodic import, layered polyphonic playback, per-engine view, Undo/Redo and modulation cursor passed\n");
 
     const auto toolsMenu = HashId("check.tools");
     auto resetFromTools = [&] {
@@ -1603,6 +1670,14 @@ int main(int argc, char** argv) {
     assert(a.percPage == 0 && !a.waveVisible && a.waveEngine == -1);
     move(editorLeft + 100, editorTop + 323);
     assert(strstr(a.hint.c(), "One oscillator cycle"));
+    const float synthPitch = synthPad.percussion.get(PS_PITCH);
+    click(editorLeft + 415, editorTop + 281);
+    assert(synthPad.percussion.get(PS_PITCH) == synthPitch + 12);
+    click(editorLeft + 185, editorTop + 281);
+    assert(synthPad.percussion.get(PS_PITCH) == synthPitch + 11);
+    click(editorLeft + 300, editorTop + 281);
+    click(editorLeft + 70, editorTop + 281);
+    assert(synthPad.percussion.get(PS_PITCH) == synthPitch);
     click(editorLeft + 195, editorTop + 42);
     assert(a.percPage == 1);
     a.in.down[0] = a.in.pressed[0] = true;

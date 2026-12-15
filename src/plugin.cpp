@@ -543,15 +543,15 @@ Str Plugin::save() {
                    !P.soloLo && !P.soloHi && !P.name[0] && !P.locked && !P.lockLo && !P.lockHi && !anyTl;
       const Melody& ml = P.melody;
       const bool melodic = ml.count || ml.source || ml.root || ml.key || ml.scale || ml.fold || ml.scaleLock ||
-                           ml.mono || ml.glideMs || ml.forceLayer || ml.seed || ml.nextId || ml.generationSaved || ml.rangeCount;
+                           ml.mono || ml.glideMs || ml.seed || ml.nextId || ml.generationSaved || ml.rangeCount;
       if (plain && P.empty() && !melodic) continue;
       s += Str::fmt("pat %d len=%d res=%d gated=%d restart=%d remix=%d mute=%u,%u solo=%u,%u lock=%d tlock=%u,%u\n", i, P.length, P.res,
                     P.gated ? 1 : 0, P.restart ? 1 : 0, P.remix ? 1 : 0, P.muteLo, P.muteHi, P.soloLo, P.soloHi, P.locked ? 1 : 0,
                     P.lockLo, P.lockHi).c();
       if (P.name[0]) s += Str::fmt("pname %d %s\n", i, P.name).c();
       if (melodic)
-        s += Str::fmt("melody %d 1 %d %d %d %d %d %d %d %d %u %u %d\n", i, ml.source, ml.root, ml.key, ml.scale,
-                      ml.fold, ml.scaleLock, ml.mono, ml.glideMs, ml.seed, ml.nextId, ml.forceLayer).c();
+        s += Str::fmt("melody %d 1 %d %d %d %d %d %d %d %d %u %u\n", i, ml.source, ml.root, ml.key, ml.scale,
+                      ml.fold, ml.scaleLock, ml.mono, ml.glideMs, ml.seed, ml.nextId).c();
       if (ml.generationSaved) {
         const auto& g = ml.generation;
         s += Str::fmt("mgen %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", i, g.profile,
@@ -1356,9 +1356,9 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
   } else if (!strncmp(c, "melody ", 7)) {
     int i, version, source, root, key, scale, fold, lock, mono, glide;
     unsigned seed, lastId;
-    int forceLayer = 0;
-    if (sscanf(c + 7, "%d %d %d %d %d %d %d %d %d %d %u %u %d", &i, &version, &source, &root,
-               &key, &scale, &fold, &lock, &mono, &glide, &seed, &lastId, &forceLayer) >= 12 &&
+    // Older presets may append an imported-layer selector. Melody now plays the whole pad.
+    if (sscanf(c + 7, "%d %d %d %d %d %d %d %d %d %d %u %u", &i, &version, &source, &root,
+               &key, &scale, &fold, &lock, &mono, &glide, &seed, &lastId) == 12 &&
         i >= 0 && i < Sequencer::kPatterns && version == 1) {
       auto& ml = seq.pats[i].melody;
       ml = {};
@@ -1372,7 +1372,6 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
       ml.glideMs = Clamp(glide, 0, 1000);
       ml.seed = seed;
       ml.nextId = lastId;
-      ml.forceLayer = Clamp(forceLayer, 0, Pad::kLayers);
     }
   } else if (!strncmp(c, "mgen ", 5)) {
     int i;

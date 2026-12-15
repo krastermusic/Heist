@@ -652,7 +652,6 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
         hit.vel = Clamp(int(e.velocity) + (chord ? int(e.dynamics[tone]) : 0), 1, 127);
         hit.melodicPitch = Clamp(int(e.pitch) + (chord ? int(e.intervals[tone]) : 0), 0, 127);
         hit.mods.melodic = true;
-        hit.mods.force = lane.forceLayer;
         hit.mods.pitchedNote = hit.melodicPitch;
         hit.mods.melodyChord = chord;
         hit.mods.pitch = (float)(hit.melodicPitch - lane.root);

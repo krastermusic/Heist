@@ -4,6 +4,8 @@ Select a pad and use the **Samples** and **Synth** tabs in the **Sound** editor.
 
 Open **Sound → Mix** for independent level and pan on Samples and Synth. **Balance** keeps both at their set levels in the centre and attenuates the opposite source as you turn it. It applies when both sources are enabled. **Layer Mixer → Sources** edits the same mix and includes a power button for each source. **Pad Mixer → Mix** has the same Balance control under each pad fader. The optional **Pad amp envelope** starts with the pad hit and applies the same attack, hold, decay and curve to both sources in addition to their individual envelopes. It is off by default. Its settings are read at the start of each hit. Layer audition and browser preview play independently of this envelope.
 
+The **Oscillator** page's **−12 st**, **−1 st**, **+1 st** and **+12 st** buttons adjust the pad synth's Pitch in semitone or octave steps. The setting is stored with the synth patch.
+
 The **Amp** envelope shapes the synth's gain and can also modulate another synth control. **Fast** and **Slow** are independent modulation envelopes that start with each hit or repeat. **Attack** rises to the peak, **Hold** stays at the peak, **Decay** falls to zero, **Curve** shapes that fall, and **Velocity** sets how much the hit velocity scales the envelope.
 
 Choose **Fast** or **Slow** under **Synth → Edit controls**, open the destination's page, and drag its signed depth. A negative Fast depth on **Oscillator → Pitch** starts the hit lower and returns it toward the base pitch. A positive Fast depth starts it higher. Choose **Base values** to edit the patch.

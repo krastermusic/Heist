@@ -51,7 +51,6 @@ struct MelodyEvent {
 };
 struct Melody {
   int count, source, root, key, scale, fold, scaleLock, mono, glideMs;
-  int forceLayer;  // 0 uses the pad layer mode, 1..8 selects the imported sample layer
   u32 seed, nextId;
   int generationSaved;
   MelodyGeneration generation;

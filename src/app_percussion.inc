@@ -469,6 +469,21 @@ void App::drawPercussion(Rect box) {
   if (percPage == 0) {
     const Rect osc = card(0, 2, "Cloud oscillator");
     fields(osc, {PS_SHAPE, PS_WIDTH, PS_PITCH, PS_FINE, PS_PHASE, PS_SYNC, PS_FM});
+    static constexpr int steps[] = {-12, -1, 1, 12};
+    static const char* const labels[] = {"−12 st", "−1 st", "+1 st", "+12 st"};
+    static const char* const tips[] = {"Synth pitch down one octave", "Synth pitch down one semitone",
+                                       "Synth pitch up one semitone", "Synth pitch up one octave"};
+    const auto& pitch = kPercParams[PS_PITCH];
+    const float current = patch.get(PS_PITCH);
+    const int stepWidth = (osc.w - 12) / 4;
+    for (int i = 0; i < 4; ++i) {
+      const Rect step(osc.x + 8 + i * stepWidth, osc.y + 186, stepWidth - 4, 18);
+      const float next = Clamp(current + steps[i], pitch.lo, pitch.hi);
+      const bool enabled = !locked && modSel == MS_NONE && percSource < 0 && !p->learnOn && next != current;
+      btnSkipOnce = true;
+      if (btn(HashId("perc.pitch.step", i), step, labels[i], false, enabled, tips[i], FONT_CAP))
+        patch.set(PS_PITCH, next);
+    }
     const Rect wave(osc.x + 8, osc.y + 223, osc.w - 16, Min(58, osc.h - 231));
     if (wave.h >= 22) {
       cv.textBox(FONT_CAP, Rect(wave.x, wave.y - 16, wave.w, 14), "Oscillator shape", IcOn(Col.panel2));

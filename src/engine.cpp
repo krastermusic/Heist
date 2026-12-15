@@ -674,7 +674,7 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
   int play[Pad::kLayers + 1];
   float gain[Pad::kLayers];
   int np = 0;
-  if (onlyLayer >= 0 || n <= 1 || pd.p.layerMode == LAYERS_ALL) {
+  if (onlyLayer >= 0 || n <= 1 || pd.p.layerMode == LAYERS_ALL || (mods && mods->melodic)) {
     for (int k = 0; k < n; k++) { play[np] = loaded[k]; gain[np++] = 1.f; }
   } else if (pd.p.layerMode == LAYERS_VELOCITY) {
     int vel = (int)lroundf(vel01 * 127.f);
@@ -927,7 +927,7 @@ void Engine::triggerMelody(const SeqHit& hit, double beat, double samplesPerBeat
         if (v.active && v.melodic && v.key != token) retire(v);
     }
   }
-  if (!retained) triggerPad(hit.pad, hit.vel / 127.f, hit.gate, &hit.mods, token, hit.mods.force - 1);
+  if (!retained) triggerPad(hit.pad, hit.vel / 127.f, hit.gate, &hit.mods, token);
   for (auto& v : voices) if (v.active && v.melodic && v.key == token) {
     v.melodyEnd = hit.melodicEnd;
     if (v.mode == MODE_GATE || v.mode == MODE_LOOP)
@@ -1140,7 +1140,6 @@ void Engine::render(MixBus& bus, int off, int n) {
       mods.melodic = true;
       mods.pitch = float(((m.b >> 8) & 255) - 128);
       mods.pitchedNote = ((m.b >> 18) & 255) - 1;
-      mods.force = (m.b >> 26) & 15;
       SeqHit hit = {};
       hit.pad = m.a;
       hit.vel = m.b & 255;
@@ -1231,7 +1230,8 @@ void Engine::render(MixBus& bus, int off, int n) {
       float blend = v.synthBlend;
       v.synthBlend = PercBlendGain(soundMode, pad.percussion.get(PS_BALANCE), true);
       const float blendDelta = (v.synthBlend - blend) / n;
-      const float semis = Clamp(pad.p.padPitch + pad.prun.xm[XP_PITCH] * 24.f, -12.f, 12.f) + (float)busPitch + v.hitSemis;
+      const float notePitch = v.melodic ? synth.note - 60.f : v.hitSemis;
+      const float semis = Clamp(pad.p.padPitch + pad.prun.xm[XP_PITCH] * 24.f, -12.f, 12.f) + (float)busPitch + notePitch;
       for (int i = 0; i < n; ++i) {
         if (v.melodyFadeTotal && !v.melodyFadeOut) {
           v.active = false;
