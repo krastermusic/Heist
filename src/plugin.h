@@ -11,7 +11,7 @@
 #define PLUG_VENDOR "Heist"
 #define HEIST_VER_MAJOR 11
 #define HEIST_VER_MINOR 28
-#define HEIST_MAC_BUILD 2
+#define HEIST_MAC_BUILD 16
 #define HEIST_STRINGIFY_DETAIL(x) #x
 #define HEIST_STRINGIFY(x) HEIST_STRINGIFY_DETAIL(x)
 #define HEIST_BASE_VERSION HEIST_STRINGIFY(HEIST_VER_MAJOR) "." HEIST_STRINGIFY(HEIST_VER_MINOR)
@@ -67,6 +67,7 @@ struct Plugin {
   Sequencer* cs = &seqs[0];
   Engine& E() { return engs[cur]; }
   Sequencer& S() { return seqs[cur]; }
+  void selectEngine(int e);
   void setContext(int e) { e = Clamp(e, 0, kEngines - 1); ce = &engs[e]; cs = &seqs[e]; }
   char engName[kEngines][32] = {};   // "" = "Engine N"
   char macroName[4][24] = {};        // "" = "Macro N"
@@ -183,7 +184,8 @@ struct Plugin {
          MAPT_GVAL = MAPT_BTN_END, MAPT_GVAL_END = MAPT_GVAL + (1 << 24),
          // 9.79 (as designed): an engine's own settings - MAPT_ESET + engine * 128 + ESET_*, 64 + track = that track's
          // length in the engine's current pattern; set by the plug-in itself (the editor may be closed), Focus-able
-         MAPT_ESET = MAPT_GVAL_END, MAPT_ESET_END = MAPT_ESET + kEngines * 128 };
+         MAPT_ESET = MAPT_GVAL_END, MAPT_ESET_END = MAPT_ESET + kEngines * 128,
+         MAPT_PERC = MAPT_ESET_END, MAPT_PERC_END = MAPT_PERC + kEngines * Engine::kPads * 128 };
   enum { ESET_STEPS, ESET_RES, ESET_TMNUM, ESET_TMDEN, ESET_SWING, ESET_PADMODE, ESET_COUNT, ESET_TRACKLEN = 64 };
   // type: MAPTYPE_*; mn / mx: the part of the control's travel the controller covers (0..1)
   // lo / hi / curve / law: a knob's range (its value = lo + (hi - lo) * x ^ curve; law 1 = a fader in dB)
@@ -198,7 +200,14 @@ struct Plugin {
     bool high = false, latch = false;   // (running) the button state for Latching / Gated
     float gv = 0;          // (running) 9.79: the value last sent to a GUI setting (what Send CC / the host read back)
   };
-  static bool ValidMapTarget(int t) { return (t >= 0 && t < MAPT_COUNT) || (t >= MAPT_PARAM && t < MAPT_ESET_END && !(t >= MAPT_FXOLD && t < MAPT_FXOLD_END)); }   // (9.53: learned buttons too; 9.79: GUI values, engine settings)
+  enum { PERC_SAMPLE_SWITCH = 125, PERC_SYNTH_SWITCH, PERC_LEGACY_MODE };
+  static_assert(int(PS_COUNT) <= int(PERC_SAMPLE_SWITCH));
+  static bool PercTarget(int t) {
+    return t >= MAPT_PERC && t < MAPT_PERC_END &&
+           ((t - MAPT_PERC) % 128 < PS_COUNT || (t - MAPT_PERC) % 128 >= PERC_SAMPLE_SWITCH);
+  }
+  static int PercTargetId(int engine, int pad, int param) { return MAPT_PERC + (engine * Engine::kPads + pad) * 128 + param; }
+  static bool ValidMapTarget(int t) { return PercTarget(t) || (t >= 0 && t < MAPT_COUNT) || (t >= MAPT_PARAM && t < MAPT_ESET_END && !(t >= MAPT_FXOLD && t < MAPT_FXOLD_END)); }   // (9.53: learned buttons too; 9.79: GUI values, engine settings)
   static bool PtrTarget(int t) { return t >= MAPT_PARAM && t < MAPT_FX_END; }
   // the target for a knob: v points into a pad's layer settings, an effect slot, a Global Mixer channel or a modulator
   // (engine e is looked at first); -1 if it isn't a mappable value
@@ -265,7 +274,12 @@ struct Plugin {
   void liveClear();                  // (audio thread)
   bool liveNote(int e, int note, int vel, long long at, double spb);
   int lastMapHit = -1;       // audio thread -> GUI: the mapping a controller just moved
-  struct OutNote { int left; unsigned char ch, note; };
+  struct OutNote {
+    int left;
+    unsigned char ch, note;
+    bool melodic = false, mono = false;
+    double endBeat = 0;
+  };
   OutNote outNotes[256];
   int nOutNotes = 0;
   int mapSent[kMaps];        // last CC value sent per mapping (-1 none)
@@ -324,6 +338,8 @@ struct Plugin {
   Str lastFolder;            // browser location (saved with the project)
   int selPad = 0;            // selected pad (GUI)
   int bank = 0;              // visible bank of 16 pads (GUI)
+  struct PadView { int bank = 0, pad = 0; };
+  PadView enginePadView[kEngines];
   int padMode = 0;           // pad bank mode (GUI): 0 Normal, 1 Chromatic, 2 Velocity, 3 Engine M+S, 4 Sampler, 5 x0x
   // 9.27: Erase mode (the eraser on, or G#6 held on channels 1-9) clears the held pads' events as the playhead
   // passes them; Rpt (the Repeat button, or F#6 held) repeats held pads, and the repeats are recorded
@@ -359,7 +375,7 @@ struct Plugin {
   int renderShot(const ShotReq& rq, Vec<float>& L, Vec<float>& R, int* rate, float* peak = nullptr);   // (normalized and cropped; -3 stopped)   // 1 heard, 0 silent, -1 the host is busy, -2 no memory
   // (the export's clean start and its way back - renderOffline, renderShot)
   struct OfflineKeep {
-    int current[8]; bool power[8], held[8], active[8]; double origin[8]; u32 salt[8], dice[8];
+    int current[8]; bool power[8], held[8], active[8]; double origin[8], percClock[8]; u32 salt[8], dice[8];
     int sceneActive = -1, scenePending = -1; double sceneAt = -1, sceneWait = -1; bool sceneUp = false;   // 10.75
     double saltBeat, start; bool song, loopSong, rec, metro;
     ModBank mods;   // 10.75: the TransMod slots' running state (an export starts them fresh; the play after goes on as it was)
@@ -455,6 +471,17 @@ struct Plugin {
   static const int kMaxHits = 2048;
   SeqHit hits[kEngines][kMaxHits];   // sequencer hits of the current block, per engine
   int nhits[kEngines];
+  // The editor and state loader publish bounded copies. Audio never waits on
+  // the editor and uses the last available snapshot if a publish is in flight.
+  int melodyExchange = 0, melodyPublished = 0;
+  bool melodyPending[kEngines][Sequencer::kPatterns] = {};
+  Melody melodyStaged[kEngines][Sequencer::kPatterns] = {};
+  Melody melodyAudio[kEngines][Sequencer::kPatterns] = {};
+  int melodyPlayPattern[kEngines] = {-1,-1,-1,-1,-1,-1,-1,-1};
+  double melodyPlayOrigin[kEngines] = {};
+  bool hasMelodyAudio = false;
+  void publishMelodies();
+  void receiveMelodies();
   // 9.30: the Sampler. The input is copied first (hosts may hand the same buffers in and out)
   SamplerRec smp;
   static const int kSmpMax = 16384;

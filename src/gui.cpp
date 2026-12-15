@@ -1277,7 +1277,7 @@ static void DrawMenuRows(Ui& ui, Canvas* cv, Input* in, Menu& menu, Rect mr, con
   }
   if (level >= 0 && level < 3 && menu.scrollMax[level] > 0) {   // 9.79: a scrolled level: the wheel moves it; a bar at its right
     if (mr.contains(in->mx, in->my) && in->wheel != 0) {
-      menu.scrollL[level] = Clamp(menu.scrollL[level] - (in->wheel > 0 ? 3 : -3), 0, menu.scrollMax[level]);
+      menu.scrollL[level] = Clamp(menu.scrollL[level] - (in->scrollY() > 0 ? 3 : -3), 0, menu.scrollMax[level]);
       in->wheel = 0;
       if (level == 0) menu.sub = menu.sub2 = -1;
       else if (level == 1) menu.sub2 = -1;

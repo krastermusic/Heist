@@ -346,7 +346,7 @@ struct FxLofi : FxDsp {
       l[i] = frame[0];
       r[i] = frame[1];
     }
-    gr = grDb;
+    publishReduction(grDb);
   }
 
   void setLofiSettings(const Settings& settings, float follow) override {
@@ -401,7 +401,8 @@ struct FxLofi : FxDsp {
     phase[1] = .13;
     phase[2] = .61;
     phase[3] = .21;
-    grDb = gr = outPeak = 0;
+    grDb = outPeak = 0;
+    publishReduction(0);
     filterClock = 0;
     configured = false;
   }

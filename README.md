@@ -189,3 +189,21 @@ Enable **Keep beats** to hold the original hits on steps 1, 5, 9 and 13 of
 each 16-step bar. Enable **Allow repeats** to let any hit play more than
 once on the remaining steps. Some hits may be skipped. With repeats off,
 each eligible trigger is used once. Both options apply on the next roll.
+
+## Melody and Chord
+
+Open **Pattern**, then click **Melody** at the left of the ruler. **Step** returns to the drum grid. All three views share the same pattern and play together.
+
+- **Import a melodic instrument.** Select an engine and layer, right-click an audio file in Heist's Browser, and choose **Import Melodic…**. Pick Chromatic or a scale to spread the sample into that layer. The first pad in Bank C becomes the root, with lower pitches below it and higher pitches above it. The import skips locked destinations and pitches outside Heist's tuning range. It suggests the editable root from a steady pitch in the audio or a filename note tag. The current melodic pattern plays the imported gated layer. Click **Pad** in the Melody editor to bind a different pad using its layer play mode.
+- **Edit notes.** Click to place, drag to move, and drag the right edge to resize. Shift-drag to select a group. Right-click or use **Delete** to remove a note. **Duplicate** copies the selected phrase after itself. Option/Alt bypasses snapping while dragging. Scroll over the roll to change register. Shift-scroll or swipe sideways to pan when zoomed in.
+- **Work in key.** **Fold** hides unused non-scale pitches after you choose a scale such as Major or Minor. It is unavailable in Chromatic. **Scale Lock** constrains pitch edits. The arrow keys move the selected notes, Shift–Up/Down transposes by an octave, and Control–Up/Down moves by scale degree. Changing key or scale leaves saved pitches as they are.
+- **Shape playback.** The inspector sets velocity, gate, and probability for selected events. **Tie** joins adjacent notes of the same pitch. **Mono** plays one pitched note at a time. The outgoing note gets a 1 ms fade before the next starts, including when the old note is releasing. **Legato** reuses a sustained voice where possible. A chord plays its root in Mono or Legato. Glide is measured in milliseconds. One-shot samples retain their normal envelope behavior.
+- **Generate a phrase.** Open **Generate**, set **Low** and **High**, then generate a phrase in that register. **Regenerate** produces a new variation. **Protect** keeps selected notes.
+- **Sequence chords.** In **Chord**, pick a quality or choose **Diatonic** to build from the selected scale. The voicing controls adjust inversion, spread, voice count, strum, and velocity spread. Positive strum goes low to high. For **Custom**, enter comma-separated semitone intervals. **Expand to Notes** turns selected chord voicings into editable notes in one undo action.
+
+Pitched events use musical ticks and have their own lengths. The pattern's Steps and Step Length still define the shared loop span. Notes past a shortened loop stay in the pattern and become accessible again if the loop is extended. Held notes release at pattern and transport boundaries.
+
+
+## Percussion Synth
+
+Select a pad and open **Synth** in the **Sound** editor. Use the independent **Samples** and **Synth** switches to choose which sources play. Open **Mix** to see the pad output waveform, set source levels and pan, adjust the balance, or enable the pad amp envelope. The **Synth → Oscillator** page previews one oscillator cycle. **Synth → Partials** shows how pitch, phase, level and damping shape the selected partial. **Layer Mixer → Sources** has the same source mix. In the upper **Pad Mixer**, adjust each pad’s Balance below its fader. In **Tools → Preferences**, enable **Reverse scroll direction** to flip wheel and trackpad navigation across Heist, including slicer pan and zoom. The vertical wheel adjusts a fader when the pointer is over it. Each engine remembers its own bank and selected pad. **Synth → Presets** includes 20 factory percussion, bass and texture patches and lets you save your own. Any pad in any engine can use the synth. See the [percussion synth reference](docs/percussion-synthesis.md) for controls, modulation, routing and the DSP test harness.

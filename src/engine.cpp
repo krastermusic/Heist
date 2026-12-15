@@ -177,6 +177,7 @@ void Engine::startVoice(Voice& v, int pad, int layer, Sample* s, float vel01, in
   v.reverse = (p.reverse != 0) != (mods->reverse != 0);   // the Reverse graph flips the layer's direction
   v.dir = v.reverse ? -1 : 1;
   v.pos = v.reverse ? v.endPos : v.startPos;
+  v.sliceFadeFrames = s->rate * p.sliceFadeMs * .001;
   v.fadeIn = v.mode == MODE_LENGTH ? 3 : 0;   // 9.55: the start fade (10.58, measured: none in Length Bound)
   double semis = Clamp(p.tune, -12.f, 12.f) + 12.0 * p.octave + p.fine / 100.0 + mods->pitch;
   v.inc = (s->rate / sr) * PitchRatio(semis);   // (10.61: the design's pitch law)
@@ -358,10 +359,12 @@ void Engine::releaseVoice(Voice& v, float seconds, float curve, bool freeToo) {
 
 void Engine::cutVoice(Voice& v) {
   if (!v.active) return;
-  if (v.eRelT >= 0 && v.eRelLen <= 0.0055f * sr) return;
+  constexpr float chokeSeconds = .0055f;
+  const float chokeSamples = Max(1.f, floorf(chokeSeconds * (float)sr + 1e-3f));
+  if (v.eRelT >= 0 && v.eRelLen <= chokeSamples) return;
   v.eRelT = -1;
   v.loopRel = false;
-  releaseVoice(v, 0.0055f, 0.f);
+  releaseVoice(v, chokeSeconds, 0.f);
 }
 
 // 9.55 (fitted to the design's envelopes): the curves are hyperbolic, y = (1 + a) x / (1 + a x) with a = 6.49^c - 1
@@ -478,6 +481,11 @@ bool Engine::liveSrc(int pad, int layer, int src, float* out) const {
   return true;
 }
 
+void Engine::percTransMod(PercTransModInputs& inputs) const {
+  for (int src = MS_AENV; src < MS_SLOT1; ++src) inputs.bipolar[src] = srcBipolar(src);
+  for (int src = MS_SLOT1; src < MS_COUNT; ++src) liveSrc(-1, -1, src, &inputs.source[src]);
+}
+
 bool Engine::xSrc(int kind, int a, int b, int src, float* out) const {
   bool voiceSrc = src == MS_AENV || src == MS_FENV || src == MS_VEL || src == MS_RND;
   if (!voiceSrc) return liveSrc(-1, -1, src, out);
@@ -537,7 +545,9 @@ void Engine::applyXRoutes() {
 void Engine::liveVoice(Voice& v) {
   if (v.preview || v.pad < 0 || v.layer < 0 || v.layer >= Pad::kLayers || !v.s) return;
   const PadParams& b = pads[v.pad].layerP(v.layer);
-  v.baseSemis = Clamp(b.tune, -12.f, 12.f) + 12.0 * b.octave + b.fine / 100.0 + v.hitSemis;
+  const double glide = v.glideEnd > v.et && v.glideEnd > v.glideStart
+      ? v.glideFrom * (v.glideEnd - v.et) / (v.glideEnd - v.glideStart) : 0;
+  v.baseSemis = glide + Clamp(b.tune, -12.f, 12.f) + 12.0 * b.octave + b.fine / 100.0 + v.hitSemis;
   v.baseCut = b.cutoff + v.hitCut;
   v.baseRes = b.reso + v.hitRes;
   v.baseDrive = b.drive + v.hitDrive;
@@ -615,7 +625,7 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
   pd.flash = 1.f;
   // played by hand while the transport runs: remembered for recording (9.97: in the last half step of the pre-roll too - a
   // first hit played a hair early is on the first step, as it was meant)
-  if (key != -1 && (beatNow >= 0 || countBeat <= 0) && onlyLayer < 0) {
+  if (key != -1 && !(mods && mods->melodic) && (beatNow >= 0 || countBeat <= 0) && onlyLayer < 0) {
     RecHit& rh = recHits[recHead % kRecHits];
     rh.beat = beatNow >= 0 ? beatNow : countBeat;
     rh.pad = pad;
@@ -643,13 +653,17 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     bank->hit(myIndex, pad, vel01, (r % 20001) / 10000.f - 1.f);   // 9.29: Reset on Pad(s)
   }
   // playable layers (mute / solo are audio mutes on the mixer channels, like the classic mixers)
+  const int soundMode = AtomicLoad(&pd.percussion.mode);
+  const bool auditionLayer = onlyLayer >= 0 && !(mods && mods->melodic);
+  const bool playSamples = PercSamplesEnabled(soundMode) || auditionLayer;
+  const bool playSynth = PercSynthEnabled(soundMode) && onlyLayer < 0;
   int loaded[Pad::kLayers], n = 0;
-  for (int l = 0; l < Pad::kLayers; l++) {
+  for (int l = 0; l < Pad::kLayers && playSamples; l++) {
     if (!AtomicLoad(&pd.layerSample(l))) continue;
     if (onlyLayer >= 0 && l != onlyLayer) continue;
     loaded[n++] = l;
   }
-  if (onlyLayer < 0 && mods && mods->force > 0 && !(forceFall && !AtomicLoad(&pd.layerSample(Clamp(mods->force - 1, 0, Pad::kLayers - 1))))) {
+  if (playSamples && onlyLayer < 0 && mods && mods->force > 0 && !(forceFall && !AtomicLoad(&pd.layerSample(Clamp(mods->force - 1, 0, Pad::kLayers - 1))))) {
     // Force Layer graph: this step plays just that layer (9.27: with the preference, an empty one falls through)
     int fl = Clamp(mods->force - 1, 0, Pad::kLayers - 1);
     n = 0;
@@ -657,7 +671,7 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     onlyLayer = fl;
   }
   // which of them this hit plays
-  int play[Pad::kLayers];
+  int play[Pad::kLayers + 1];
   float gain[Pad::kLayers];
   int np = 0;
   if (onlyLayer >= 0 || n <= 1 || pd.p.layerMode == LAYERS_ALL) {
@@ -684,10 +698,12 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     play[np] = loaded[pd.cycle++ % n];
     gain[np++] = 1.f;
   }
+  if (playSynth) play[np++] = -1;
+  auto hitChoke = [&](int layer) { return layer < 0 ? pd.p.choke : pd.layerP(layer).choke; };
   // 10.94: the pad's own chains hear the hit (a ring modulator's or frequency shifter's oscillator starts over, as designed)
   if (np > 0) {
     for (int k = 0; k < FxChain::kSlots; k++) if (FxDsp* d = AtomicLoad(&pd.pfx.s[k].dsp)) d->retrig();
-    for (int j = 0; j < np; j++)
+    for (int j = 0; j < np; j++) if (play[j] >= 0)
       for (int k = 0; k < FxChain::kSlots; k++) if (FxDsp* d = AtomicLoad(&pd.layerFx(play[j]).s[k].dsp)) d->retrig();
   }
   // choke: what this hit cuts off
@@ -695,6 +711,10 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     Voice& v = voices[i];
     if (!v.active || v.preview || v.pad < 0) continue;
     bool samePad = v.pad == pad;
+    // A pitched voice shares the source pad's mixer, but another pitch must be
+    // able to ring alongside it. Choke groups still apply to the other pads.
+    if (samePad && v.melodic && mods && mods->melodic &&
+        (v.choke == CHOKE_SELF || v.choke == CHOKE_PAD || v.choke == CHOKE_SELF_OTHERS || v.choke == CHOKE_PADTYPE)) continue;
     bool cut = false;
     switch (v.choke) {
       case CHOKE_SELF:
@@ -709,7 +729,7 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
       case CHOKE_PADTYPE: cut = v.pad / 4 == pad / 4 && np > 0; break;   // pads in the same row of the bank
       default:
         if (v.choke >= CHOKE_ENGINE1)
-          for (int k = 0; k < np && !cut; k++) cut = pd.layerP(play[k]).choke == v.choke;
+          for (int k = 0; k < np && !cut; k++) cut = hitChoke(play[k]) == v.choke;
         break;
     }
     if (cut) cutVoice(v);
@@ -717,16 +737,63 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
   // 9.25: a global group also cuts that group in the other engines (at their next block)
   if (peers)
     for (int k = 0; k < np; k++) {
-      int c = pd.layerP(play[k]).choke;
+      int c = hitChoke(play[k]);
       if (c >= CHOKE_GLOBAL1 && c <= CHOKE_GLOBAL8)
         for (int o = 0; o < 8; o++)
           if (o != myIndex) peers[o].gChokeIn |= 1 << (c - CHOKE_GLOBAL1);
     }
+  PadAmpEnvelope padAmp;
+  if (np > 0 && !auditionLayer && pd.percussion.get(PS_PAD_ENV) != 0) {
+    padAmp = {true, pd.percussion.get(PS_PAD_ATTACK), pd.percussion.get(PS_PAD_HOLD),
+              pd.percussion.get(PS_PAD_DECAY), pd.percussion.get(PS_PAD_CURVE)};
+  }
   for (int k = 0; k < np; k++) {
     int l = play[k];
+    if (l < 0) {
+      Voice* v = allocVoice();
+      *v = Voice();
+      v->active = v->synthesized = true;
+      v->padAmp = padAmp;
+      v->synthBlend = PercBlendGain(soundMode, pd.percussion.get(PS_BALANCE), true);
+      v->pad = pad;
+      v->layer = -1;
+      v->key = key;
+      v->vel = vel01;
+      v->choke = pd.p.choke;
+      v->mode = (mods && mods->melodic) || pd.p.mode == MODE_GATE ? MODE_GATE : MODE_ONESHOT;
+      v->eRel = .0055f;
+      v->melodic = mods && mods->melodic;
+      v->melodyChord = mods && mods->melodyChord;
+      v->gateLeft = v->mode == MODE_GATE && gateSamples > 0 ? gateSamples : -1;
+      v->hitSemis = mods ? mods->pitch : 0;
+      v->mpan = mods ? mods->pan : 0;
+      rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+      auto& synth = percussionVoices[v - voices];
+      const int pitch = mods && mods->pitchedNote >= 0 ? mods->pitchedNote : key >= 0 && key <= 127 ? key : pd.p.note;
+      PercTransModInputs transMod;
+      percTransMod(transMod);
+      signed char offsets[PS_COUNT];
+      const bool stepGraph = mods && mods->pfxPat;
+      if (stepGraph) mods->pfxPat->synthValues(mods->pfxRow, mods->pfxStep, offsets, mods->pfxRng);
+      synth.start(pd.percussion, (float)sr, vel01, (float)pitch,
+                  mods ? mods->cutoff : 0.f, mods ? mods->repeatRamp : 0.f, rng, percussionClock, (float)tempo,
+                  &transMod, stepGraph ? offsets : nullptr);
+      continue;
+    }
     Sample* s = AtomicLoad(&pd.layerSample(l));
+    if (!s) continue;
     Voice* v = allocVoice();
     startVoice(*v, pad, l, s, vel01, key, mods);
+    v->layerAudition = auditionLayer;
+    v->padAmp = padAmp;
+    if (!auditionLayer) {
+      BalancePan(pd.percussion.get(PS_SAMPLE_PAN), &v->sampleSourceL, &v->sampleSourceR);
+      const float level = pd.percussion.get(PS_SAMPLE_LEVEL) * PercBlendGain(soundMode, pd.percussion.get(PS_BALANCE), false);
+      v->sampleSourceL *= level;
+      v->sampleSourceR *= level;
+    }
+    v->melodic = mods && mods->melodic;
+    v->melodyChord = mods && mods->melodyChord;
     v->gain *= gain[k];
     v->gl *= gain[k];
     v->gr *= gain[k];
@@ -735,7 +802,7 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     if (gateSamples > 0 && (m == MODE_GATE || m == MODE_LOOP)) v->gateLeft = gateSamples;
   }
   // Pad Linking: linked pads play along (once - links don't chain)
-  if (!linked && (pd.p.linkLo || pd.p.linkHi))
+  if (!linked && !(mods && mods->melodic) && (pd.p.linkLo || pd.p.linkHi))
     for (int j = 0; j < kPads; j++)
       if (j != pad && pd.linked(j)) triggerPad(j, vel01, gateSamples, mods, key, -1, true);
 }
@@ -781,6 +848,104 @@ void Engine::noteOff(int note) {
   }
 }
 
+void Engine::releaseMelody() {
+  for (auto& v : voices) if (v.active && v.melodic && v.melodyEnd >= 0) {
+    v.melodyEnd = -1;
+    v.gateLeft = -1;
+    if (v.melodyWait > 0) {
+      v.active = false;
+      if (v.s) --v.s->users;
+    } else if (v.mode == MODE_GATE || v.mode == MODE_LOOP) releaseVoice(v, v.eRel, v.eRelC);
+  }
+}
+
+void Engine::clockMelody(double beat, double samplesPerBeat) {
+  for (auto& v : voices) if (v.active && v.melodic && v.melodyEnd >= 0 &&
+                              (v.mode == MODE_GATE || v.mode == MODE_LOOP)) {
+    if (v.eRelT >= 0) { v.melodyEnd = -1; continue; }
+    const double samples = (v.melodyEnd - beat) * samplesPerBeat;
+    if (samples < -0.5) {
+      v.gateLeft = -1;
+      v.melodyEnd = -1;
+      releaseVoice(v, v.eRel, v.eRelC);
+    } else v.gateLeft = Max(0, (int)lround(Min(samples, 2147483000.0)));
+  }
+}
+
+void Engine::triggerMelody(const SeqHit& hit, double beat, double samplesPerBeat) {
+  // A token belongs to one note occurrence, including all of its sample layers.
+  if (melodyToken == 0x7fffffffu) melodyToken = 0x40000000u;
+  const int token = -(int)++melodyToken;
+  bool retained = false, previous = false;
+  double from = 0;
+  int wait = 0;
+  const int fade = Max(1, (int)lround(sr * 0.001));
+  auto retire = [](Voice& v) {
+    v.active = false;
+    if (v.s) --v.s->users;
+  };
+  if (hit.melodicMono) {
+    Voice* latest = nullptr;
+    for (auto& v : voices) {
+      if (!v.active || !v.melodic) continue;
+      if (v.melodyWait || (v.melodyFadeTotal && !v.melodyFadeOut)) {
+        retire(v);
+        continue;
+      }
+      if (!latest || v.age < latest->age || (v.age == latest->age && v.key < latest->key)) latest = &v;
+    }
+    const int outgoing = latest ? latest->key : 0;
+    for (auto& v : voices) {
+      if (!v.active || !v.melodic) continue;
+      if (v.key != outgoing) { retire(v); continue; }
+      const double tail = v.glideEnd > v.et && v.glideEnd > v.glideStart
+          ? v.glideFrom * (v.glideEnd - v.et) / (v.glideEnd - v.glideStart) : 0;
+      const double delta = v.hitSemis + tail - hit.mods.pitch;
+      from = delta;
+      previous = true;
+      if (hit.melodicMono == 2 && v.pad == hit.pad && !v.melodyFadeTotal && v.eRelT < 0 &&
+          v.melodyEnd >= beat - 1e-8 && (v.mode == MODE_GATE || v.mode == MODE_LOOP)) {
+        v.key = token;
+        v.hitSemis = hit.mods.pitch;
+        if (v.synthesized && hit.mods.pitchedNote >= 0)
+          percussionVoices[&v - voices].note = (float)hit.mods.pitchedNote;
+        v.glideFrom = delta;
+        v.glideStart = v.et;
+        v.glideEnd = v.et + hit.glideMs * sr / 1000.0;
+        retained = true;
+      } else {
+        v.melodyEnd = -1;
+        v.gateLeft = -1;
+        if (!v.melodyFadeTotal) v.melodyFadeTotal = v.melodyFadeOut = fade;
+        wait = Max(wait, v.melodyFadeOut);
+      }
+    }
+    if (retained) {
+      // A layered note can have both gated and one-shot layers. A legato
+      // transition retains only the layers that can follow the held note.
+      for (auto& v : voices)
+        if (v.active && v.melodic && v.key != token) retire(v);
+    }
+  }
+  if (!retained) triggerPad(hit.pad, hit.vel / 127.f, hit.gate, &hit.mods, token, hit.mods.force - 1);
+  for (auto& v : voices) if (v.active && v.melodic && v.key == token) {
+    v.melodyEnd = hit.melodicEnd;
+    if (v.mode == MODE_GATE || v.mode == MODE_LOOP)
+      v.gateLeft = Max(1, (int)lround(Clamp((hit.melodicEnd - beat) * samplesPerBeat, 1.0, 2147483000.0)));
+    if (!retained) {
+      // The outgoing dry voice reaches zero before this voice starts. Very
+      // fast retriggers replace a waiting note without restarting the fade.
+      v.melodyWait = wait;
+      if (hit.melodicMono) v.melodyFadeIn = 12;
+      if (previous && hit.glideMs) {
+        v.glideFrom = from;
+        v.glideStart = 0;
+        v.glideEnd = hit.glideMs * sr / 1000.0;
+      }
+    }
+  }
+}
+
 // 10.75 (the one-shot export): the held (gated) voices of v's pad released with it at sample i of this block - one not
 // rendered yet this block (after index vi) at that sample, one already rendered at once (its next block)
 void Engine::releasePadWith(const Voice& v, int vi, int i) {
@@ -793,6 +958,7 @@ void Engine::releasePadWith(const Voice& v, int vi, int i) {
 }
 
 void Engine::allNotesOff() {
+  releaseMelody();
   for (int i = 0; i < kVoices; i++) cutVoice(voices[i]);
 }
 
@@ -862,6 +1028,79 @@ static double AlignGrain(const Sample* s, double nominal, double ref, int dir, d
 
 static inline float Vintage12(float x) { return roundf(Clamp(x, -1.f, 1.f) * 2047.f) * (1.f / 2047.f); }
 
+void Engine::PercMonitor::publish(int padIndex, const PercVoice& voice) {
+  for (int i = 0; i < 8; ++i) {
+    float energy = voice.weight[i] * voice.partial[i].damping;
+    __atomic_store(&partial[i], &energy, __ATOMIC_RELAXED);
+  }
+  for (int i = 0; i < 3; ++i) {
+    float level = voice.env[i];
+    __atomic_store(&envelope[i], &level, __ATOMIC_RELAXED);
+  }
+  float vel = voice.velocity, rnd = (voice.random + 1.f) * .5f;
+  __atomic_store(&velocity, &vel, __ATOMIC_RELAXED);
+  __atomic_store(&random, &rnd, __ATOMIC_RELAXED);
+  AtomicStore(&pad, padIndex);
+}
+
+void Engine::PadWave::capture(u32 selection, const float* left, const float* right, int frames, double rate) {
+  const int bucket = Max(1, (int)lround(rate * kWindowMs / (1000 * kPoints)));
+  const int silence = Max(1, (int)lround(rate * .035));
+  if (selection == active && quiet >= silence && !left) return;
+  if (selection != active) {
+    active = selection;
+    written = 0;
+    samples = 0;
+    quiet = silence;
+    low = high = 0;
+  }
+  bool publishing = false;
+  for (int i = 0; i < frames; ++i) {
+    const float l = left ? left[i] : 0, r = right ? right[i] : 0;
+    const bool audible = Max(fabsf(l), fabsf(r)) >= .00003f;
+    if (quiet >= silence) {
+      if (!audible) continue;
+      written = 0;
+      samples = 0;
+      low = high = 0;
+    }
+    quiet = audible ? 0 : quiet + 1;
+    low = Min(low, Min(l, r));
+    high = Max(high, Max(l, r));
+    if (++samples < bucket && quiet < silence) continue;
+    if (!publishing) {
+      AtomicAdd(&revision, 1u);
+      publishing = true;
+    }
+    auto encode = [](float v) { return (u32)(32768 + (int)lroundf(32767 * Clamp(v, -1.f, 1.f))); };
+    AtomicStore(&peaks[written % kPoints], encode(low) | (encode(high) << 16));
+    ++written;
+    samples = 0;
+    low = high = 0;
+  }
+  if (publishing) {
+    AtomicStore(&count, written);
+    AtomicStore(&published, selection);
+    AtomicAdd(&revision, 1u);
+  }
+}
+
+bool Engine::PadWave::read(u32 selection, Point (&out)[kPoints], u32& seen) const {
+  const u32 before = AtomicLoad(&revision);
+  if ((before & 1u) || before == seen || AtomicLoad(&published) != selection) return false;
+  const u32 end = AtomicLoad(&count);
+  const u32 size = Min(end, (u32)kPoints);
+  Point points[kPoints] = {};
+  for (u32 i = 0; i < size; ++i) {
+    const u32 pair = AtomicLoad(&peaks[(end - size + i) % kPoints]);
+    points[i] = {((int)(pair & 65535) - 32768) / 32767.f, ((int)(pair >> 16) - 32768) / 32767.f};
+  }
+  if (before != AtomicLoad(&revision)) return false;
+  memcpy(out, points, sizeof points);
+  seen = before;
+  return true;
+}
+
 void Engine::render(MixBus& bus, int off, int n) {
   if (gChokeIn) {   // 9.25: another engine played a global choke group
     int bits = gChokeIn;
@@ -895,6 +1134,21 @@ void Engine::render(MixBus& bus, int off, int n) {
         const double secs = s ? s->frames / Max(1.0, (double)s->rate) : 0;
         triggerPad(pad, m.b / 127.f, 1 + (int)(Min(secs, 30.0) * sr), nullptr, -1, layer);
       }
+    }
+    else if (m.type == MSG_MELODY_AUDITION) {
+      HitMods mods;
+      mods.melodic = true;
+      mods.pitch = float(((m.b >> 8) & 255) - 128);
+      mods.pitchedNote = ((m.b >> 18) & 255) - 1;
+      mods.force = (m.b >> 26) & 15;
+      SeqHit hit = {};
+      hit.pad = m.a;
+      hit.vel = m.b & 255;
+      hit.mods = mods;
+      hit.melodicMono = (u8)((m.b >> 16) & 3);
+      hit.melodicEnd = 0.18;
+      hit.gate = Max(1, (int)(0.18 * sr));
+      triggerMelody(hit, 0, sr);
     }
     else if (m.type == MSG_TRIGGER_PITCH) {   // Chromatic pads: the selected pad, transposed
       HitMods hm;
@@ -948,13 +1202,66 @@ void Engine::render(MixBus& bus, int off, int n) {
   unsigned bno = blockNo + 1;
   AtomicStore(&blockNo, bno);
   applyXRoutes();
-  int count = 0;
+  int count = 0, monitorVoice = -1;
+  const u32 waveSelection = AtomicLoad(&padWave.request);
+  const int wavePad = waveSelection ? (int)(waveSelection & 127) : -1;
+  const int monitorPad = AtomicLoad(&percussionMonitorPad);
+  PercTransModInputs transMod;
+  bool haveTransMod = false;
+  const float inverseRate = 1.f / (float)sr;
   for (int vi = 0; vi < kVoices; vi++) {
     Voice& v = voices[vi];
     if (!v.active) continue;
     count++;
     v.age++;
     Sample* s = v.s;
+    if (v.synthesized) {
+      if (!haveTransMod) { percTransMod(transMod); haveTransMod = true; }
+      Pad& pad = pads[v.pad];
+      auto& synth = percussionVoices[vi];
+      float* outL = pb(v.pad, 0);
+      float* outR = pb(v.pad, 1);
+      if (!pused[v.pad]) {
+        memset(outL, 0, n * sizeof(float));
+        memset(outR, 0, n * sizeof(float));
+        pused[v.pad] = true;
+      }
+      const int soundMode = AtomicLoad(&pad.percussion.mode);
+      if (!PercSynthEnabled(soundMode)) cutVoice(v);
+      float blend = v.synthBlend;
+      v.synthBlend = PercBlendGain(soundMode, pad.percussion.get(PS_BALANCE), true);
+      const float blendDelta = (v.synthBlend - blend) / n;
+      const float semis = Clamp(pad.p.padPitch + pad.prun.xm[XP_PITCH] * 24.f, -12.f, 12.f) + (float)busPitch + v.hitSemis;
+      for (int i = 0; i < n; ++i) {
+        if (v.melodyFadeTotal && !v.melodyFadeOut) {
+          v.active = false;
+          break;
+        }
+        if (v.gateLeft >= 0 && --v.gateLeft < 0) releaseVoice(v, v.eRel, v.eRelC);
+        const float mono = v.melodyFadeTotal ? float(v.melodyFadeOut--) / v.melodyFadeTotal : 1.f;
+        blend += blendDelta;
+        if (v.melodyWait > 0) { --v.melodyWait; continue; }
+        float gain = mono;
+        if (v.padAmp.enabled) {
+          if (v.padAmp.finished(inverseRate)) { v.active = false; break; }
+          gain *= v.padAmp.tick(inverseRate);
+        }
+        if (v.eRelT >= 0) gain *= Max(0.f, 1.f - float((v.et - v.eRelT) / v.eRelLen));
+        if (v.melodyFadeIn) gain *= (13 - v.melodyFadeIn--) / 12.f;
+        if (v.eRelT >= 0 && v.et - v.eRelT >= v.eRelLen) { v.active = false; break; }
+        const float glide = v.glideEnd > v.et && v.glideEnd > v.glideStart
+          ? float(v.glideFrom * (v.glideEnd - v.et) / (v.glideEnd - v.glideStart)) : 0.f;
+        float l, r;
+        synth.render(pad.percussion, semis + glide, (float)tempo, bank->extra, l, r, &transMod);
+        if (synth.ended) { v.active = false; break; }
+        outL[i] += l * (gain * blend) * (1 - Max(0.f, v.mpan));
+        outR[i] += r * (gain * blend) * (1 + Min(0.f, v.mpan));
+        ++v.et;
+      }
+      if (v.active && v.pad == monitorPad && (monitorVoice < 0 || v.age <= voices[monitorVoice].age))
+        monitorVoice = vi;
+      continue;
+    }
     float *outL, *outR;
     if ((v.preview || v.pad < 0) && previewOut > 0 && previewOut <= kSubOuts) {   // 9.28: previews on a sub-output (cueing)
       int k = previewOut - 1;
@@ -991,6 +1298,20 @@ void Engine::render(MixBus& bus, int off, int n) {
         if (m.stamp != bno || v.age <= m.age) { m.env = v.env; m.fenv = v.fVal; m.vel = v.vel; m.rnd = v.rnd; m.age = v.age; m.stamp = bno; }
       }
     }
+    float sourceL = v.sampleSourceL, sourceR = v.sampleSourceR;
+    float sourceDeltaL = 0, sourceDeltaR = 0;
+    if (!v.preview && v.pad >= 0 && !v.layerAudition) {
+      const auto& source = pads[v.pad].percussion;
+      const int soundMode = AtomicLoad(&source.mode);
+      if (!PercSamplesEnabled(soundMode)) cutVoice(v);
+      float left, right;
+      BalancePan(source.get(PS_SAMPLE_PAN), &left, &right);
+      const float level = source.get(PS_SAMPLE_LEVEL) * PercBlendGain(soundMode, source.get(PS_BALANCE), false);
+      v.sampleSourceL = left * level;
+      v.sampleSourceR = right * level;
+      sourceDeltaL = (v.sampleSourceL - sourceL) / n;
+      sourceDeltaR = (v.sampleSourceR - sourceR) / n;
+    }
     const float* dl = s->ch[0];
     const float* dr = s->ch[1];
     // gains moved by modulation glide over the block (no steps every block)
@@ -1014,8 +1335,17 @@ void Engine::render(MixBus& bus, int off, int n) {
     double lo = v.looping ? Min(v.startPos, v.loopA - 1.0) : v.startPos;
     double hi = v.looping ? Max(v.endPos, v.loopB + 1.0) : v.endPos;
     for (int i = 0; i < n; i++) {
+      if (v.melodyFadeTotal && !v.melodyFadeOut) { v.active = false; break; }
+      if (v.melodic && v.gateLeft >= 0 && --v.gateLeft < 0 && v.pad >= 0) releaseVoice(v, v.eRel, v.eRelC);
+      const float monoGain = v.melodyFadeTotal ? (float)v.melodyFadeOut-- / v.melodyFadeTotal : 1.f;
+      if (v.melodyWait > 0) { --v.melodyWait; continue; }
+      float padAmpGain = 1.f;
+      if (v.padAmp.enabled) {
+        if (v.padAmp.finished(inverseRate)) { v.active = false; break; }
+        padAmpGain = v.padAmp.tick(inverseRate);
+      }
       if (v.delay > 0) { v.delay--; continue; }   // pre delay
-      if (v.gateLeft >= 0 && --v.gateLeft < 0 && v.pad >= 0) releaseVoice(v, v.eRel, v.eRelC);
+      if (!v.melodic && v.gateLeft >= 0 && --v.gateLeft < 0 && v.pad >= 0) releaseVoice(v, v.eRel, v.eRelC);
       // one shot: the sustain level lasts Hold, then the release
       if ((v.mode == MODE_ONESHOT || (v.mode == MODE_LENGTH && v.pad >= 0)) && v.eRelT < 0 && !v.preview && v.et >= v.eEnd) {
         bool d;
@@ -1048,6 +1378,13 @@ void Engine::render(MixBus& bus, int off, int n) {
           edgeG = (float)((rem - 2.0) / 30.0);
           if (edgeG < 0.05f) { v.active = false; break; }
           if (edgeG > 1.f) edgeG = 1.f;
+        }
+      }
+      if (v.sliceFadeFrames > 0) {
+        const double fade = Min(v.sliceFadeFrames, (v.endPos - v.startPos) * .5);
+        if (fade > 0) {
+          const float t = (float)Clamp(Min(v.pos - v.startPos, v.endPos - v.pos) / fade, 0., 1.);
+          edgeG *= t * t * (3.f - 2.f * t);
         }
       }
       float l, r;
@@ -1201,10 +1538,13 @@ void Engine::render(MixBus& bus, int off, int n) {
       // 9.55 (as designed): click removal - the first three samples of every hit fade in (1/4, 2/4, 3/4)
       float fg = 1.f;
       if (v.fadeIn < 3) fg = (float)(++v.fadeIn) * 0.25f;
-      fg *= edgeG;
+      if (v.melodyFadeIn) fg *= (13 - v.melodyFadeIn--) / 12.f;
+      fg *= edgeG * monoGain * padAmpGain;
       if (ramp) { rgl += dgl; rgr += dgr; }
-      outL[i] += l * v.env * rgl * fg;
-      outR[i] += r * v.env * rgr * fg;
+      outL[i] += l * v.env * rgl * (fg * sourceL);
+      outR[i] += r * v.env * rgr * (fg * sourceR);
+      sourceL += sourceDeltaL;
+      sourceR += sourceDeltaR;
     }
     v.inc = incT;
     v.pitchInc = pincT;
@@ -1219,6 +1559,9 @@ void Engine::render(MixBus& bus, int off, int n) {
     Voice& v = voices[vi];
     if (v.wrapRel && (!v.active || v.eRelT >= 0)) { v.wrapRel = false; releasePadWith(v, kVoices, 0); }
   }
+  if (monitorVoice >= 0) percussionMonitor.publish(monitorPad, percussionVoices[monitorVoice]);
+  else if (AtomicLoad(&percussionMonitor.pad) >= 0) AtomicStore(&percussionMonitor.pad, -1);
+  percussionClock += n / sr;
   voiceCount = count;
   // ---- layer and pad mixer channels
   bool anyPadSolo = false;
@@ -1240,6 +1583,8 @@ void Engine::render(MixBus& bus, int off, int n) {
       }
     }
   }
+  const float* waveLeft = nullptr;
+  const float* waveRight = nullptr;
   for (int pad = 0; pad < kPads; pad++) {
     Pad& pd = pads[pad];
     bool layerSolo = false;
@@ -1296,7 +1641,12 @@ void Engine::render(MixBus& bus, int off, int n) {
       bus.followNow.capture(FxNoiseSource::pad(index, pad), pL, pR, n, padGain);
     runChannel(pL, pR, n, pd.pfx, pd.prun, padGain, Clamp(pp.padPan + xm[XP_PAN] * 2.f, -1.f, 1.f), muted, ps, pp.padOut, bus, off,
                bus.engIn[index][0] + off, bus.engIn[index][1] + off, false);
+    if (pad == wavePad) {
+      waveLeft = pL;
+      waveRight = pR;
+    }
   }
+  if (waveSelection) padWave.capture(waveSelection, waveLeft, waveRight, n, sr);
   AtomicAdd(&epoch, 1);
 }
 

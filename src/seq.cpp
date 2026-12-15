@@ -53,6 +53,103 @@ const LaneInfo kLanes[LANE_COUNT] = {
     PFXS(1), PFXS(2), PFXS(3), PFXS(4), PFXS(5), PFXS(6),
 #undef PFXS
 #undef PFXL
+#define SYNTH_LANE(id, title) {"Synth " title, "sy" #id, -100, 100, 0, true, LK_SPCT}
+    SYNTH_LANE(0, "Pitch"),
+    SYNTH_LANE(1, "Fine"),
+    SYNTH_LANE(2, "Shape"),
+    SYNTH_LANE(3, "Pulse width"),
+    SYNTH_LANE(4, "Hard sync"),
+    SYNTH_LANE(5, "FM"),
+    SYNTH_LANE(6, "Phase"),
+    SYNTH_LANE(7, "Spectrum"),
+    SYNTH_LANE(8, "Peak"),
+    SYNTH_LANE(9, "Roll"),
+    SYNTH_LANE(10, "Space"),
+    SYNTH_LANE(11, "Partial decay"),
+    SYNTH_LANE(12, "Cloud"),
+    SYNTH_LANE(13, "Noise"),
+    SYNTH_LANE(14, "Sub"),
+    SYNTH_LANE(15, "Sub octave"),
+    SYNTH_LANE(16, "Noise tone"),
+    SYNTH_LANE(17, "Noise width"),
+    SYNTH_LANE(18, "Stereo"),
+    SYNTH_LANE(19, "Pre model"),
+    SYNTH_LANE(20, "Pre drive"),
+    SYNTH_LANE(21, "Filter model"),
+    SYNTH_LANE(22, "Response"),
+    SYNTH_LANE(23, "Cutoff"),
+    SYNTH_LANE(24, "Resonance"),
+    SYNTH_LANE(25, "Filter drive"),
+    SYNTH_LANE(26, "Post model"),
+    SYNTH_LANE(27, "Post drive"),
+    SYNTH_LANE(28, "Amp attack"),
+    SYNTH_LANE(29, "Amp hold"),
+    SYNTH_LANE(30, "Amp decay"),
+    SYNTH_LANE(31, "Amp curve"),
+    SYNTH_LANE(32, "Amp velocity"),
+    SYNTH_LANE(33, "Fast attack"),
+    SYNTH_LANE(34, "Fast hold"),
+    SYNTH_LANE(35, "Fast decay"),
+    SYNTH_LANE(36, "Fast curve"),
+    SYNTH_LANE(37, "Fast velocity"),
+    SYNTH_LANE(38, "Slow attack"),
+    SYNTH_LANE(39, "Slow hold"),
+    SYNTH_LANE(40, "Slow decay"),
+    SYNTH_LANE(41, "Slow curve"),
+    SYNTH_LANE(42, "Slow velocity"),
+    SYNTH_LANE(43, "LFO 1 rate"),
+    SYNTH_LANE(44, "LFO 1 wave"),
+    SYNTH_LANE(45, "LFO 1 phase"),
+    SYNTH_LANE(46, "LFO 1 sync"),
+    SYNTH_LANE(47, "LFO 1 free"),
+    SYNTH_LANE(48, "LFO 1 unipolar"),
+    SYNTH_LANE(49, "LFO 2 rate"),
+    SYNTH_LANE(50, "LFO 2 wave"),
+    SYNTH_LANE(51, "LFO 2 phase"),
+    SYNTH_LANE(52, "LFO 2 sync"),
+    SYNTH_LANE(53, "LFO 2 free"),
+    SYNTH_LANE(54, "LFO 2 unipolar"),
+    SYNTH_LANE(55, "S&H rate"),
+    SYNTH_LANE(56, "S&H slew"),
+    SYNTH_LANE(57, "S&H sync"),
+    SYNTH_LANE(58, "Repeats"),
+    SYNTH_LANE(59, "Interval"),
+    SYNTH_LANE(60, "level"),
+    SYNTH_LANE(61, "pan"),
+    SYNTH_LANE(63, "Oversampling"),
+    SYNTH_LANE(64, "Partial 1 pitch"),
+    SYNTH_LANE(65, "Partial 2 pitch"),
+    SYNTH_LANE(66, "Partial 3 pitch"),
+    SYNTH_LANE(67, "Partial 4 pitch"),
+    SYNTH_LANE(68, "Partial 5 pitch"),
+    SYNTH_LANE(69, "Partial 6 pitch"),
+    SYNTH_LANE(70, "Partial 7 pitch"),
+    SYNTH_LANE(71, "Partial 8 pitch"),
+    SYNTH_LANE(72, "Partial 1 level"),
+    SYNTH_LANE(73, "Partial 2 level"),
+    SYNTH_LANE(74, "Partial 3 level"),
+    SYNTH_LANE(75, "Partial 4 level"),
+    SYNTH_LANE(76, "Partial 5 level"),
+    SYNTH_LANE(77, "Partial 6 level"),
+    SYNTH_LANE(78, "Partial 7 level"),
+    SYNTH_LANE(79, "Partial 8 level"),
+    SYNTH_LANE(80, "Partial 1 damping"),
+    SYNTH_LANE(81, "Partial 2 damping"),
+    SYNTH_LANE(82, "Partial 3 damping"),
+    SYNTH_LANE(83, "Partial 4 damping"),
+    SYNTH_LANE(84, "Partial 5 damping"),
+    SYNTH_LANE(85, "Partial 6 damping"),
+    SYNTH_LANE(86, "Partial 7 damping"),
+    SYNTH_LANE(87, "Partial 8 damping"),
+    SYNTH_LANE(88, "Partial 1 phase"),
+    SYNTH_LANE(89, "Partial 2 phase"),
+    SYNTH_LANE(90, "Partial 3 phase"),
+    SYNTH_LANE(91, "Partial 4 phase"),
+    SYNTH_LANE(92, "Partial 5 phase"),
+    SYNTH_LANE(93, "Partial 6 phase"),
+    SYNTH_LANE(94, "Partial 7 phase"),
+    SYNTH_LANE(95, "Partial 8 phase"),
+#undef SYNTH_LANE
 };
 
 // 9.21: graphs as MIDI CCs. The sound controllers where there is one (pan 10, cutoff 74, resonance 71, attack 73,
@@ -109,7 +206,12 @@ void FormatLane(int lane, int v, char* o) {
 }
 
 void Pattern::clear() {
-  memset(pfxg, 0, sizeof pfxg);
+  melody = {};
+  clearDrumSteps();
+}
+
+void Pattern::clearDrumSteps() {
+  memset(stepGraphs, 0, sizeof stepGraphs);
   for (int r = 0; r < kRows; r++) clearRow(r), trackLen[r] = 0;
   muteLo = muteHi = soloLo = soloHi = 0;
   locked = false;
@@ -121,7 +223,7 @@ void Pattern::clearRow(int r) {
   for (int s = 0; s < kMaxSteps; s++) vel[r][s] = 0, dur[r][s] = 0;
   for (int ln = LANE_VEL + 1; ln < LANE_PFX1; ln++) memset(gx[ln][r], 0, kMaxSteps);   // (the defaults)
   for (int ln = 0; ln < LANE_COUNT; ln++) variance[r][ln] = 0;
-  for (PfxGraph& q : pfxg) if (q.lane && q.row == r) q.lane = 0;
+  clearSparseRow(r);
 }
 
 void Pattern::copyRowFrom(const Pattern& o, int r) {
@@ -131,26 +233,42 @@ void Pattern::copyRowFrom(const Pattern& o, int r) {
     for (int st = 0; st < kMaxSteps; st++) gx[ln][r][st] = o.gx[ln][r][st];
   for (int ln = 0; ln < LANE_COUNT; ln++) variance[r][ln] = o.variance[r][ln];
   trackLen[r] = o.trackLen[r];
-  for (const PfxGraph& q : o.pfxg)
+  for (const StepGraph& q : o.stepGraphs)
     if (q.lane && q.row == r)
-      for (PfxGraph& f : pfxg) if (!f.lane) { f = q; break; }
+      if (auto* values = sparseRow(LANE_PFX1 + q.lane - 1, r, true))
+        memcpy(values, q.v, sizeof q.v);
   if (r < 32) lockLo = (lockLo & ~(1u << r)) | (o.lockLo & (1u << r));
   else lockHi = (lockHi & ~(1u << (r - 32))) | (o.lockHi & (1u << (r - 32)));
 }
 
-// 9.29: the Pad FX graphs (only the ones with data are stored)
-const signed char* Pattern::pfxRow(int lane, int r) const {
-  if (!IsPfxLane(lane)) return nullptr;
-  u8 key = (u8)(1 + lane - LANE_PFX1);
-  for (const PfxGraph& q : pfxg) if (q.lane == key && q.row == r) return q.v;
+const signed char* Pattern::sparseRow(int lane, int r) const {
+  if (lane < LANE_PFX1 || lane >= LANE_COUNT) return nullptr;
+  const u8 key = (u8)(1 + lane - LANE_PFX1);
+  const int begin = IsSynthLane(lane) ? kPfxGraphs : 0;
+  const int end = IsSynthLane(lane) ? kPfxGraphs + kSynthGraphs : kPfxGraphs;
+  for (int i = begin; i < end; ++i) {
+    const auto& graph = stepGraphs[i];
+    if (graph.lane == key && graph.row == r) return graph.v;
+  }
   return nullptr;
 }
-signed char* Pattern::pfxRow(int lane, int r, bool make) {
-  signed char* v = (signed char*)((const Pattern*)this)->pfxRow(lane, r);
-  if (v || !make || !IsPfxLane(lane)) return v;
-  for (PfxGraph& q : pfxg)
-    if (!q.lane) { q.lane = (u8)(1 + lane - LANE_PFX1); q.row = (u8)r; memset(q.v, 0, sizeof q.v); return q.v; }
-  return nullptr;   // full: 96 Pad FX graphs with data in one pattern
+signed char* Pattern::sparseRow(int lane, int r, bool make) {
+  auto* row = const_cast<signed char*>(static_cast<const Pattern*>(this)->sparseRow(lane, r));
+  if (row || !make || lane < LANE_PFX1 || lane >= LANE_COUNT) return row;
+  const int begin = IsSynthLane(lane) ? kPfxGraphs : 0;
+  const int end = IsSynthLane(lane) ? kPfxGraphs + kSynthGraphs : kPfxGraphs;
+  for (int i = begin; i < end; ++i) {
+    auto& graph = stepGraphs[i];
+    if (graph.lane) continue;
+    graph.lane = (u8)(1 + lane - LANE_PFX1);
+    graph.row = (u8)r;
+    memset(graph.v, 0, sizeof graph.v);
+    return graph.v;
+  }
+  return nullptr;
+}
+void Pattern::clearSparseRow(int r) {
+  for (auto& graph : stepGraphs) if (graph.lane && graph.row == r) graph.lane = 0;
 }
 // 9.74 (as designed): Remix mode keeps one pad per step while editing - a new event at step s takes it from the other
 // tracks (an event starting there is cleared, or starts a step later when it is long; a long one running over it ends
@@ -168,7 +286,7 @@ void Pattern::remixClaim(int pad, int s) {
       vel[r][s] = 0;
       dur[r][s] = 0;
       for (int ln = LANE_VEL + 1; ln < LANE_PFX1; ln++) gx[ln][r][s] = 0;   // (the default)
-      for (PfxGraph& q : pfxg) if (q.lane && q.row == r) q.v[s] = 0;
+      for (StepGraph& q : stepGraphs) if (q.lane && q.row == r) q.v[s] = 0;
     }
     for (int k = s - 1; k >= 0; k--) {
       if (!vel[r][k]) continue;
@@ -178,14 +296,16 @@ void Pattern::remixClaim(int pad, int s) {
   }
 }
 void Pattern::clearPfx(int r, int slot) {
-  for (PfxGraph& q : pfxg)
+  for (int i = 0; i < kPfxGraphs; ++i) {
+    auto& q = stepGraphs[i];
     if (q.lane && q.row == r && (slot < 0 || PfxLaneSlot(LANE_PFX1 + q.lane - 1) == slot)) q.lane = 0;
+  }
 }
 
 int Pattern::get(int lane, int r, int s) const {
   if (lane == LANE_VEL) return vel[r][s];
   if (lane <= LANE_NONE || lane >= LANE_COUNT) return 0;
-  if (IsPfxLane(lane)) { const signed char* v = pfxRow(lane, r); return v ? v[s] : 0; }
+  if (lane >= LANE_PFX1) { const signed char* v = sparseRow(lane, r); return v ? v[s] : 0; }
   return gv(lane, r, s);
 }
 
@@ -193,14 +313,14 @@ void Pattern::set(int lane, int r, int s, int v) {
   if (lane <= LANE_NONE || lane >= LANE_COUNT) return;
   v = Clamp(v, kLanes[lane].mn, kLanes[lane].mx);
   if (lane == LANE_VEL) vel[r][s] = (u8)v;
-  else if (IsPfxLane(lane)) {
-    signed char* row = pfxRow(lane, r, v != 0);
+  else if (lane >= LANE_PFX1) {
+    signed char* row = sparseRow(lane, r, v != 0);
     if (!row) return;
     row[s] = (signed char)v;
     if (!v) {   // all back at 0: the entry is freed
       bool any = false;
       for (int k = 0; k < kMaxSteps; k++) any |= row[k] != 0;
-      if (!any) for (PfxGraph& q : pfxg) if (q.v == row) q.lane = 0;
+      if (!any) for (StepGraph& q : stepGraphs) if (q.v == row) q.lane = 0;
     }
   } else gs(lane, r, s, v);
 }
@@ -211,7 +331,7 @@ void Pattern::swapRows(int a, int b) {
     Swap(dur[a][s], dur[b][s]);
     for (int ln = LANE_VEL + 1; ln < LANE_PFX1; ln++) Swap(gx[ln][a][s], gx[ln][b][s]);
   }
-  for (PfxGraph& q : pfxg)
+  for (StepGraph& q : stepGraphs)
     if (q.lane && (q.row == a || q.row == b)) q.row = (u8)(q.row == a ? b : a);
   for (int ln = 0; ln < LANE_COUNT; ln++) Swap(variance[a][ln], variance[b][ln]);
   Swap(trackLen[a], trackLen[b]);
@@ -230,13 +350,18 @@ void Pattern::copyStep(int r, int from, int to) {
   vel[r][to] = vel[r][from];
   dur[r][to] = dur[r][from];
   for (int ln = LANE_VEL + 1; ln < LANE_PFX1; ln++) gx[ln][r][to] = gx[ln][r][from];
-  for (PfxGraph& q : pfxg) if (q.lane && q.row == r) q.v[to] = q.v[from];
+  for (StepGraph& q : stepGraphs) if (q.lane && q.row == r) q.v[to] = q.v[from];
 }
 
 bool Pattern::laneDefault(int lane, int r) const {
-  if (IsPfxLane(lane) && !pfxRow(lane, r)) return true;
-  for (int s = 0; s < kMaxSteps; s++)
-    if (get(lane, r, s) != kLanes[lane].def) return false;
+  if (lane >= LANE_PFX1) {
+    const auto* values = sparseRow(lane, r);
+    if (!values) return true;
+    for (int step = 0; step < kMaxSteps; ++step) if (values[step]) return false;
+    return true;
+  }
+  for (int step = 0; step < kMaxSteps; ++step)
+    if (get(lane, r, step) != kLanes[lane].def) return false;
   return true;
 }
 
@@ -265,6 +390,7 @@ double Sequencer::stepBeats() const {
 }
 
 bool Pattern::empty() const {   // 9.37: eight steps at a time
+  if (melody.count) return false;
   const u8* v = &vel[0][0];
   for (size_t i = 0; i < sizeof vel; i += 8) {   // (10.45: read with memcpy - vel need not sit on 8 bytes)
     uint64_t w;
@@ -283,8 +409,7 @@ bool Pattern::rowEmpty(int row) const {
 // a graph value with this track's Variance applied (a random amount per playback)
 // 9.90 (measured, by ear and meter): the Variance knob goes -100 .. +100 %: above 0 a step's value only
 // goes up, below 0 only down, by a random amount up to that share of the graph's range
-static int Vary(const Pattern& P, int lane, int r, int s, u32& rng) {
-  int v = P.get(lane, r, s);
+static int VaryValue(const Pattern& P, int lane, int r, int v, u32& rng) {
   int va = P.variance[r][lane];
   if (va) {
     rng ^= rng << 13;
@@ -298,6 +423,9 @@ static int Vary(const Pattern& P, int lane, int r, int s, u32& rng) {
   return v;
 }
 
+static int Vary(const Pattern& P, int lane, int r, int s, u32& rng) {
+  return VaryValue(P, lane, r, P.get(lane, r, s), rng);
+}
 // a step's graphs as what they do to its hit (shared by the sequencer and by MIDI from the host - 10.38)
 void FillHitMods(const Pattern& P, int pad, int s, u32& vr, HitMods& m) {
   m.pitch = (float)(Vary(P, LANE_OCTAVE, pad, s, vr) * 12 + Vary(P, LANE_COARSE, pad, s, vr) + Vary(P, LANE_FINE, pad, s, vr) / 100.0);
@@ -321,16 +449,35 @@ void FillHitMods(const Pattern& P, int pad, int s, u32& vr, HitMods& m) {
 void Pattern::pfxValues(int r, int s, float out[6][kPfxParams], u32 rng) const {
   memset(out, 0, sizeof(float) * 6 * kPfxParams);
   bool done[6][kPfxParams] = {};
-  for (const PfxGraph& q : pfxg) {
+  for (int i = 0; i < kPfxGraphs; ++i) {
+    const auto& q = stepGraphs[i];
     if (!q.lane || q.row != r) continue;
     int lane = LANE_PFX1 + q.lane - 1;
-    out[PfxLaneSlot(lane)][PfxLaneParam(lane)] = Vary(*this, lane, r, s, rng) / 100.f;
+    out[PfxLaneSlot(lane)][PfxLaneParam(lane)] = VaryValue(*this, lane, r, q.v[s], rng) / 100.f;
     done[PfxLaneSlot(lane)][PfxLaneParam(lane)] = true;
   }
   // 9.90: Variance on a Pad FX graph with no values yet (all at 0) varies it too
-  for (int lane = LANE_PFX1; lane < LANE_COUNT; lane++)
+  for (int lane = LANE_PFX1; lane < LANE_SYNTH1; lane++)
     if (variance[r][lane] && !done[PfxLaneSlot(lane)][PfxLaneParam(lane)])
       out[PfxLaneSlot(lane)][PfxLaneParam(lane)] = Vary(*this, lane, r, s, rng) / 100.f;
+}
+
+void Pattern::synthValues(int r, int s, signed char (&out)[PS_COUNT], u32 rng) const {
+  memset(out, 0, sizeof out);
+  bool found[PS_COUNT] = {};
+  for (int i = kPfxGraphs; i < kPfxGraphs + kSynthGraphs; ++i) {
+    const auto& graph = stepGraphs[i];
+    if (!graph.lane || graph.row != r) continue;
+    const int lane = LANE_PFX1 + graph.lane - 1;
+    const int parameter = SynthLaneParam(lane);
+    out[parameter] = (signed char)VaryValue(*this, lane, r, graph.v[s], rng);
+    found[parameter] = true;
+  }
+  for (int lane = LANE_SYNTH1; lane < LANE_COUNT; ++lane) {
+    const int parameter = SynthLaneParam(lane);
+    if (!found[parameter] && variance[r][lane])
+      out[parameter] = (signed char)VaryValue(*this, lane, r, 0, rng);
+  }
 }
 
 // 9.90: Variance draws once per step and pass of the pattern - the same in every audio block that looks at the step (a
@@ -419,6 +566,7 @@ int Sequencer::collect(double beat0, int n, double spb, int offsetBase, SeqHit* 
           if ((int)(rng % 100) >= prob) continue;
         }
         out[count] = {offsetBase + (int)xk, pad, vel, g ? g : Max(1, gate / reps), m};
+        out[count].mods.repeatRamp = reps > 1 ? 1.f - float(j) / (reps - 1) : 0.f;
         out[count].step = (short)s;
         out[count].pat = (signed char)Clamp(current, 0, kPatterns - 1);
         count++;
@@ -443,7 +591,77 @@ void Sequencer::updatePlayhead(double beat) {
   double patBeats = L * sb;
   double rel = beat - origin;
   double pos = rel - floor(rel / patBeats) * patBeats;
+  AtomicStore(&playMelodyTick, Max(0, (int)lround(pos * tmRatio() * kMelodyPPQ)));
   playStep = held && power && active ? Clamp((int)(pos / sb), 0, L - 1) : -1;
   playAbs = playStep >= 0 ? floor(rel / sb + 1e-9) : -1;
   playPattern = current;
+}
+
+double Sequencer::melodySwing(int tick) const {
+  // Interpolate the same swing template between swung step lines so notes off
+  // the drum grid still follow the groove and don't jump at a grid boundary.
+  const Pattern& p = pats[Clamp(current, 0, kPatterns - 1)];
+  const double grid = (tick / double(kMelodyPPQ)) / StepBeats(p.res);
+  const int step = (int)floor(grid);
+  const int length = Clamp(p.length, 1, Pattern::kMaxSteps);
+  const double a = swingT[(step % length) & 15];
+  const double b = swingT[((step + 1) % length) & 15];
+  return (a + (b - a) * (grid - step)) * Clamp(swingDepth, 0.f, 1.f) * stepBeats();
+}
+
+int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb, int base,
+                            SeqHit* out, int capacity) const {
+  if (!lane.count || n <= 0 || spb <= 0 || capacity <= 0 || !held || !power || !active) return 0;
+  const Pattern& p = pats[Clamp(current, 0, kPatterns - 1)];
+  const int pad = Clamp(lane.source, 0, Pattern::kRows - 1);
+  if (p.muted(pad) || (p.anySolo() && !p.soloed(pad))) return 0;
+  const double rate = 1.0 / (kMelodyPPQ * tmRatio());
+  const double cycle = patternBeats(current);
+  const int limit = (int)lround(cycle / rate);
+  const double end = beat0 + n / spb;
+  const long first = (long)floor((beat0 - origin) / cycle) - 1;
+  const long last = (long)floor((end - origin) / cycle);
+  int count = 0;
+  for (long pass = first; pass <= last && count < capacity; ++pass) {
+    const double start = origin + pass * cycle;
+    if (exEnd > 0 && start - origin >= exEnd - 1e-9) break;
+    const double finish = start + cycle;
+    for (int i = 0; i < lane.count && count < capacity; ++i) {
+      const auto& e = lane.events[i];
+      if (e.start >= limit || !e.probability) continue;
+      const double window = stepBeats();
+      if (start + e.start * rate > end + window || start + (e.start + abs(e.strum) * kMelodyTones) * rate < beat0 - window) continue;
+      if (MelodyTieContinuation(lane, e)) continue;
+      u32 draw = StepSeed(pass, i, playSalt ^ e.id);
+      if (draw % 100 >= e.probability) continue;
+      const int length = Max(1, e.tones ? MelodyGateTicks(e) : MelodyTiedTicks(lane, e));
+      const bool chord = e.tones && !lane.mono;
+      for (int tone = 0; tone < (chord ? e.tones : 1) && count < capacity; ++tone) {
+        const int tick = chord ? MelodyToneStart(e, tone) : e.start;
+        if (tick >= limit || tick >= e.start + length) continue;
+        const double swing = melodySwing(tick);
+        double on = Clamp(start + tick * rate + swing, start, Max(start, finish - 1.0 / spb));
+        if (exStart && pass < 0) continue;
+        const double offset = (on - beat0) * spb + 1e-4;
+        if (offset < 0 || offset >= n) continue;
+        const double off = Min(finish, start + (e.start + length) * rate + swing);
+        auto& hit = out[count++];
+        hit = {};
+        hit.offset = base + (int)offset;
+        hit.pad = pad;
+        hit.vel = Clamp(int(e.velocity) + (chord ? int(e.dynamics[tone]) : 0), 1, 127);
+        hit.melodicPitch = Clamp(int(e.pitch) + (chord ? int(e.intervals[tone]) : 0), 0, 127);
+        hit.mods.melodic = true;
+        hit.mods.force = lane.forceLayer;
+        hit.mods.pitchedNote = hit.melodicPitch;
+        hit.mods.melodyChord = chord;
+        hit.mods.pitch = (float)(hit.melodicPitch - lane.root);
+        hit.melodicEnd = Max(on + 1.0 / spb, off);
+        hit.gate = Max(1, (int)lround((hit.melodicEnd - on) * spb));
+        hit.melodicMono = (u8)lane.mono;
+        hit.glideMs = (u16)lane.glideMs;
+      }
+    }
+  }
+  return count;
 }

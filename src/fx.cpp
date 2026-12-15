@@ -33,7 +33,7 @@ const FxMenuEntry kFxMenuList[kFxMenu] = {   // in the design's order (chapter 7
     {"Bit Crusher", 0, FX_BITCRUSH}, {"Ring Mod", 0, FX_RINGMOD}, {"Dirty DAC", 0, FX_DIRTYDAC}, {"Analog Ring Mod", 0, FX_ANALOGRM},
     {"Gain", 1, FX_GAIN}, {"Stereo Width", 1, FX_WIDTH}, {"Channel Compressor", 1, FX_CHCOMP}, {"Bus Compressor", 1, FX_BUSCOMP},
     {"VCA Compressor", 1, FX_VCACOMP}, {"Noise Gate", 1, FX_GATE}, {"Envelope Shaper", 1, FX_ENVSHAPER}, {"Drum Dynamics", 1, FX_DRUMDYN},
-    {"Limiter", 1, FX_LIMITER},
+    {"Limiter", 1, FX_LIMITER}, {"FET Compressor", 1, FX_FET1176},
     {"Parametric EQ", 2, FX_PEQ}, {"DJ EQ", 2, FX_DJEQ}, {"Vari-EQ", 2, FX_VARIEQ}, {"Hi-Lo Balance", 2, FX_HILO}, {"Enhancer", 2, FX_ENHANCER},
     {"Filter", 3, FX_FILTER}, {"Modulated Filter", 3, FX_MODFILTER}, {"Comb Filter", 3, FX_COMB}, {"Three Oh! Three Filter", 3, FX_F303},
     {"Hoover Filter", 3, FX_FHOOVER}, {"Grandad Filter", 3, FX_FGRANDAD}, {"Little Fatty Filter", 3, FX_FFATTY},
@@ -526,12 +526,20 @@ static const FxDef kDefs[FX_TYPES] = {
       {"Recovery", "Automatic level control recovery", FK_MS, 5, 100, 34, false, nullptr, 261, 52, 42},
       {"Out Trim", "Output gain compensation trim", FK_DB, -24, 12, 0, false, nullptr, 340, 52, 42}},
      382, 1, -1, -1, -1, 131, 111, 130, 48},
+    {"FET Compressor", 5,
+     {{"Input", "Input drive into the fixed threshold", FK_DB, -24, 36, 0, false, nullptr, 76, 53, 40},
+      {"Output", "Output makeup gain", FK_DB, -36, 24, 0, false, nullptr, 136, 53, 40},
+      {"Attack", "Gain reduction attack time", FK_MS, .02f, .8f, .25f, false, nullptr, 196, 53, 40},
+      {"Release", "Gain recovery time", FK_MS, 50, 1100, 180, false, nullptr, 256, 53, 40},
+      {"Ratio", "Compression ratio", FK_MENU, 0, 4, 0, false, "4:1|8:1|12:1|20:1|All Buttons", 335, 110, 108}},
+     414, 0, -1, -1, -1, 55, 100, 209, 42},
 };
 
 const FxDef& FxInfo(int type) { return kDefs[(type > 0 && type < FX_TYPES) ? type : 0]; }
 int FxTypeByName(const char* name) {
   for (int t = 1; t < FX_TYPES; t++)
     if (!strcmp(kDefs[t].name, name)) return t;
+  if (!strcmp(name, "1176 FET Compressor")) return FX_FET1176;
   const char* sp = strrchr(name, ' ');
   if (sp && sp != name && !strcmp(sp, " Reverb")) return FX_REVERB;   // the reverb's old name (projects before 9.18)
   if (!strcmp(name, "Vari EQ")) return FX_VARIEQ;   // (its name before 9.75)
@@ -890,6 +898,40 @@ struct FxComp : FxDsp {
   void reset() override { cc.clear(); }
 };
 
+// Linked peak detection with fast FET-style timing and a slower recovery component.
+struct FxFet1176 : FxDsp {
+  CompCore detector;
+  explicit FxFet1176(double rate) { detector.sr = rate; }
+  void process(float* left, float* right, int frames, const float* p, double) override {
+    static const float ratios[] = {4, 8, 12, 20, 16};
+    static const float thresholds[] = {-18, -16, -14, -12, -22};
+    const int mode = Clamp((int)lroundf(p[4]), 0, 4);
+    const bool all = mode == 4;
+    const double attack = p[2] * .001;
+    const double release = p[3] * .001;
+    detector.thr = thresholds[mode];
+    detector.slope = 1 - 1 / ratios[mode];
+    detector.knee = all ? 1.f : 3.f;
+    detector.reshare(all ? .25f : .12f);
+    detector.setTimes(attack * (all ? 2 : 1), release, attack, release * (all ? 5 : 3), detector.w2, 0);
+    const float input = DbG(p[0]), output = DbG(p[1]);
+    const float color = all ? .85f : .28f;
+    const auto saturate = [color](float sample) {
+      return sample / sqrtf(1 + color * sample * sample);
+    };
+    float reduction = 0;
+    for (int i = 0; i < frames; ++i) {
+      const float l = left[i] * input, r = right[i] * input;
+      const float gain = detector.gain(l, r);
+      left[i] = saturate(l * gain) * output;
+      right[i] = saturate(r * gain) * output;
+      reduction = Max(reduction, detector.grDb());
+    }
+    publishReduction(reduction);
+  }
+  void reset() override { detector.clear(); publishReduction(0); }
+};
+
 // 10.92: the Noise Gate as designed (measured): it opens while the signal's peaks reach the threshold - the knob's
 // Threshold reads -95 .. 0 dB, but the level it opens at is (measured, sine peaks) -38.6 dB at 0, -22.5 at 0.05, -18.5 at
 // 0.1, -13.5 at 0.2, -9.5 at 0.3, -5.5 at 0.5, -2.5 at 0.7, -0.5 at 0.9 and +0.5 at the top; Hysteresis changes
@@ -1005,6 +1047,7 @@ FxDsp* FxCreate(int type, double sr) {
     case FX_DISTORTION: d = new FxDistortion(sr); break;
     case FX_BITCRUSH: d = new FxBitCrush(sr); break;
     case FX_CHCOMP: d = new FxComp(sr); break;
+    case FX_FET1176: d = new FxFet1176(sr); break;
     case FX_GATE: d = new FxGateDsp(sr); break;
     case FX_LIMITER: d = new FxLimiterDsp(sr); break;
     case FX_PEQ: d = new FxPeq(sr); break;

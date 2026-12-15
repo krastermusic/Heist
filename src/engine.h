@@ -1,6 +1,7 @@
 // Heist - sampler engine: 64 pads x 8 layers, voices, envelopes, filter, choke, looping, time-stretch.
 // Behaviour modelled on classic (measured from the demo; see classic_SPEC_STAGE3.md).
 #pragma once
+#include "percussion.h"
 #include "base.h"
 #include "seq.h"
 #include "fx.h"
@@ -121,6 +122,7 @@ struct PadParams {
   float loopStart = 0.5f; // Loop Start Offset knob (0.5 = at the Loop Start marker)
   float loopEnd = 0.5f;   // Loop End Offset knob (0.5 = at the Loop End marker)
   float lmS = -1, lmE = -1;   // 9.25: the Loop Start / End markers, 0..1 of the file (-1 = the Start / End marker)
+  float sliceFadeMs = 0; // nondestructive fade at the edges of an extracted slice
   float xfade = 0;        // 0..1: crossfade = half this x the loop length
   float xcurve = 0;       // -1..1
   int loopRel = 0;        // "Loop In Release": keep looping while the note releases
@@ -191,6 +193,7 @@ struct Layer {
 struct Pad {
   static const int kLayers = 8;
   PadParams p;                // pad settings + the sound of layer 1
+  PercPatch percussion;
   Sample* sample = nullptr;   // layer 1, published with AtomicStore
   float flash = 0;            // trigger light for the GUI (set by audio, faded by GUI)
   Str missing;                // file that couldn't be loaded (kept so saving doesn't lose it)
@@ -214,6 +217,8 @@ struct Pad {
   FxChain& layerFx(int l) { return l == 0 ? fx0 : extra[l - 1].fx; }
   ChanRun& layerRun(int l) { return l == 0 ? run0 : extra[l - 1].run; }
   int layerCount() { int n = 0; for (int l = 0; l < kLayers; l++) n += layerSample(l) != nullptr; return n; }
+  bool hasSynth() const { return PercSynthEnabled(AtomicLoad(&percussion.mode)); }
+  bool hasSound() { return hasSynth() || (PercSamplesEnabled(AtomicLoad(&percussion.mode)) && layerCount() != 0); }
   bool linked(int other) const { return other < 32 ? (p.linkLo >> other) & 1 : (p.linkHi >> (other - 32)) & 1; }
 };
 
@@ -224,9 +229,23 @@ float EnvShapeDown(float x, float curve);
 // a loop's tempo guess: bars (1, 2, 4 ...) that put it between 75 and 150 BPM
 double AutoBpm(double seconds, double* bars);
 
+struct PadAmpEnvelope {
+  bool enabled = false;
+  float attack = 0, hold = 0, decay = 0, curve = 0;
+  int elapsed = 0;
+  float tick(float inverseRate) { return PercEnvelope(elapsed++ * inverseRate, attack, hold, decay, curve); }
+  bool finished(float inverseRate) const { return elapsed * inverseRate >= attack + hold + decay; }
+};
+
 struct Voice {
-  bool active = false;
+  bool active = false, synthesized = false, layerAudition = false;
+  float sampleSourceL = 1.f, sampleSourceR = 1.f, synthBlend = 1.f;
+  PadAmpEnvelope padAmp;
   int pad = -1;
+  bool melodic = false, melodyChord = false;
+  double melodyEnd = -1;
+  int melodyWait = 0, melodyFadeIn = 0, melodyFadeOut = 0, melodyFadeTotal = 0;
+  double glideFrom = 0, glideStart = 0, glideEnd = 0;
   int key = -1;          // MIDI note that started it (for gated notes)
   int mode = MODE_ONESHOT;
   int choke = CHOKE_NONE;
@@ -267,6 +286,7 @@ struct Voice {
   float hitSemis = 0, hitCut = 0, hitRes = 0, hitDrive = 0;
   signed char hitFtype = 0;
   unsigned char liveAlg = 255, liveType = 255;
+  double sliceFadeFrames = 0;
   int fadeIn = 0;        // 9.55: samples of the start fade done (3 = none left)
   float relScale = 1;    // per-step decay lane also scales the release
   bool preview = false;
@@ -301,7 +321,7 @@ struct Voice {
 // messages from the GUI to the audio thread (single producer, single consumer)
 struct EngineMsg { int type, a, b; };
 enum { MSG_TRIGGER = 1, MSG_STOP_PREVIEW = 2, MSG_PREVIEW = 3, MSG_TRIGGER_LAYER = 4, MSG_RELEASE_GUI = 5, MSG_TRIGGER_PITCH = 6, MSG_PANIC = 7,
-       MSG_PAD_AUDITION = 8 };   // 10.71: a = pad * Pad::kLayers + layer, b = vel (0: only stop it) - the browser's preview through the pad   // PITCH: b = vel + 256 * (semitones + 64)
+       MSG_PAD_AUDITION = 8, MSG_MELODY_AUDITION = 9 };   // 10.71: a = pad * Pad::kLayers + layer, b = vel (0: only stop it) - the browser's preview through the pad   // PITCH: b = vel + 256 * (semitones + 64)
 const int KEY_REPEAT = -3;   // 9.27: Pad Repeat hits (recorded like hand-played ones)
 const int KEY_GUI = -2;   // voices started by a click: released when the mouse button goes up
 
@@ -310,6 +330,36 @@ struct Engine {
   static const int kVoices = 64;
   Pad pads[kPads];
   Voice voices[kVoices];
+  PercVoice percussionVoices[kVoices];
+  double percussionClock = 0;
+  int percussionMonitorPad = -1;
+  struct PercMonitor {
+    int pad = -1;
+    float partial[8] = {}, envelope[3] = {}, velocity = 0, random = 0;
+    void publish(int padIndex, const PercVoice& voice);
+    static float read(const float& value) {
+      float out;
+      __atomic_load(&value, &out, __ATOMIC_RELAXED);
+      return out;
+    }
+  } percussionMonitor;
+  struct PadWave {
+    static constexpr int kPoints = 256;
+    static constexpr float kWindowMs = 384;
+    struct Point { float low, high; };
+    u32 request = 0;  // GUI selection token, with the pad in the low byte (zero disables capture)
+    u32 revision = 0;
+    void capture(u32 selection, const float* left, const float* right, int frames, double rate);
+    bool changed(u32 selection, u32 seen) const {
+      return AtomicLoad(&published) == selection && AtomicLoad(&revision) != seen;
+    }
+    bool read(u32 selection, Point (&out)[kPoints], u32& seen) const;
+   private:
+    u32 published = 0, count = 0, peaks[kPoints] = {};
+    u32 active = 0, written = 0;
+    int samples = 0, quiet = 0;
+    float low = 0, high = 0;
+  } padWave;
   float combBuf[kVoices][2 * VFilter::kCombMax];   // 9.25: the Comb filter's delay lines, one per voice
   // 9.25: global choke groups cut across engines: another engine's hit sets a bit here, this engine cuts at its next block
   int gChokeIn = 0;
@@ -385,6 +435,7 @@ struct Engine {
   int learnedNote = -1;  // set by the audio thread when learning finished
   int lastNotePad = -1;
   bool forceFall = false;   // 9.27 Preferences: a Force Layer step on an empty layer falls through to the layer mode
+  u32 melodyToken = 0x40000000u;
   int stolen = 0;           // 9.27: voices stolen (the status display's voice steal light)  // 9.25: the pad a MIDI note played last (Follow MIDI selects it)
 
   // GUI -> audio queue
@@ -410,6 +461,9 @@ struct Engine {
   void noteOff(int note);
   void triggerPad(int pad, float vel01, int gateSamples = -1, const HitMods* mods = nullptr, int key = -1, int onlyLayer = -1,
                   bool linked = false);
+  void releaseMelody();
+  void clockMelody(double beat, double samplesPerBeat);
+  void triggerMelody(const SeqHit& hit, double beat, double samplesPerBeat);
   void patternRestart();   // pattern looped: "Round robin reset" pads start again at layer 1
   void allNotesOff();
   void voicesNow();   // 10.75 (the one-shot export): the playing voices' rate, gain, filter as their next block sets them
@@ -452,6 +506,7 @@ struct Engine {
   float srcValue(const Voice& v, int src);
   float srcValueUni(const Voice& v, int src);
   void modulateVoice(Voice& v);
+  void percTransMod(PercTransModInputs& inputs) const;
   void liveVoice(Voice& v);   // 9.61: follow the layer's knobs
   void applyXRoutes();
   float* xLast[kXRoutes];   // offsets written last block (cleared before the next)

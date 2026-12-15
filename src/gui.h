@@ -163,7 +163,7 @@ struct Canvas {
 // keys passed to the GUI
 enum { KEY_UP = 1, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_ESC, KEY_BACKSPACE, KEY_DELETE, KEY_TAB, KEY_HOME, KEY_END,
        KEY_PGUP, KEY_PGDN, KEY_SPACE, KEY_SELALL, KEY_COPY, KEY_CUT, KEY_PASTE,   // the last four: Ctrl+A / C / X / V
-       KEY_F11 };
+       KEY_F11, KEY_DUPLICATE };
 
 struct Input {
   int mx = -10000, my = -10000;               // logical pixels
@@ -178,6 +178,9 @@ struct Input {
   enum { AxisAuto, AxisPan, AxisZoom } slicerAxis = AxisAuto;  // fixed during a continuous macOS scroll gesture
   float waveWheelScale = 1.f;                 // attenuate precise scrolling and suppress zoom inertia
   float hwheel = 0;                           // 9.50: sideways notches (a touchpad swipe, a tilt wheel), + = right
+  bool reverseScroll = false;
+  float scrollY() const { return reverseScroll ? -wheel : wheel; }
+  float scrollX() const { return reverseScroll ? -hwheel : hwheel; }
   bool shift = false, ctrl = false, alt = false;
   int keys[32];
   int nkeys = 0;

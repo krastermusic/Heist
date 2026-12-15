@@ -1,0 +1,109 @@
+#pragma once
+#include "mod.h"
+
+enum { PS_SAMPLE, PS_SYNTH, PS_HYBRID, PS_SILENT };
+inline bool PercSamplesEnabled(int mode) { return mode == PS_SAMPLE || mode == PS_HYBRID; }
+inline bool PercSynthEnabled(int mode) { return mode == PS_SYNTH || mode == PS_HYBRID; }
+inline float PercBlendGain(int mode, float balance, bool synth) {
+  return mode == PS_HYBRID ? 1.f - Max(0.f, synth ? -balance : balance) : 1.f;
+}
+enum { PS_MEMBRANE, PS_CLUSTER, PS_OVERTONES };
+enum { PS_BYPASS, PS_LP12, PS_LP24, PS_HP12, PS_HP24, PS_BP, PS_NOTCH, PS_PEAK, PS_LP_BP, PS_HP_BP };
+enum { PS_DRIVE_OFF, PS_DIODE, PS_OTA, PS_OPAMP, PS_HALF, PS_FOLD, PS_CLIP, PS_BIAS };
+enum {
+  PS_PITCH, PS_FINE, PS_SHAPE, PS_WIDTH, PS_SYNC, PS_FM, PS_PHASE,
+  PS_SPECTRUM, PS_PEAK_PART, PS_ROLL, PS_SPACE, PS_DAMP,
+  PS_CLOUD, PS_NOISE, PS_SUB, PS_SUB_OCT, PS_NOISE_TONE, PS_NOISE_BW, PS_STEREO,
+  PS_PRE_MODE, PS_PRE, PS_MODEL, PS_FILTER, PS_CUTOFF, PS_RESO, PS_FILTER_DRIVE, PS_POST_MODE, PS_POST,
+  PS_AMP_A, PS_AMP_H, PS_AMP_D, PS_AMP_C, PS_AMP_V,
+  PS_FAST_A, PS_FAST_H, PS_FAST_D, PS_FAST_C, PS_FAST_V,
+  PS_SLOW_A, PS_SLOW_H, PS_SLOW_D, PS_SLOW_C, PS_SLOW_V,
+  PS_LFO1_RATE, PS_LFO1_WAVE, PS_LFO1_PHASE, PS_LFO1_SYNC, PS_LFO1_FREE, PS_LFO1_UNI,
+  PS_LFO2_RATE, PS_LFO2_WAVE, PS_LFO2_PHASE, PS_LFO2_SYNC, PS_LFO2_FREE, PS_LFO2_UNI,
+  PS_SH_RATE, PS_SH_SLEW, PS_SH_SYNC, PS_REPEATS, PS_INTERVAL,
+  PS_LEVEL, PS_PAN, PS_SAMPLE_LEVEL, PS_QUALITY,
+  PS_PART_PITCH, PS_PART_GAIN = PS_PART_PITCH + 8, PS_PART_DAMP = PS_PART_GAIN + 8,
+  PS_PART_PHASE = PS_PART_DAMP + 8, PS_SAMPLE_PAN = PS_PART_PHASE + 8, PS_BALANCE, PS_PAD_ENV, PS_PAD_ATTACK, PS_PAD_HOLD, PS_PAD_DECAY, PS_PAD_CURVE, PS_COUNT
+};
+enum {
+  PS_SRC_AMP, PS_SRC_FAST, PS_SRC_SLOW, PS_SRC_LFO1, PS_SRC_LFO2, PS_SRC_SH,
+  PS_SRC_VEL, PS_SRC_NOTE, PS_SRC_RANDOM, PS_SRC_RAMP, PS_SRC_STEP,
+  PS_SRC_MACRO1, PS_SRC_MACRO2, PS_SRC_MACRO3, PS_SRC_MACRO4,
+  PS_SRC_AMPVEL, PS_SRC_FASTVEL, PS_SRC_SLOWVEL, PS_SOURCES
+};
+
+// The local source IDs are stored in older patches. Append the strip sources.
+constexpr int kPercTransMod = PS_SOURCES;
+struct PercTransModInputs {
+  float source[MS_COUNT] = {};
+  bool bipolar[MS_SLOT1] = {};
+};
+inline bool PercSynthParam(int parameter) {
+  return parameter >= 0 && parameter < PS_SAMPLE_PAN && parameter != PS_SAMPLE_LEVEL;
+}
+
+struct PercParam { const char* name; float lo, hi, initial; const char* unit; bool log = false; bool option = false; };
+extern const PercParam kPercParams[PS_COUNT];
+extern const char* const kPercSources[PS_SOURCES];
+extern const char* const kPercPresets[];
+extern const int kPercPresetCount;
+
+struct PercPatch {
+  int mode = PS_SAMPLE;
+  static constexpr int kRoutes = 32;
+  // A single atomic word publishes each route, including its signed depth.
+  unsigned route[kRoutes] = {};
+  float value[PS_COUNT];
+  PercPatch();
+  PercPatch(const PercPatch& p) { *this = p; }
+  PercPatch& operator=(const PercPatch& p);
+  void setSourceEnabled(bool synth, bool enabled);
+  float get(int i) const;
+  void set(int i, float x);
+  void setRoute(int src, int dst, float depth);
+  float depth(int src, int dst) const;
+  bool routeAt(int slot, int& src, int& dst, float& depth) const;
+  void removeRoutes(int source = -1, int destination = -1);
+  u32 transModSources(int destination = -1) const;
+  bool modified() const;
+  bool equals(const PercPatch& p) const;
+};
+void PercPreset(PercPatch& patch, int index);
+Str PercSaveSynthPreset(const PercPatch& patch);
+bool PercLoadSynthPreset(const char* text, PercPatch& patch);
+void PercSpectrum(int mode, float peak, float roll, float space, float decay,
+                  float* ratios, float* weights, float* damping);
+float PercEnvelope(float seconds, float attack, float hold, float decay, float curve);
+float PercOscillatorShape(float phase, float shape, float pulseWidth);
+float PercDrive(int type, float x);
+float PercClockRate(float value, bool sync, float bpm);
+float PercToUnit(int index, float value);
+float PercFromUnit(int index, float unit);
+
+struct PercVoice {
+  struct Filter {
+    float a = 0, b = 0, c = 0, d = 0;
+    float run(float in, float g, float damping, int response, bool fat, float drive);
+  };
+  struct Partial { float phase = 0, phaseOffset = 0, syncResidual = 0, damping = 1; };
+  Partial partial[8];
+  Filter noise[2], filter[2], lowpass[2][4];
+  float target[PS_COUNT] = {}, value[PS_COUNT] = {}, delta[PS_COUNT] = {};
+  signed char stepOffsets[PS_COUNT] = {};
+  float ratio[8] = {}, weight[8] = {}, dampingStep[8] = {};
+  float ratioDelta[8] = {}, weightDelta[8] = {}, dampDelta[8] = {};
+  float outDC[2] = {}, lastDC[2] = {};
+  double time = 0, nextRepeat = 0, lastRepeat = 0;
+  float sr = 48000, subPhase = 0, lfoPhase[2] = {}, shPhase = 0, shValue = 0, shTarget = 0;
+  float velocity = 1, note = 60, random = 0, step = 0, ramp = 0;
+  float noiseG = 0, filterG = 0, noiseGDelta = 0, filterGDelta = 0, decimationG = 0, dcPole = 0, env[3] = {};
+  unsigned rng[3] = {1, 2, 3};
+  int os = 1, control = 0, repeats = 0, repeated = 0;
+  bool initialized = false, ended = false;
+  void start(const PercPatch& patch, float rate, float vel, float midiNote, float graph, float repeat,
+             unsigned seed, double clock, float bpm, const PercTransModInputs* transMod = nullptr,
+             const signed char* offsets = nullptr);
+  void render(const PercPatch& patch, float semitones, float bpm, const float* macros, float& left, float& right, const PercTransModInputs* transMod = nullptr);
+  void modulation(const PercPatch& patch, const float* macros, const PercTransModInputs* transMod,
+                  const float* lfo, float* amounts) const;
+};

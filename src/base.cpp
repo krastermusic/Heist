@@ -1,3 +1,4 @@
+#include <errno.h>
 #include "base.h"
 #include <stdarg.h>
 #ifdef _WIN32
@@ -112,6 +113,16 @@ bool WriteWholeFile(const char* path, const void* data, size_t n) {
   size_t w = fwrite(data, 1, n, f);
   fclose(f);
   return w == n;
+}
+
+NewFileResult WriteNewFile(const char* path, const void* data, size_t n) {
+  FILE* f = OpenFile(path, "wbx");
+  if (!f) return errno == EEXIST ? NewFileResult::Exists : NewFileResult::Failed;
+  const bool complete = fwrite(data, 1, n, f) == n;
+  const bool closed = fclose(f) == 0;
+  if (complete && closed) return NewFileResult::Written;
+  RemoveFile(path);
+  return NewFileResult::Failed;
 }
 
 bool AppendToFile(const char* path, const char* text, long maxSize) {

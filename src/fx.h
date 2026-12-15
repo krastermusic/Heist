@@ -13,7 +13,7 @@ enum {
   FX_DJEQ, FX_HILO, FX_VARIEQ, FX_ENHANCER,
   FX_MODFILTER, FX_COMB, FX_F303, FX_FHOOVER, FX_FGRANDAD, FX_FFATTY, FX_FGENIUS, FX_FJAPAN, FX_FMORPH,
   FX_FREQSHIFT, FX_AMBER, FX_PHASEMOD, FX_FREEZER, FX_BLOOM,
-  FX_HALL, FX_PLATE, FX_ROOM, FX_INVERSE, FX_TINCAN, FX_STEELPLATE, FX_LOFI, FX_HISPEEDDUPE,
+  FX_HALL, FX_PLATE, FX_ROOM, FX_INVERSE, FX_TINCAN, FX_STEELPLATE, FX_LOFI, FX_HISPEEDDUPE, FX_FET1176,
   FX_TYPES
 };
 // value kinds (how a parameter is shown and how its knob moves)
@@ -124,6 +124,12 @@ struct FxDsp {
   int type = FX_NONE;
   double sr = 44100;
   float gr = 0;           // gain reduction for the meter (dB, >= 0)
+  void publishReduction(float db) { __atomic_store(&gr, &db, __ATOMIC_RELAXED); }
+  float readReduction() const {
+    float db;
+    __atomic_load(&gr, &db, __ATOMIC_RELAXED);
+    return db;
+  }
   float outPeak = 0;      // 9.75: the level after the device (the needle meter), falling back slowly
   virtual ~FxDsp() {}
   virtual void process(float* L, float* R, int n, const float* p, double tempo) { (void)L; (void)R; (void)n; (void)p; (void)tempo; }

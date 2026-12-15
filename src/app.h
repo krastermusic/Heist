@@ -18,6 +18,7 @@ struct SlicerLayout {
   Vec<SlMark> marks;                // slice points after the start, ascending
   bool transient = true;            // off = Divide
   float sens = 0.75f;
+  double smoothingMs = 0;
   int divisions = 16;
   bool autoTempo = true;
   double bpm = 120, bars = 1, beats = 0;
@@ -79,11 +80,12 @@ enum { TEXT_NONE = 0, TEXT_ENTER, TEXT_ESC, TEXT_CHANGED };
 // a modulation destination as the editor sees it: a layer setting (routes on the layer) or a mixer channel / effect setting
 struct ModT {
   PadParams* pp = nullptr;
+  PercPatch* percussion = nullptr;
   int dst = -1;                                // MD_* (with pp)
   int kind = XK_NONE, a = 0, b = 0, par = 0;   // XK_* / XP_* (routes on the engine eng)
   int eng = -1;
   float range = 1;                             // value units a depth of 100 % moves
-  bool ok() const { return pp ? dst >= 0 : kind != XK_NONE; }
+  bool ok() const { return pp || percussion ? dst >= 0 : kind != XK_NONE; }
 };
 
 static const int kUtilMin = 272, kUtilMax = 600;   // the classic browser column: 272 - 600 px wide, or closed (the design: 250 - Heist's extra pad bank buttons need the 22 px)
@@ -237,6 +239,10 @@ struct App {
   void libMenus();
   Str TypeWhy(const DirEntry& en);
   void soundMenu(int entry, int x, int y);
+  void openMelodicImportMenu(int entry, int x, int y);
+  Str browserMelodicPath;
+  int browserMelodicLayer = 0;
+  int browserMelodicEngine = -1;
   void sortBySimilar(int entry);
   int menuEntry = -1;      // the sound the right-click menu is about
   int menuEntryX = 0, menuEntryY = 0;   // 10.81: where that right-click was (a follow-up menu opens there, by the folder)
@@ -316,6 +322,25 @@ struct App {
   MelodicSpreadPlan planMelodicSpread();
   bool applyMelodicSpread(const MelodicSpreadPlan& plan);
   void drawMelodicSpread();
+  void drawSoundHeader(Rect header);
+  void drawSoundPower(Rect button, bool synth, bool mixer = false);
+  void drawPercussion(Rect box);
+  void drawSynthPresets(Rect button, PercPatch& patch, bool locked);
+  void saveSynthPreset(const char* name);
+  static constexpr int kNameSynthPreset = 3902;
+  Str synthPresetDraft;
+  Vec<Str> synthPresetPaths;
+  Vec<int> synthPresetActions;
+  bool drawPercDepth(u32 id, Rect hit, PercPatch& patch, int parameter, const char* name, bool enabled);
+  void drawSoundMix(Rect box, bool mixer = false);
+  void drawPadWave(Rect box);
+  int waveEngine = -1;
+  u32 waveSelection = 0, waveSeen = 0;
+  bool waveVisible = false;
+  Engine::PadWave::Point wavePeaks[Engine::PadWave::kPoints] = {};
+  enum { SOUND_SAMPLES, SOUND_SYNTH, SOUND_MIX };
+  int soundTab = SOUND_SAMPLES;
+  int percPage = 0, percSource = -1, percPartial = 0;
   bool saveLayerSample(int pad, int l);
   void padMenu(int pad, int x, int y);
   void padMenuResult();
@@ -494,7 +519,7 @@ struct App {
   double lastDraw = 0;
   bool firstFrame = true;
   int rightTab = 0;                   // 0 pattern, 1 layer mixer, 2 pad mixer, 3 global mixer
-  int mixView[4] = {0, 0, 0, 0};      // per page: 0 Mix, 1 Sends, 2 Effects
+  int mixView[4] = {0, 0, 0, 0};      // per page: 0 Mix, 1 Sends, 2 Effects, 3 Sources (Layer Mixer)
   int mixScroll[4] = {0, 0, 0, 0};    // horizontal scroll (pixels)
   int fxScroll[4] = {0, 0, 0, 0};     // 11.16: the effects slots' own horizontal scroll (pixels)
   int gfxChan = 0;
@@ -709,7 +734,7 @@ struct App {
   // 9.87 (as designed): Preferences: Cancel puts back what the panel had when it opened; UI scaling asks to keep it
   struct PrefsKeep {
     bool rightClickMenu, swapAddDelete, forceFallThrough, autoCC, quantizeLoops, auxPreDefault, resetLayerOnLoad, activeSensing,
-        restoreOutputs, hidePtr, keyControls, extKeys, yVelPads, showTips;
+        restoreOutputs, hidePtr, reverseScroll, keyControls, extKeys, yVelPads, showTips;
     int midiOctave, undoStages, shading, uiPct, theme, modRemove, browserText;
     Str metronome, docsPath;
   } prefsKeep;
@@ -938,7 +963,22 @@ struct App {
   // undo / redo (the classic transport): the current pattern and the pad settings of an engine, taken when an edit ends
   static const int kUndoDepth = 128;   // (room; Preferences > Number of undo stages sets how many are kept)
   // (9.9: also the pads' sounds, the engine's swing / pattern power and TransMod slots, the scenes and the song)
+  struct UndoEngineReset {
+    struct Chain {
+      int pad, layer, power, preset;
+      float mix;
+      Str slots[FxChain::kSlots];
+    };
+    Vec<Chain> fx;
+    int out, tmNum, tmDen, swingTpl, editorView;
+    float swing[16];
+    char swingName[40];
+    u8 trackColors[Pattern::kRows];
+  };
+  UndoEngineReset* captureEngineReset(int engine);
+  void restoreEngineReset(int engine, const UndoEngineReset& state);
   struct UndoState {
+    UndoEngineReset* engineReset = nullptr;
     int eng = -1, pat = -1;
     Pattern* P = nullptr;
     PadParams* pp = nullptr;
@@ -958,6 +998,7 @@ struct App {
     int chMute = 0, chSolo = 0;
     char engName[32] = "", kitLabel[64] = "";
     float (*missMk)[4] = nullptr;    // [pad * 8 + layer][4]
+    PercPatch* percussion = nullptr;
     char (*padName)[32] = nullptr;   // 10.17: [64] pad names and [64 * 8] layer names (a load's step brings them back)
     char (*layName)[32] = nullptr;
     bool load = false;               // a load's step: the routes, channel and names come back too (an edit's don't touch them)
@@ -1014,6 +1055,24 @@ struct App {
   void drawPatternToolbar();
   void drawPatKeys(int x0, int y0);
   void drawGrid();
+  int melodyView = 0, melodyOctave = 65, melodySnap = 4, melodyPage = 0, melodyZoom = 1;
+  int melodyInspector = 0, melodyChordParam = 0;
+  u32 modulationDragId = 0;
+  bool importMelodicInstrument(const char* path, int scale, int layer);
+  bool melodyGenerator = false, melodyFocus = false;
+  int melodyEngine = -1, melodyPattern = -1, melodySerial = -1;
+  u32 melodySelected[kMelodyEvents] = {};
+  int melodySelectionCount = 0, melodyDrag = 0, melodyDragX = 0, melodyDragY = 0, melodyAnchorPitch = 60;
+  Melody melodyDragBase = {};
+  MelodyEvent melodyClipboard[kMelodyEvents] = {};
+  int melodyClipboardCount = 0;
+  u32 melodyVoicingSelection = 0;
+  MelodyVoicing melodyVoicing;
+  TextEdit melodyCustomIntervals;
+  bool melodySelectedId(u32 id) const;
+  void melodyToggleSelection(u32 id);
+  void drawMelody();
+  void drawMelodyButton();
   void drawFooter();
   void drawPadEditor();
   void drawWave(Rect r);
@@ -1046,6 +1105,7 @@ struct App {
   };
   void stripMSLearn(const Strip& st, Rect m, Rect s, const int* mute = nullptr, const int* solo = nullptr);   // 9.53
   void drawMixer();
+  void scrollMixer(int& scroll, int range, float distance);
   void drawStrip(int x, const Strip& st, int view);
   ModT stripT(const Strip& st, int par, float range);   // a channel setting as a modulation destination (aux / master: none)
   void drawFxView(const Strip& st);

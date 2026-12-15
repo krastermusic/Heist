@@ -110,25 +110,34 @@ struct MacEditor : Editor {
         dst[2] = ((px & 255) * a + 127) / 255;
         dst[3] = a;
       }
-    } else if (index >= 0) {
-      auto& art = kCursorArt[index];
-      hot = NSMakePoint(art.hx, art.hy);
-      for (int y = 0; y < 24 && art.rows[y]; ++y)
-        for (int x = 0; x < 24 && art.rows[y][x]; ++x) {
-          char ch = art.rows[y][x];
-          if (ch != ' ') [rep setColor:ch == '#' ? NSColor.blackColor : NSColor.whiteColor atX:x y:y];
-        }
-    } else if (c == CURSOR_NWSE) {
-      hot = NSMakePoint(12, 12);
-      for (int i = 5; i <= 19; i++) {
-        [rep setColor:NSColor.blackColor atX:i y:i];
-        [rep setColor:NSColor.whiteColor atX:i + 1 y:i];
-        if (i <= 10)
-          for (int edge : {5, 19}) {
-            int j = edge == 5 ? i : 24 - i;
-            [rep setColor:NSColor.blackColor atX:edge y:j];
-            [rep setColor:NSColor.blackColor atX:j y:edge];
+    } else {
+      // Write the monochrome cursor art into the same RGBA bitmap as the grid
+      // pencil. AppKit's setColor conversion can leave device-RGB cursors
+      // transparent when its cursor image is rasterized.
+      auto pixel = [&](int x, int y, bool white) {
+        auto* p = rep.bitmapData + y * rep.bytesPerRow + x * 4;
+        p[0] = p[1] = p[2] = white ? 255 : 0;
+        p[3] = 255;
+      };
+      if (index >= 0) {
+        const auto& art = kCursorArt[index];
+        hot = NSMakePoint(art.hx, art.hy);
+        for (int y = 0; y < 24 && art.rows[y]; ++y)
+          for (int x = 0; x < 24 && art.rows[y][x]; ++x) {
+            const char ch = art.rows[y][x];
+            if (ch != ' ') pixel(x, y, ch != '#');
           }
+      } else if (c == CURSOR_NWSE) {
+        hot = NSMakePoint(12, 12);
+        for (int i = 5; i <= 19; ++i) {
+          pixel(i, i, false);
+          pixel(i + 1, i, true);
+          if (i <= 10) for (int edge : {5, 19}) {
+            const int j = edge == 5 ? i : 24 - i;
+            pixel(edge, j, false);
+            pixel(j, edge, false);
+          }
+        }
       }
     }
     NSImage* img = [[[NSImage alloc] initWithSize:NSMakeSize(width, height)] autorelease];

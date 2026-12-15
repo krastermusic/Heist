@@ -84,6 +84,7 @@ struct Settings {
   bool resetLayerOnLoad = false;   // a sample loaded into a layer resets the layer's settings
   bool activeSensing = false;      // MIDI out: active sensing every 300 ms
   bool restoreOutputs = true;      // presets set the output selectors
+  bool reverseScroll = false; // reverse sideways navigation in the mixer and its effects rack
   bool hidePtr = true;             // 9.50: a knob being dragged hides the pointer (it moves on past the screen's edge)
   int browserText = 0;             // 11.27: the browser's text size - 0 Normal, 1 Large, 2 Larger
   bool showTips = true;            // 11.27: tooltips on (off: only the value tip while a knob / slider is turned)
