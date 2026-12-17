@@ -7,7 +7,7 @@ Heist - changelog
   sidechain input, host transport sync, parameter automation and project-state recall.
 - Fixed AUv2 discovery and loading in Ableton Live by registering the instrument as Heist Audio: Heist
   and handling the bus and stream-format queries Live uses during setup.
-- FX > Trance Gate: Vanguard-inspired, stereo 16-step gating with independent left and right patterns,
+- FX > Trance Gate: stereo 16-step gating with independent left and right patterns,
   tempo-synced note divisions, contour and mix.
 - Dynamics > Ducker: a triggered volume envelope with five recovery shapes, adjustable bend, attack
   and hold, and free or tempo-synced release. Trigger it from a pad, an engine, an output or the
