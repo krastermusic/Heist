@@ -1,11 +1,11 @@
-# Heist for Apple Silicon
+# Heist for macOS
 
-**[Download Heist 11.28-macos.23 for Apple Silicon](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.23/Heist-11.28-macos.23-Apple-Silicon.zip)**
+**[Download Heist 11.28-macos.23 Universal ZIP](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.23/Heist-11.28-macos.23-Universal.zip)**
 
-The ZIP includes native Apple Silicon VST3 and CLAP bundles, a universal AUv2
-bundle, installation instructions, the changelog and license notices. The
-bundles are ad hoc signed. This build passed automated audio and editor checks
-and Apple's AU validator. In Live, use VST3 if you need to route MIDI from Heist.
+The ZIP includes VST3, CLAP and AUv2 bundles for both Intel (x86_64) and Apple
+Silicon (arm64), plus installation instructions, the changelog and license notices.
+The bundles are ad hoc signed and passed smoke tests on Apple Silicon and under
+Rosetta. In Live, use VST3 if you need to route MIDI from Heist.
 
 See [installation and troubleshooting](#install-on-macos) and the
 [release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.23).
