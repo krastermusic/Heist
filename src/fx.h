@@ -14,6 +14,7 @@ enum {
   FX_MODFILTER, FX_COMB, FX_F303, FX_FHOOVER, FX_FGRANDAD, FX_FFATTY, FX_FGENIUS, FX_FJAPAN, FX_FMORPH,
   FX_FREQSHIFT, FX_AMBER, FX_PHASEMOD, FX_FREEZER, FX_BLOOM,
   FX_HALL, FX_PLATE, FX_ROOM, FX_INVERSE, FX_TINCAN, FX_STEELPLATE, FX_LOFI, FX_HISPEEDDUPE, FX_FET1176,
+  FX_TRANCEGATE, FX_DUCKER, FX_TAPE_DELAY,
   FX_TYPES
 };
 // value kinds (how a parameter is shown and how its knob moves)
@@ -116,6 +117,24 @@ struct FxFollowLevels {
   void capture(int source, const float* l, const float* r, int n, float gain);
 };
 
+// A fixed 64-sample lookback makes cross-channel triggers independent of
+// mixer order, including when a ducker listens to its own output.
+struct FxTriggerHistory {
+  enum { PadHit, EngineHit, Output, Sidechain };
+  static constexpr int Delay = 64, Capacity = Delay * 2, Outputs = 32;
+  unsigned head = 0;
+  uint64_t hits[FxNoiseSource::kEngines][Capacity];
+  float audio[Outputs + 1][Capacity];
+  void begin(int n);
+  void advance(int n) { head = (head + n) & (Capacity - 1); }
+  void hit(int engine, int offset, uint64_t pads);
+  void capture(int source, const float* l, const float* r, int n, float gain = 1.f);
+  float sample(int source, int engine, int index, int offset) const;
+};
+float FxDuckCurve(int shape, float position);
+float FxDuckBend(float position, float bend);
+bool FxTriggersNeeded();
+
 struct FxSlot;
 void FxUpgradeModes(FxSlot& s, int ver);   // a device's values from a project saved before (9.75: the vintage filters' modes; 9.76: units)
 
@@ -135,6 +154,8 @@ struct FxDsp {
   virtual void process(float* L, float* R, int n, const float* p, double tempo) { (void)L; (void)R; (void)n; (void)p; (void)tempo; }
   virtual void reset() {}
   virtual void setLofiSettings(const FxLofiSettings&, float follow) { (void)follow; }
+  virtual void timing(const FxTriggerHistory*, int, double) {}
+  int displayStep = -1;
   // 10.94: a hit on the pad whose chain this is (Pad FX, or the played layer's Layer FX): oscillators start over, as designed
   virtual void retrig() {}
   virtual float response(const float* p, float hz) { (void)p; (void)hz; return 1.f; }   // magnitude (for the display)
@@ -183,7 +204,8 @@ struct FxChain {
   bool any() const;
   bool lit(int i) const { return s[i].type != FX_NONE && s[i].active && power; }
   // audio thread: process in place (scratch: 2 x n floats)
-  void process(float* L, float* R, int n, double tempo, float* scratch, const FxFollowLevels* follow = nullptr);
+  void process(float* L, float* R, int n, double tempo, float* scratch, const FxFollowLevels* follow = nullptr,
+               const FxTriggerHistory* triggers = nullptr, int offset = 0, double beat = -1);
 };
 
 // effects whose DSP is replaced while the audio thread may still use it; freed later (main thread)

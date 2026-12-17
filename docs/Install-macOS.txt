@@ -1,0 +1,23 @@
+Heist for Apple Silicon macOS
+=============================
+
+Unzip the download and copy each whole bundle you want to use.
+Create the destination folders if needed.
+
+  Heist.vst3       ~/Library/Audio/Plug-Ins/VST3/
+  Heist.clap       ~/Library/Audio/Plug-Ins/CLAP/
+  Heist.component  ~/Library/Audio/Plug-Ins/Components/
+
+Restart your DAW or use its normal plug-in rescan. In Ableton Live, use
+VST3 or AUv2. Use VST3 if you need to route MIDI out of Heist in Live.
+Use CLAP with a host that supports it.
+
+The VST3 and CLAP builds are native ARM64. The Audio Unit is universal
+(ARM64 and x86_64). All three bundles are ad hoc signed and are not
+Apple-notarized. See the release page for the ZIP's SHA-256, and the
+repository README for installation and sample-folder troubleshooting.
+
+Releases and source: https://github.com/krastermusic/Heist/releases
+Original Heist project: https://github.com/heistaudio/Heist
+
+See CHANGELOG.txt for changes and the included license files for terms.

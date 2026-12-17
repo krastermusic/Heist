@@ -1,18 +1,18 @@
 # Heist for Apple Silicon
 
-**[Download Heist 11.28-macos.18 for Apple Silicon](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.18/Heist-11.28-macos.18-Apple-Silicon.zip)**
+**[Download Heist 11.28-macos.23 for Apple Silicon](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.23/Heist-11.28-macos.23-Apple-Silicon.zip)**
 
-The ZIP includes native ARM64 VST3 and CLAP bundles, installation instructions,
-and license notices. Both bundles are ad hoc signed and have no Apple notarization.
-This build passed the Ableton Live VST3 scan and automated audio and editor
-checks for both formats. CLAP DAW testing is pending.
+The ZIP includes native Apple Silicon VST3 and CLAP bundles, a universal AUv2
+bundle, installation instructions, the changelog and license notices. The
+bundles are ad hoc signed. This build passed automated audio and editor checks
+and Apple's AU validator. In Live, use VST3 if you need to route MIDI from Heist.
 
 See [installation and troubleshooting](#install-on-macos) and the
-[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.18).
+[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.23).
 
 Heist is a drum sampler and step sequencer. Load sounds onto pads, program a beat,
-and shape it with mixers, effects and modulation. This fork builds native ARM64 VST3
-and CLAP instruments for macOS.
+and shape it with mixers, effects and modulation. This fork builds VST3, CLAP
+and native AUv2 instruments for macOS.
 
 The [original Heist project](https://github.com/heistaudio/Heist) created the instrument and provides the Windows and Linux builds.
 
@@ -35,8 +35,9 @@ folders if they are missing.
 |---|---|
 | `Heist.vst3` | `~/Library/Audio/Plug-Ins/VST3/` |
 | `Heist.clap` | `~/Library/Audio/Plug-Ins/CLAP/` |
+| `Heist.component` (AUv2) | `~/Library/Audio/Plug-Ins/Components/` |
 
-Restart your DAW or rescan its plug-ins. For Ableton Live, use VST3.
+Restart your DAW or rescan its plug-ins. Ableton Live can load Heist as VST3 or AUv2.
 
 ### If macOS blocks Heist
 
@@ -48,7 +49,7 @@ allowing it. [Apple’s guidance on opening software](https://support.apple.com/
 **Security note.** Removing quarantine bypasses a macOS protection for the affected
 bundle. It does not notarize it or establish that it is safe. Only consider this
 for a copy downloaded from this repository's release page after checking the ZIP's
-SHA-256 against the [published checksum](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.18).
+SHA-256 against the [published checksum](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.23).
 In Terminal, type `shasum -a 256`, add a space, then drag the downloaded ZIP into
 the window and press Return. If the hash differs, discard that download.
 
@@ -58,6 +59,7 @@ bundle you installed. These paths assume the user folders listed above.
 ```sh
 xattr -r -d com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/VST3/Heist.vst3"
 xattr -r -d com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/CLAP/Heist.clap"
+xattr -r -d com.apple.quarantine "$HOME/Library/Audio/Plug-Ins/Components/Heist.component"
 ```
 
 A “No such xattr” message means the quarantine attribute is already absent on that
@@ -75,18 +77,17 @@ for normal use. [Apple’s guide to file and folder permissions](https://support
 ### Build from source
 
 Install the Apple Command Line Tools, then run `./build_mac.sh` from the checkout.
-The script compiles and ad hoc signs both bundles in `build/mac/`. Copy them into
-the same folders listed above. Both contain an eight-byte `Contents/PkgInfo`
+The script compiles and ad hoc signs all three bundles in `build/mac/`. Copy them into
+the same folders listed above. Each contains an eight-byte `Contents/PkgInfo`
 file so Finder can present them as packages.
 
 ### Package a macOS release
 
-After building, run `./tools/package_mac.sh build/mac path/to/Install.txt build/release`.
+After building, run `./tools/package_mac.sh build/mac docs/Install-macOS.txt build/release`.
 The script stages the bundles and licenses, creates the ZIP with Apple's `ditto`,
 then extracts it and checks package recognition, executables, and signatures.
-Use the printed SHA-256 in the release notes. The script also checks
-`Heist.component` if a future build supplies one. Heist currently ships
-VST3 and CLAP on macOS.
+Use the printed SHA-256 in the release notes. The script includes the AUv2 bundle
+and verifies its version metadata.
 
 ### Test locally
 

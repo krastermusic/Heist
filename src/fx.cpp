@@ -33,14 +33,16 @@ const FxMenuEntry kFxMenuList[kFxMenu] = {   // in the design's order (chapter 7
     {"Bit Crusher", 0, FX_BITCRUSH}, {"Ring Mod", 0, FX_RINGMOD}, {"Dirty DAC", 0, FX_DIRTYDAC}, {"Analog Ring Mod", 0, FX_ANALOGRM},
     {"Gain", 1, FX_GAIN}, {"Stereo Width", 1, FX_WIDTH}, {"Channel Compressor", 1, FX_CHCOMP}, {"Bus Compressor", 1, FX_BUSCOMP},
     {"VCA Compressor", 1, FX_VCACOMP}, {"Noise Gate", 1, FX_GATE}, {"Envelope Shaper", 1, FX_ENVSHAPER}, {"Drum Dynamics", 1, FX_DRUMDYN},
-    {"Limiter", 1, FX_LIMITER}, {"FET Compressor", 1, FX_FET1176},
+    {"Limiter", 1, FX_LIMITER}, {"FET Compressor", 1, FX_FET1176}, {"Ducker", 1, FX_DUCKER},
     {"Parametric EQ", 2, FX_PEQ}, {"DJ EQ", 2, FX_DJEQ}, {"Vari-EQ", 2, FX_VARIEQ}, {"Hi-Lo Balance", 2, FX_HILO}, {"Enhancer", 2, FX_ENHANCER},
     {"Filter", 3, FX_FILTER}, {"Modulated Filter", 3, FX_MODFILTER}, {"Comb Filter", 3, FX_COMB}, {"Three Oh! Three Filter", 3, FX_F303},
     {"Hoover Filter", 3, FX_FHOOVER}, {"Grandad Filter", 3, FX_FGRANDAD}, {"Little Fatty Filter", 3, FX_FFATTY},
     {"Child Genius Filter", 3, FX_FGENIUS}, {"Japan Filter", 3, FX_FJAPAN}, {"Morph Filter", 3, FX_FMORPH},
     {"Delay", 4, FX_DELAY}, {"Flanger", 4, FX_FLANGER}, {"Chorus", 4, FX_CHORUS}, {"Phaser", 4, FX_PHASER},
     {"Frequency Shifter", 4, FX_FREQSHIFT}, {"Amber Chorus", 4, FX_AMBER}, {"PhaseMod Array", 4, FX_PHASEMOD},
-    {"Audio Freezer", 4, FX_FREEZER}, {"Bloom", 4, FX_BLOOM}, {"Lo-Fi", 4, FX_LOFI}, {"HI SPEED DUPE", 0, FX_HISPEEDDUPE},
+    {"Audio Freezer", 4, FX_FREEZER}, {"Bloom", 4, FX_BLOOM}, {"Lo-Fi", 4, FX_LOFI}, {"Trance Gate", 4, FX_TRANCEGATE},
+    {"Stereo Tape Delay", 4, FX_TAPE_DELAY},
+    {"HI SPEED DUPE", 0, FX_HISPEEDDUPE},
     {"Hall Reverb", 5, FX_HALL}, {"Plate Reverb", 5, FX_PLATE}, {"Room Reverb", 5, FX_ROOM}, {"Inverse Reverb", 5, FX_INVERSE},
     {"Tin Can Verb", 5, FX_TINCAN}, {"Reverb", 5, FX_REVERB}, {"Steel Plate", 5, FX_STEELPLATE},
 };
@@ -533,6 +535,41 @@ static const FxDef kDefs[FX_TYPES] = {
       {"Release", "Gain recovery time", FK_MS, 50, 1100, 180, false, nullptr, 256, 53, 40},
       {"Ratio", "Compression ratio", FK_MENU, 0, 4, 0, false, "4:1|8:1|12:1|20:1|All Buttons", 335, 110, 108}},
      414, 0, -1, -1, -1, 55, 100, 209, 42},
+    {"Trance Gate", 5,
+     {{"Speed", "Tempo-synced duration of one step", FK_NOTE, 0, 20, 6, false, nullptr, 63, 58, 38},
+      {"Contour", "Opening and closing fade time", FK_MS, .15f, 160, 3, false, nullptr, 120, 58, 38},
+      {"Stereo", "Independent left and right patterns", FK_BOOL, 0, 1, 0, false, nullptr, 72, 119, 58},
+      {"", "Left pattern", FK_NUM, 0, 65535, 0x3333, false, nullptr, -1, 0, 0},
+      {"", "Right pattern", FK_NUM, 0, 65535, 0x6666, false, nullptr, -1, 0, 0}},
+     414, 0},
+    {"Ducker", 12,
+     {{"", "Trigger source", FK_MENU, 0, 3, 0, false, "Pad|Engine|Output|Sidechain", -1, 0, 0},
+      {"Depth", "Maximum attenuation", FK_DB, 0, 60, 18, false, nullptr, 62, 100, 36},
+      {"Attack", "Time to reach full ducking", FK_MS, .15f, 100, 1, false, nullptr, 115, 100, 36},
+      {"Hold", "Time to stay at maximum reduction", FK_MS, 0, 500, 18, false, nullptr, 168, 100, 36, FC_LIN},
+      {"Release", "Recovery time", FK_MS, 5, 4000, 170, false, nullptr, -1, 0, 0},
+      {"Shape", "Volume recovery shape", FK_MENU, 0, 4, 3, false, "Linear|Fast|Slow|Smooth|Elastic", 318, 56, 90},
+      {"Threshold", "Output and sidechain trigger threshold", FK_DB, -72, 0, -24, false, nullptr, 274, 100, 36},
+      {"", "Trigger engine", FK_NUM, 0, 7, 0, false, nullptr, -1, 0, 0},
+      {"", "Trigger pad and output", FK_NUM, 0, 2047, 0, false, nullptr, -1, 0, 0},
+      {"Sync", "Set recovery time in beats", FK_BOOL, 0, 1, 0, false, nullptr, 386, 56, 42},
+      {"Release", "Tempo-synced recovery time", FK_NOTE, 0, kFxNotes - 1, 9, false, nullptr, 221, 100, 36},
+      {"Bend", "Bend the chosen recovery shape", FK_BIP, -1, 1, 0, false, nullptr, 325, 100, 36}},
+     519, 0, 9, 10, 4},
+    {"Stereo Tape Delay", 12,
+     {{"Left Time", "Left echo time in milliseconds", FK_MS, 5, 4000, 310, false, nullptr, -1, 0, 0},
+      {"Right Time", "Right echo time in milliseconds", FK_MS, 5, 4000, 465, false, nullptr, -1, 0, 0},
+      {"Left Time", "Left echo note value", FK_NOTE, 0, kFxNotes - 1, 9, false, nullptr, 59, 62, 38},
+      {"Right Time", "Right echo note value", FK_NOTE, 0, kFxNotes - 1, 11, false, nullptr, 115, 62, 38},
+      {"Sync", "Set echo times in beats", FK_BOOL, 0, 1, 1, false, nullptr, 69, 111, 48},
+      {"Left FB", "Left feedback level", FK_PCT, 0, 1, .40f, false, nullptr, 171, 62, 38},
+      {"Right FB", "Right feedback level", FK_PCT, 0, 1, .40f, false, nullptr, 235, 62, 38},
+      {"Wobble", "Tape speed wow and flutter", FK_PCT, 0, 1, .18f, false, nullptr, 299, 62, 38},
+      {"Low Cut", "Remove bass from the repeats", FK_HZ, 20, 2000, 115, false, nullptr, 171, 131, 38},
+      {"High Cut", "Darken the repeats", FK_HZ, 500, 20000, 4800, false, nullptr, 235, 131, 38},
+      {"Drive", "Tape saturation in the feedback loop", FK_PCT, 0, 1, .25f, false, nullptr, 299, 131, 38},
+      {"Ping Pong", "Cross-feed the left and right repeat paths", FK_BOOL, 0, 1, 0, false, nullptr, 91, 150, 88}},
+     347, 0, 4, 2, 0},
 };
 
 const FxDef& FxInfo(int type) { return kDefs[(type > 0 && type < FX_TYPES) ? type : 0]; }
@@ -1038,6 +1075,206 @@ struct FxPeq : FxDsp {
   void reset() override { lo.clear(); hi.clear(); os[0].clear(); os[1].clear(); dry.clear(); }
 };
 
+void FxTriggerHistory::begin(int n) {
+  for (int i = 0; i < n; ++i) {
+    const unsigned at = (head + i) & (Capacity - 1);
+    for (auto& engine : hits) engine[at] = 0;
+    for (auto& source : audio) source[at] = 0.f;
+  }
+}
+void FxTriggerHistory::hit(int engine, int offset, uint64_t pads) {
+  hits[engine][(head + offset) & (Capacity - 1)] |= pads;
+}
+void FxTriggerHistory::capture(int source, const float* l, const float* r, int n, float gain) {
+  for (int i = 0; i < n; ++i)
+    audio[source][(head + i) & (Capacity - 1)] = gain * Max(fabsf(l[i]), fabsf(r[i]));
+}
+float FxTriggerHistory::sample(int source, int engine, int index, int offset) const {
+  const unsigned at = (head + offset - Delay) & (Capacity - 1);
+  if (source == PadHit) return (hits[engine][at] >> index) & 1;
+  if (source == EngineHit) return hits[engine][at] != 0;
+  return audio[source == Sidechain ? Outputs : Min(index, Outputs - 1)][at];
+}
+
+struct FxTranceGate : FxDsp {
+  double beat = -1, freeBeat = 0;
+  float gate[2] = {1, 1};
+  void timing(const FxTriggerHistory*, int, double at) override { beat = at; }
+  void reset() override { freeBeat = 0; gate[0] = gate[1] = 1; AtomicStore(&displayStep, -1); }
+  void process(float* l, float* r, int n, const float* p, double tempo) override {
+    const double division = kFxNoteBeats[Clamp((int)lroundf(p[0]), 0, 20)];
+    const double increment = Max(1.0, tempo) / (60.0 * sr);
+    const double period = division * 16;
+    const float smooth = 1 - expf(-3.f / (Max(.15f, p[1]) * .001f * (float)sr));
+    const unsigned left = (unsigned)lroundf(Clamp(p[3], 0.f, 65535.f));
+    const unsigned right = p[2] >= .5f ? (unsigned)lroundf(Clamp(p[4], 0.f, 65535.f)) : left;
+    double phase = fmod(beat >= 0 ? beat : freeBeat, period);
+    int step = 0;
+    for (int i = 0; i < n; ++i) {
+      step = Min(15, (int)(phase / division));
+      gate[0] += (float((left >> step) & 1) - gate[0]) * smooth;
+      gate[1] += (float((right >> step) & 1) - gate[1]) * smooth;
+      l[i] *= gate[0];
+      r[i] *= gate[1];
+      phase += increment;
+      if (phase >= period) phase = fmod(phase, period);
+    }
+    freeBeat = phase;
+    AtomicStore(&displayStep, step);
+  }
+};
+
+float FxDuckCurve(int shape, float t) {
+  switch (shape) {
+    case 1: return 1 - (1 - t) * (1 - t) * (1 - t);
+    case 2: return t * t * t;
+    case 3: return t * t * (3 - 2 * t);
+    case 4: return t * t * (.45f + .55f * t) + .27f * sinf(kPi * t);
+    default: return t;
+  }
+}
+float FxDuckBend(float t, float bend) {
+  return t + Clamp(bend, -1.f, 1.f) * t * (1 - t);
+}
+
+static int fxDuckers = 0;
+bool FxTriggersNeeded() { return AtomicLoad(&fxDuckers) > 0; }
+struct FxDucker : FxDsp {
+  FxDucker() { AtomicAdd(&fxDuckers, 1); }
+  ~FxDucker() override { AtomicAdd(&fxDuckers, -1); }
+  const FxTriggerHistory* triggers = nullptr;
+  int offset = 0;
+  int lastSource = -1, lastEngine = -1, lastIndex = -1;
+  float peak = 0, attenuation = 0, initial = 0;
+  bool above = false;
+  double elapsed = 1e9;
+  int holdOff = 0;
+  void timing(const FxTriggerHistory* block, int at, double) override { triggers = block; offset = at; }
+  void reset() override {
+    elapsed = 1e9; above = false; peak = attenuation = initial = 0; holdOff = 0; publishReduction(0);
+  }
+  void process(float* l, float* r, int n, const float* p, double tempo) override {
+    const int source = Clamp((int)lroundf(p[0]), 0, 3);
+    const int engine = Clamp((int)lroundf(p[7]), 0, FxNoiseSource::kEngines - 1);
+    const int selection = Clamp((int)lroundf(p[8]), 0, 2047);
+    const int index = source == FxTriggerHistory::Output ? selection >> 6 : selection & 63;
+    if (source != lastSource || engine != lastEngine || index != lastIndex) {
+      lastSource = source; lastEngine = engine; lastIndex = index;
+      peak = 0; above = false; holdOff = 0;
+    }
+    const float threshold = DbToGain(Clamp(p[6], -72.f, 0.f));
+    const float depth = 1 - DbToGain(-Clamp(p[1], 0.f, 60.f));
+    const double attack = Max(.15f, p[2]) * .001 * sr;
+    const double releaseAt = attack + Max(0.f, p[3]) * .001 * sr;
+    const double release = p[9] >= .5f
+      ? kFxNoteBeats[Clamp((int)lroundf(p[10]), 0, kFxNotes - 1)] * sr * 60 / Max(1.0, tempo)
+      : Max(5.f, p[4]) * .001 * sr;
+    const float fall = expf(-1.f / (float)(.003 * sr));
+    const int shape = Clamp((int)lroundf(p[5]), 0, 4);
+    for (int i = 0; i < n; ++i) {
+      const float signal = triggers ? triggers->sample(source, engine, index, offset + i) : 0.f;
+      bool fire = signal > 0;
+      if (source >= FxTriggerHistory::Output) {
+        peak = Max(signal, peak * fall);
+        fire = !above && peak >= threshold && !holdOff;
+        if (peak >= threshold) above = true;
+        else if (peak < threshold * .5f) above = false;
+        if (holdOff) --holdOff;
+        if (fire) holdOff = (int)(sr * .012);
+      }
+      if (fire) { initial = attenuation; elapsed = 0; }
+      if (elapsed < attack) attenuation = initial + (1 - initial) * (float)(elapsed / attack);
+      else if (elapsed < releaseAt) attenuation = 1;
+      else if (elapsed < releaseAt + release) {
+        const float u = (float)((elapsed - releaseAt) / release);
+        attenuation = 1 - FxDuckCurve(shape, FxDuckBend(u, p[11]));
+      } else attenuation = 0;
+      ++elapsed;
+      const float gain = 1 - depth * attenuation;
+      l[i] *= gain;
+      r[i] *= gain;
+    }
+    publishReduction(-20.f * log10f(Max(.001f, 1 - depth * attenuation)));
+  }
+};
+
+struct FxTapeDelay : FxDsp {
+  DelayLine line[2];
+  OnePole low, high;
+  float loHz = -1, hiHz = -1, cross = -1;
+  double time[2] = {-1, -1}, nextTime[2] = {};
+  int fade[2] = {};
+  double seconds = 0;
+  explicit FxTapeDelay(double rate) {
+    sr = rate;
+    for (auto& channel : line) channel.init((int)(rate * 16.1));
+  }
+  void reset() override {
+    for (auto& channel : line) channel.clear();
+    low.clear(); high.clear();
+    seconds = 0; cross = -1;
+    time[0] = time[1] = -1;
+    fade[0] = fade[1] = 0;
+  }
+  void process(float* l, float* r, int n, const float* p, double tempo) override {
+    if (p[8] != loHz) { loHz = p[8]; low.set(sr, loHz); }
+    if (p[9] != hiHz) { hiHz = p[9]; high.set(sr, hiHz); }
+    const bool sync = p[4] >= .5f;
+    const float wantCross = p[11] >= .5f ? 1.f : 0.f;
+    const float crossSlew = 1 - expf(-1.f / (.005f * (float)sr));
+    if (cross < 0) cross = wantCross;
+    const float wobble = Clamp(p[7], 0.f, 1.f);
+    const float drive = Clamp(p[10], 0.f, 1.f);
+    const float driveGain = 1 + 8 * drive;
+    const float shapeGain = 1 / driveGain;
+    const int fadeLen = Max(1, (int)(.025 * sr));
+    double target[2];
+    for (int c = 0; c < 2; ++c) {
+      const auto division = kFxNoteBeats[Clamp((int)lroundf(p[2 + c]), 0, kFxNotes - 1)];
+      const double sec = sync ? division * 60 / Max(30.0, tempo) : .001 * p[c];
+      target[c] = Clamp(sec * sr, 2.0, 16 * sr);
+      if (time[c] < 0) time[c] = target[c];
+    }
+    const float feedback[] = {Clamp(p[5], 0.f, 1.f) * .985f, Clamp(p[6], 0.f, 1.f) * .985f};
+    for (int i = 0; i < n; ++i) {
+      float echo[2];
+      for (int c = 0; c < 2; ++c) {
+        if (!fade[c] && fabs(time[c] - target[c]) > .1) {
+          nextTime[c] = target[c];
+          fade[c] = fadeLen;
+        }
+        double drift = 0;
+        if (wobble > 0) {
+          const double wow = sin(kTwoPi * (.43 * seconds + .12 * c));
+          const double flutter = sin(kTwoPi * (5.7 * seconds + .31 * c));
+          drift = sr * wobble * (.004 * wow + .0007 * flutter);
+        }
+        const auto read = [&](double delay) { return line[c].at(Clamp(delay + drift, 1.0, 16.02 * sr)); };
+        echo[c] = read(time[c]);
+        if (fade[c]) {
+          const float blend = 1 - (float)fade[c] / fadeLen;
+          echo[c] += (read(nextTime[c]) - echo[c]) * blend;
+          if (!--fade[c]) time[c] = nextTime[c];
+        }
+      }
+      cross += (wantCross - cross) * crossSlew;
+      const float input[2] = {l[i], r[i]};
+      const float mono = .5f * (l[i] + r[i]);
+      for (int c = 0; c < 2; ++c) {
+        const float feed = input[c] * (1 - cross) + (c == 0 ? mono * cross : 0);
+        const float repeat = echo[c] + cross * (echo[1 - c] - echo[c]);
+        float sample = feed + repeat * feedback[c];
+        if (drive > 0) sample += drive * (tanhf(sample * driveGain) * shapeGain - sample);
+        sample -= low.lp(sample, c);
+        line[c].push(Flush(high.lp(sample, c)));
+      }
+      l[i] = echo[0]; r[i] = echo[1];
+      seconds += 1 / sr;
+      if (seconds >= 100) seconds -= 100;
+    }
+  }
+};
+
 FxDsp* FxCreate(int type, double sr) {
   FxDsp* d = nullptr;
   switch (type) {
@@ -1048,6 +1285,9 @@ FxDsp* FxCreate(int type, double sr) {
     case FX_BITCRUSH: d = new FxBitCrush(sr); break;
     case FX_CHCOMP: d = new FxComp(sr); break;
     case FX_FET1176: d = new FxFet1176(sr); break;
+    case FX_TRANCEGATE: d = new FxTranceGate(); break;
+    case FX_DUCKER: d = new FxDucker(); break;
+    case FX_TAPE_DELAY: d = new FxTapeDelay(sr); break;
     case FX_GATE: d = new FxGateDsp(sr); break;
     case FX_LIMITER: d = new FxLimiterDsp(sr); break;
     case FX_PEQ: d = new FxPeq(sr); break;
@@ -1075,7 +1315,7 @@ static float FxDefaultMix(int type) {
     case FX_ROOM: return 0.2097f;
     case FX_BUSCOMP: case FX_FMORPH: case FX_DRUMDYN: case FX_ENHANCER: case FX_FLANGER: case FX_HILO: case FX_PHASEMOD: case FX_PHASER:
       return 0.5f;
-    case FX_DELAY: return 0.3f;
+    case FX_DELAY: case FX_TAPE_DELAY: return 0.3f;
     case FX_REVERB: return 0.285f;
     case FX_TINCAN: return 0.15f;
     default: return 1.f;
@@ -1286,7 +1526,8 @@ void FxFollowLevels::capture(int source, const float* l, const float* r, int n, 
   peak[source] = Max(peak[source], level * gain);
 }
 
-void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, const FxFollowLevels* follow) {
+void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, const FxFollowLevels* follow,
+                      const FxTriggerHistory* triggers, int offset, double beat) {
   if (!any()) return;
   float* dryL = scratch;
   float* dryR = scratch + n;
@@ -1302,6 +1543,9 @@ void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, c
     FxSlot& sl = s[k];
     FxDsp* d = AtomicLoad(&sl.dsp);
     if (!d || !sl.active) continue;
+    auto modulatable = [&](int i) {
+      return !(d->type == FX_TRANCEGATE && i >= 3) && !(d->type == FX_DUCKER && (i == 0 || i == 7 || i == 8));
+    };
     if (d->type == FX_LOFI) {
       const auto settings = sl.lofi.read();
       float envelope = 0;
@@ -1319,7 +1563,7 @@ void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, c
       const FxDef& fd = FxInfo(sl.type);
       for (int i = 0; i < kFxParams; i++) {
         float o = (sl.pmodOn ? sl.pmod[i] : 0.f) + sl.xm[i];
-        pm[i] = i < fd.nParams && o != 0 ? FxFromNorm(fd.p[i], Clamp(FxToNorm(fd.p[i], sl.p[i]) + o, 0.f, 1.f)) : sl.p[i];
+        pm[i] = i < fd.nParams && o != 0 && modulatable(i) ? FxFromNorm(fd.p[i], Clamp(FxToNorm(fd.p[i], sl.p[i]) + o, 0.f, 1.f)) : sl.p[i];
       }
       pv = pm;
       if (sl.pmodOn) m = Clamp(m + sl.pmod[kFxParams], 0.f, 1.f);
@@ -1340,12 +1584,17 @@ void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, c
         float t = (float)(o0 + c0) / (float)n;
         for (int i = 0; i < kFxParams; i++) {
           float o = sl.xmRun[i] + (sl.xm[i] - sl.xmRun[i]) * t;
-          pg[i] = i < gfd.nParams && o != 0 ? FxFromNorm(gfd.p[i], Clamp(FxToNorm(gfd.p[i], sl.p[i]) + o, 0.f, 1.f)) : sl.p[i];
+          pg[i] = i < gfd.nParams && o != 0 && modulatable(i) ? FxFromNorm(gfd.p[i], Clamp(FxToNorm(gfd.p[i], sl.p[i]) + o, 0.f, 1.f)) : sl.p[i];
         }
         pvs = pg;
       }
       float pu[kFxParams];
       pvs = FxDspUnits(sl.type, pvs, pu);   // (9.76)
+      const bool timed = d->type == FX_TRANCEGATE || d->type == FX_DUCKER;
+      const double beatsPerSample = Max(1.0, tempo) / (60.0 * d->sr);
+      auto setTime = [&](int at) {
+        if (timed) d->timing(triggers, offset + at, beat >= 0 ? beat + at * beatsPerSample : -1);
+      };
       if (m >= 1 && trim == 1 && m0 >= 1 && trim0 == 1) {
         if (d->aligns())   // 10.89: keep the dry aligner running (so a Mix turned down later starts in phase)
           for (int o = 0; o < c0; o += 256) {
@@ -1355,6 +1604,7 @@ void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, c
             memcpy(tR, bR + o, c * sizeof(float));
             d->alignDry(tL, tR, c, 0);
           }
+        setTime(o0);
         d->process(bL, bR, c0, pvs, tempo);
       } else {
         // keep the slot's input for its own Mix (reusing the chain's dry buffer would lose it, so use the stack in pieces)
@@ -1368,6 +1618,7 @@ void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, c
             float u = (float)(o0 + o + i + 1) / (float)n, tg = trim0 + (trim - trim0) * u;
             bL[o + i] *= tg; bR[o + i] *= tg;
           }
+          setTime(o0 + o);
           d->process(bL + o, bR + o, c, pvs, tempo);
           for (int i = 0; i < c; i++) {   // (Mix too)
             float u = (float)(o0 + o + i + 1) / (float)n, mg = m0 + (m - m0) * u;

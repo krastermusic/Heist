@@ -2,6 +2,15 @@
 // Heist's own earlier presets and chains are kept in a "Heist" folder). Included by fx.cpp.
 // a preset: type, folder ("" none), name, values ("i:v" a knob in its own units, t / m / o Input / Mix / Output, a:0 off)
 static const FxFactory kFactory[] = {
+    {FX_TRANCEGATE, "", "Quarter Chops", "0:6 1:3 2:0 3:4369 4:4369 m:1"},
+    {FX_TRANCEGATE, "", "Alternating Stereo", "0:6 1:5 2:1 3:13107 4:52428 m:1"},
+    {FX_TRANCEGATE, "", "Triplet Flicker", "0:7 1:9 2:1 3:18761 4:37449 m:0.75"},
+    {FX_DUCKER, "", "Kick Pocket", "1:15 2:1 3:20 4:135 5:1 m:1"},
+    {FX_DUCKER, "", "Quarter Pump", "1:25 2:2 3:18 5:3 9:1 10:12 11:-0.35 m:1"},
+    {FX_DUCKER, "", "Soft Sidestep", "1:6 2:3 3:25 4:250 5:2 m:1"},
+    {FX_TAPE_DELAY, "", "Dark Stereo", "2:9 3:11 4:1 5:0.49 6:0.57 7:0.23 8:160 9:3600 10:0.32 m:0.33"},
+    {FX_TAPE_DELAY, "", "Crossed Tape", "2:9 3:11 4:1 5:0.67 6:0.62 7:0.34 8:115 9:4100 10:0.38 11:1 m:0.38"},
+    {FX_TAPE_DELAY, "", "Loose Slap", "0:94 1:128 4:0 5:0.21 6:0.26 7:0.16 8:210 9:5800 10:0.29 m:0.31"},
 // @@GENERATED-PRESETS@@
     {FX_REVERB, "", "Crumble", "0:0.57 1:0 2:0.795 3:0.575 4:0.725 5:0.93 m:0.85"},
     {FX_REVERB, "", "Faux Delay", "0:1 1:0 2:0 3:0.17 4:0.71 5:0 m:0.715"},

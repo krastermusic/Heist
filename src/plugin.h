@@ -11,7 +11,7 @@
 #define PLUG_VENDOR "Heist"
 #define HEIST_VER_MAJOR 11
 #define HEIST_VER_MINOR 28
-#define HEIST_MAC_BUILD 18
+#define HEIST_MAC_BUILD 23
 #define HEIST_STRINGIFY_DETAIL(x) #x
 #define HEIST_STRINGIFY(x) HEIST_STRINGIFY_DETAIL(x)
 #define HEIST_BASE_VERSION HEIST_STRINGIFY(HEIST_VER_MAJOR) "." HEIST_STRINGIFY(HEIST_VER_MINOR)
@@ -349,7 +349,7 @@ struct Plugin {
   Str status;                // last message for the GUI status line
   double statusTime = 0;
 
-  void init();
+  void init(bool createEditor = true);
   void setParam(int i, float v);
   void applyParams();
   // every effect chain (layers, pads, engines, auxes, master) - for saving, rate changes and freeing

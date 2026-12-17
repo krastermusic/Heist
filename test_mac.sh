@@ -4,6 +4,8 @@ cd "$(dirname "$0")"
 ./build_mac.sh
 clang++ -O2 -arch arm64 -std=c++17 tools/check_percussion.cpp src/percussion.cpp -o build/mac/check_percussion
 build/mac/check_percussion
+clang++ -O2 -arch arm64 -std=c++17 tools/check_rhythm_fx.cpp src/base.cpp src/fx.cpp src/fxdev.cpp src/filter.cpp -o build/mac/check_rhythm_fx
+build/mac/check_rhythm_fx
 clang++ -arch arm64 -std=c++17 -Ithird_party/clap/include -Ithird_party/vst3 tools/smoke_mac.mm -framework Cocoa -o build/mac/smoke
 testdir=$(mktemp -d "$PWD/build/mac/test.XXXXXX")
 trap 'rm -rf "$testdir"' EXIT

@@ -621,6 +621,7 @@ void Engine::patternRestart() {
 
 void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mods, int key, int onlyLayer, bool linked) {
   if (pad < 0 || pad >= kPads) return;
+  duckHits |= uint64_t(1) << pad;  // Empty or muted pads can be used as ghost triggers.
   Pad& pd = pads[pad];
   pd.flash = 1.f;
   // played by hand while the transport runs: remembered for recording (9.97: in the last half step of the pre-roll too - a
@@ -1192,6 +1193,8 @@ void Engine::render(MixBus& bus, int off, int n) {
     }
   }
 
+  if (duckHits && bus.duckCapture) bus.triggers.hit(index, off, duckHits);
+  duckHits = 0;
   memset(lused, 0, sizeof(lused));
   memset(pused, 0, sizeof(pused));
   if (!bankShared) {   // a stand-alone engine runs its own slots (the plug-in runs the global ones)
@@ -1665,6 +1668,12 @@ void MixBus::clear() {
     if (subUsed >> k & 1) memset(sub[k], 0, sizeof(sub[k]));
   subUsed = 0;
 }
+void MixBus::startTriggers(int n) {
+  const bool needed = FxTriggersNeeded();
+  if (needed && !duckCapture) triggers = {};
+  duckCapture = needed;
+  if (needed) triggers.begin(n);
+}
 
 void BusAdd(MixBus& b, int out, int off, const float* L, const float* R, int n, float* parentL, float* parentR) {
   float *dL, *dR;
@@ -1684,7 +1693,8 @@ void BusAdd(MixBus& b, int out, int off, const float* L, const float* R, int n, 
 void Engine::runChannel(float* L, float* R, int n, FxChain& fx, ChanRun& run, float gain, float pan, bool muted, const float* send,
                         int out, MixBus& b, int off, float* parentL, float* parentR, bool layer) {
   (void)layer;
-  fx.process(L, R, n, fxTempo, scratch, &b.followPrevious);
+  const double beat = b.fxBeat >= 0 ? b.fxBeat + off * fxTempo / (60.0 * sr) : -1;
+  fx.process(L, R, n, fxTempo, scratch, &b.followPrevious, b.duckCapture ? &b.triggers : nullptr, off, beat);
   float bl, br;
   BalancePan(Clamp(pan, -1.f, 1.f), &bl, &br);
   float tl = muted ? 0.f : gain * bl, tr = muted ? 0.f : gain * br;
@@ -1728,6 +1738,8 @@ void Engine::render(float* outL, float* outR, int n) {
   for (int pos = 0; pos < n;) {
     int c = Min(kMixChunk, n - pos);
     ownBus->clear();
+    ownBus->startTriggers(c);
+    ownBus->fxBeat = beatNow;
     render(*ownBus, 0, c);
     float pl = peak[0], pr = peak[1];
     for (int i = 0; i < c; i++) {
@@ -1745,6 +1757,12 @@ void Engine::render(float* outL, float* outR, int n) {
     ownBus->followNow.capture(FxNoiseSource::engine(index), ownBus->engIn[index][0], ownBus->engIn[index][1], c, 1.f);
     ownBus->followNow.capture(FxNoiseSource::Main, outL + pos, outR + pos, c, 1.f);
     ownBus->followPrevious = ownBus->followNow;
+    if (ownBus->duckCapture) {
+      ownBus->triggers.capture(0, outL + pos, outR + pos, c);
+      for (int k = 0; k < kSubOuts; ++k)
+        if (ownBus->subUsed >> k & 1) ownBus->triggers.capture(k + 1, ownBus->sub[k][0], ownBus->sub[k][1], c);
+      ownBus->triggers.advance(c);
+    }
     pos += c;
   }
 }

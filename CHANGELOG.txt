@@ -1,6 +1,22 @@
 Heist - changelog
 =================
 
+11.28-macos.23  (17 December 2026)
+
+- Added native macOS AUv2 with the full Heist editor, stereo master plus 31 stereo auxiliary outputs,
+  sidechain input, host transport sync, parameter automation and project-state recall.
+- Fixed AUv2 discovery and loading in Ableton Live by registering the instrument as Heist Audio: Heist
+  and handling the bus and stream-format queries Live uses during setup.
+- FX > Trance Gate: Vanguard-inspired, stereo 16-step gating with independent left and right patterns,
+  tempo-synced note divisions, contour and mix.
+- Dynamics > Ducker: a triggered volume envelope with five recovery shapes, adjustable bend, attack
+  and hold, and free or tempo-synced release. Trigger it from a pad, an engine, an output or the
+  host sidechain. Empty or muted pads can act as ghost triggers.
+- FX > Stereo Tape Delay: Space Echo-inspired tape wobble, saturation, low and high cuts, independent
+  left and right time and feedback, sync/free timing and ping-pong routing.
+- Added factory presets for all three devices. Device settings are saved with FX presets, chains,
+  kits and projects.
+
 11.28  (13 December 2026)
 
 - HEIST and HEIST Dark, effects: the knobs show their value as a dark fill on the knob with a small dot at the value

@@ -88,7 +88,7 @@ void LoadFxUserDefaults() {
   }
 }
 
-void Plugin::init() {
+void Plugin::init(bool createEditor) {
   LoadFxUserDefaults();
   for (int e = 0; e < kEngines; e++) { engs[e].peers = engs; engs[e].myIndex = e; }   // 9.25: global choke groups
   for (int k = 0; k < kMaps; k++) mapSent[k] = -1;
@@ -137,7 +137,7 @@ void Plugin::init() {
     Vec<u8> buf;   // Tools > Save as default preset: every new instance starts from it (a host session then loads its own)
     if (!st.defaultPreset.empty() && ReadWholeFile(st.defaultPreset.c(), buf)) { buf.push(0); load((const char*)buf.d, LOAD_RESET); }
   }
-  editor = CreateEditor(this);
+  if (createEditor) editor = CreateEditor(this);
   ready = true;
 }
 
@@ -212,6 +212,7 @@ template <class F> void Plugin::forEachChain(F f) {
 // of the same thing are the same sample for sample)
 void Plugin::freshRuns() {
   bus->followPrevious = {};
+  bus->duckCapture = false;
   forEachChain([&](FxChain& c) {
     for (int k = 0; k < FxChain::kSlots; k++) {
       FxSlot& sl = c.s[k];
@@ -2741,6 +2742,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
   if (AtomicLoad(&panicFx)) {   // 9.97: Panic - delays and reverbs stop ringing too ("stop all playing audio")
     AtomicStore(&panicFx, 0);
     bus->followPrevious = {};
+    bus->duckCapture = false;
     forEachChain([&](FxChain& c) { for (int k = 0; k < FxChain::kSlots; k++) if (FxDsp* d = AtomicLoad(&c.s[k].dsp)) d->reset(); });
   }
   // denormals off for this thread (flush-to-zero + denormals-are-zero)
@@ -3189,6 +3191,13 @@ void Plugin::processBlock(float** in, float** out, int n) {
   int chunk0 = 0;
   bus->clear();
   while (pos < n) {
+    if (pos == chunk0) {
+      const int frames = Min(kMixChunk, n - pos);
+      bus->startTriggers(frames);
+      bus->fxBeat = running ? beat0 + pos / spb : -1;
+      if (bus->duckCapture && pos < kSmpMax)
+        bus->triggers.capture(FxTriggerHistory::Outputs, smpIn[0] + pos, smpIn[1] + pos, Min(frames, kSmpMax - pos));
+    }
     while (ev_i < nev && evs[ev_i].delta <= pos) {
       Ev& ev = evs[ev_i++];
       int type = ev.st & 0xF0, ch = ev.st & 0x0F;

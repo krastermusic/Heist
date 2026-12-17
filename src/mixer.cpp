@@ -49,6 +49,7 @@ static void AddToRamp(float* dL, float* dR, const float* L, const float* R, int 
 void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tempo) {
   float* L = tmp;
   float* R = tmp + kMixChunk;
+  const auto* triggers = b.duckCapture ? &b.triggers : nullptr;
   // engine channels
   bool engSolo = false, auxSolo = false;
   for (int e = 0; e < kEngines; e++) engSolo |= ech[e].solo != 0;
@@ -61,7 +62,7 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
     const float* xm = c.run.xm;   // TransMod of the engine (9.14)
     float g = muted ? 0.f : FaderGain(xm[XP_LEVEL] != 0 ? XFaderDb(c.level, xm[XP_LEVEL], 2.f) : c.level);
     if (g > 0) b.followNow.capture(FxNoiseSource::engine(e), L, R, n, g);
-    c.fx.process(L, R, n, tempo, scratch, &b.followPrevious);
+    c.fx.process(L, R, n, tempo, scratch, &b.followPrevious, triggers, 0, b.fxBeat);
     float snd[kAuxes];
     float snd0[kAuxes];
     for (int s = 0; s < kAuxes; s++) {
@@ -83,7 +84,7 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
     GlobalChan& c = aux[a];
     memcpy(L, b.aux[a][0], n * sizeof(float));
     memcpy(R, b.aux[a][1], n * sizeof(float));
-    c.fx.process(L, R, n, tempo, scratch, &b.followPrevious);
+    c.fx.process(L, R, n, tempo, scratch, &b.followPrevious, triggers, 0, b.fxBeat);
     bool muted = c.mute || (auxSolo && !c.solo);
     float g = muted ? 0.f : FaderGain(c.run.xm[XP_LEVEL] != 0 ? XFaderDb(c.level, c.run.xm[XP_LEVEL], 2.f) : c.level);   // (10.8: TransMod)
     Gain(L, R, n, c.run, g, g);
@@ -97,7 +98,13 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
   float g = FaderGain(master.run.xm[XP_LEVEL] != 0 ? XFaderDb(master.level, master.run.xm[XP_LEVEL], 2.f) : master.level);   // (10.8: TransMod)
   // Read before the destination effects to avoid feeding the main's own hiss back into its detector.
   if (g > 0) b.followNow.capture(FxNoiseSource::Main, L, R, n, g);
-  master.fx.process(L, R, n, tempo, scratch, &b.followPrevious);
+  if (b.duckCapture) {
+    b.triggers.capture(0, L, R, n, g); // Main is tapped before Master FX to avoid detector feedback.
+    for (int k = 0; k < kSubOuts; ++k)
+      if (b.subUsed >> k & 1) b.triggers.capture(k + 1, b.sub[k][0], b.sub[k][1], n);
+  }
+  master.fx.process(L, R, n, tempo, scratch, &b.followPrevious, triggers, 0, b.fxBeat);
+  if (b.duckCapture) b.triggers.advance(n);
   b.followPrevious = b.followNow;
   Gain(L, R, n, master.run, g, g);
   if (nOut > 0 && out[0]) memcpy(out[0] + off, L, n * sizeof(float));

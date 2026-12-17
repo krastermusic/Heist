@@ -32,6 +32,7 @@ struct ChanRun { float gl = 1, gr = 1; float meter[2] = {0, 0}; bool init = fals
                };   // disp, gframe, hold: GUI only (hold = peak-hold level, holdT = when)
 // everything below the engine channel sums into these (one block piece at a time)
 static const int kMixChunk = 64;   // 9.64: was 256 - the Global Mixer's modulated Level / Pan / sends moved in 256-sample segments
+static_assert(kMixChunk <= FxTriggerHistory::Delay, "FX lookback must cover a full mixer chunk");
 static const int kModBlock = 32;   // 9.61: the most samples between two modulation / live-knob updates
 static const int kMaxEngines = FxNoiseSource::kEngines;
 struct MixBus {
@@ -40,9 +41,13 @@ struct MixBus {
   float sub[kSubOuts][2][kMixChunk];
   float master[2][kMixChunk];
   FxFollowLevels followNow, followPrevious;  // all followers read the previous mixer chunk, independent of channel order
+  FxTriggerHistory triggers;
+  bool duckCapture = false;
+  double fxBeat = -1;
   u32 subUsed = 0;
   int auxPre[kAuxes] = {0, 0, 0, 0};   // the Aux's "Pre" button (sends taken before the fader)
   void clear();
+  void startTriggers(int n);
 };
 // mix one stereo block into a routing target
 void BusAdd(MixBus& b, int out, int off, const float* L, const float* R, int n, float* parentL, float* parentR);
@@ -378,6 +383,7 @@ struct Engine {
   const unsigned char* srcBip = nullptr;   // per source: 1 = bipolar (set by the plug-in)
   float midiMod = 0, midiBend = 0, midiPres = 0;   // its MIDI channel's mod wheel, pitch bend, pressure
   double beatNow = -1;             // transport position (beats), -1 stopped
+  uint64_t duckHits = 0;
   double countBeat = 1;            // 9.97: the last half step of the pre-roll, recording: where it is (<= 0, 0 = the downbeat); else 1
   // played hits (MIDI and pad clicks) for pattern recording: a ring the plug-in reads after each block
   struct RecHit { double beat; int pad, vel; int pitch = -999; };   // 9.24: pitch: Chromatic pads (semitones), -999 none

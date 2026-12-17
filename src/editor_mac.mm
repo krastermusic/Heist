@@ -3,6 +3,9 @@
 #define Pattern QDPatternLegacy
 #define FontInfo QDFontInfoLegacy
 #import <Cocoa/Cocoa.h>
+#if defined(HEIST_AU_EDITOR)
+#import <AudioToolbox/AUCocoaUIView.h>
+#endif
 #undef Rect
 #undef Pattern
 #undef FontInfo
@@ -522,6 +525,61 @@ struct MacEditor : Editor {
   if (!used) [super keyDown:ev];
 }
 @end
+#if defined(HEIST_AU_EDITOR)
+// AUv2 hosts discover a Cocoa editor through a small factory object. The
+// shared MacEditor is embedded into a container so the same editor used by
+// VST3/CLAP is presented by Audio Units as well.
+extern "C" bool HeistAUOpenEditor(AudioUnit, void*, void (*)(void*, int, int));
+extern "C" void HeistAUCloseEditor(AudioUnit, void*);
+extern "C" void HeistAUIdleEditor(AudioUnit, void*);
+@interface HeistAUViewContainer : NSView {
+  AudioUnit _unit;
+  NSTimer* _timer;
+}
+- (BOOL)attachUnit:(AudioUnit)unit;
+@end
+@implementation HeistAUViewContainer
+- (BOOL)attachUnit:(AudioUnit)unit {
+  if (!HeistAUOpenEditor(unit, self, [](void* owner, int w, int h) {
+    [(NSView*)owner setFrameSize:NSMakeSize(w, h)];
+  })) return NO;
+  _unit = unit;
+  return YES;
+}
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  [_timer invalidate];
+  _timer = nil;
+  if (self.window && _unit) {
+    // The timer does not own the view. Invalidate it on detach and dealloc.
+    void* owner = self;
+    AudioUnit unit = _unit;
+    _timer = [NSTimer timerWithTimeInterval:1.0 / 30.0 repeats:YES block:^(NSTimer*) {
+      HeistAUIdleEditor(unit, owner);
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_timer forMode:NSRunLoopCommonModes];
+  }
+}
+- (void)dealloc {
+  [_timer invalidate];
+  if (_unit) HeistAUCloseEditor(_unit, self);
+  [super dealloc];
+}
+@end
+
+@interface HeistAUCocoaViewFactory : NSObject <AUCocoaUIBase>
+@end
+@implementation HeistAUCocoaViewFactory
+- (unsigned)interfaceVersion { return 0; }
+- (NSView*)uiViewForAudioUnit:(AudioUnit)audioUnit withSize:(NSSize)preferredSize {
+  if (preferredSize.width < 100) preferredSize.width = 1100;
+  if (preferredSize.height < 100) preferredSize.height = 700;
+  HeistAUViewContainer* container = [[[HeistAUViewContainer alloc] initWithFrame:NSMakeRect(0, 0, preferredSize.width, preferredSize.height)] autorelease];
+  return [container attachUnit:audioUnit] ? container : nil;
+}
+@end
+#endif
+
 Editor* CreateEditor(Plugin* p) { return new MacEditor(p); }
 
 bool MacShowEditor(Editor* editor, bool show) {

@@ -1612,6 +1612,28 @@ int main(int argc, char** argv) {
     FxSetType(fetSlot, FX_NONE, p->sr, p->E().fxGy, AtomicLoad(&p->E().epoch));
     fprintf(stderr, "FET Compressor gain reduction and Ratio menu passed with separate hit areas\n");
 
+    auto placeFx = [&](int type) {
+      FxSetType(fetSlot, type, p->sr, p->E().fxGy, AtomicLoad(&p->E().epoch));
+      a.firstFrame = true;
+      move(800, 170);
+    };
+    placeFx(FX_TRANCEGATE);
+    const unsigned beforeGate = (unsigned)fetSlot.p[3];
+    move(570, 153);
+    assert(strstr(a.hint.c(), "step 1"));
+    click(570, 153);
+    assert((unsigned)fetSlot.p[3] == (beforeGate ^ 1));
+    placeFx(FX_DUCKER);
+    move(461, 150);
+    assert(strstr(a.hint.c(), "Trigger source"));
+    placeFx(FX_TAPE_DELAY);
+    click(458, 204);
+    assert(fetSlot.p[4] == 0.f);
+    move(504, 155);
+    assert(strstr(a.hint.c(), "Right echo time in milliseconds"));
+    placeFx(FX_NONE);
+    fprintf(stderr, "Trance Gate pattern, Ducker source, and Tape Delay free-time controls passed\n");
+
     a.rightTab = 1;
     move(800, 170);
     click(337, 163);

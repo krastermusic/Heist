@@ -18191,9 +18191,11 @@ void App::drawFxView(const Strip& st) {
     for (int i = 0; i < d.nParams; i++) {
       const FxParamDef* pd = &d.p[i];
       if (pd->x < 0) continue;
+      if (sl.type == FX_DUCKER && i == 6 && sl.p[0] < FxTriggerHistory::Output) continue;
       int pi = i;
       const FxParamDef* lay = pd;   // (where it sits: the note knob's place, also for the ms knob that stands in for it)
       if (d.syncP >= 0 && i == d.noteP && !sync) { pd = &d.p[(int)d.msP]; pi = d.msP; }   // Sync off: the time knob is in ms
+      if (sl.type == FX_TAPE_DELAY && i == 3 && !sync) { pd = &d.p[1]; pi = 1; }
       int cx = x + lay->x, cy = SY + lay->y;
       u32 pid = sid + 10 + i;
       if (pd->kind == FK_BOOL) {   // (9.75: 20 px tall, its own width, as designed)
@@ -18357,7 +18359,76 @@ void App::drawFxView(const Strip& st) {
     }
     // displays
     FxDsp* dsp = AtomicLoad(&sl.dsp);
-    if (sl.type == FX_LOFI || sl.type == FX_FET1176) {
+    if (sl.type == FX_TRANCEGATE) {
+      const bool stereo = sl.p[2] >= .5f;
+      const int play = dsp && sl.active && ch.power ? AtomicLoad(&dsp->displayStep) : -1;
+      const Rect panel(x + 154, SY + 36, 248, stereo ? 94 : 64);
+      cv.rrect(panel, 4, Col.waveBg);
+      cv.rrectStroke(panel, 4, 1, Col.line);
+      for (int row = 0; row < (stereo ? 2 : 1); ++row) {
+        const int y = panel.y + 13 + row * 34;
+        cv.textBox(FONT_CAP, Rect(panel.x + 4, y, 19, 22), stereo ? (row ? "R" : "L") : "M", InkOn(Col.waveBg));
+        unsigned mask = (unsigned)lroundf(Clamp(sl.p[3 + row], 0.f, 65535.f));
+        for (int step = 0; step < 16; ++step) {
+          const Rect cell(panel.x + 22 + step * 14, y, 12, 22);
+          const bool on = (mask >> step) & 1;
+          if (btn(sid + 200 + row * 16 + step, cell, "", on)) mask ^= 1u << step;
+          if (step == play) cv.fill(Rect(cell.x + 1, cell.b() + 2, cell.w - 2, 2), Col.accent);
+          if (ui.mouseIn(cell)) hint = Str::fmt("%s step %d: %s", stereo ? (row ? "Right" : "Left") : "Mono", step + 1, on ? "Open" : "Closed").c();
+        }
+        sl.p[3 + row] = (float)mask;
+      }
+      if (play >= 0) meterMovingNext = true;
+      cv.textBox(FONT_SMALL, Rect(panel.x, panel.b() + 5, panel.w, 16), "16-step pattern  •  click to toggle", Col.caption, ALIGN_CENTER);
+    } else if (sl.type == FX_DUCKER) {
+      const char* const sourceNames[] = {"Pad", "Engine", "Output", "Sidechain"};
+      int source = Clamp((int)lroundf(sl.p[0]), 0, 3);
+      const Rect sourceBox(x + 42, SY + 47, 76, 20);
+      const int picked = dropdown(sid + 33, sourceBox, sourceNames[source], sourceNames, 4);
+      if (picked >= 0) { source = picked; sl.p[0] = (float)picked; }
+      if (ui.mouseIn(sourceBox)) hint = "Trigger source: pad or engine hits, an output bus, or the host sidechain";
+      const char* choices[64];
+      char labels[64][16];
+      auto choice = [&](int id, Rect where, int current, int count) {
+        for (int i = 0; i < count; ++i) choices[i] = labels[i];
+        return dropdown(sid + id, where, labels[current], choices, count);
+      };
+      int selection = Clamp((int)lroundf(sl.p[8]), 0, 2047);
+      if (source <= FxTriggerHistory::EngineHit) {
+        for (int i = 0; i < 8; ++i) snprintf(labels[i], sizeof labels[i], "Engine %d", i + 1);
+        const int engine = choice(34, Rect(x + 124, SY + 47, 76, 20), Clamp((int)sl.p[7], 0, 7), 8);
+        if (engine >= 0) sl.p[7] = (float)engine;
+        if (source == FxTriggerHistory::PadHit) {
+          for (int i = 0; i < 64; ++i) snprintf(labels[i], sizeof labels[i], "Pad %c%d", 'A' + i / 16, 1 + i % 16);
+          const int pad = choice(35, Rect(x + 206, SY + 47, 63, 20), selection & 63, 64);
+          if (pad >= 0) sl.p[8] = (float)((selection & ~63) | pad);
+        }
+      } else if (source == FxTriggerHistory::Output) {
+        snprintf(labels[0], sizeof labels[0], "Master");
+        for (int i = 1; i < FxTriggerHistory::Outputs; ++i) snprintf(labels[i], sizeof labels[i], "Out %d", i);
+        const int output = choice(36, Rect(x + 124, SY + 47, 84, 20), selection >> 6, FxTriggerHistory::Outputs);
+        if (output >= 0) sl.p[8] = (float)((output << 6) | (selection & 63));
+      }
+      const Rect graph(x + 362, SY + 82, 145, 57);
+      const u32 ink = InkOn(Col.waveBg);
+      cv.rrect(graph, 4, Col.waveBg);
+      cv.rrectStroke(graph, 4, 1, Col.line);
+      const float depth = 1 - DbToGain(-sl.p[1]);
+      const int shape = Clamp((int)lroundf(sl.p[5]), 0, 4);
+      const float top = float(graph.y + 8);
+      const float down = depth * (graph.h - 16);
+      cv.line(graph.x + 8, top, graph.x + 18, top + down, 1.5f, Col.accent);
+      cv.line(graph.x + 18, top + down, graph.x + 31, top + down, 1.5f, Col.accent);
+      for (int i = 0; i < 32; ++i) {
+        const float u = i / 32.f, v = (i + 1) / 32.f;
+        cv.line(graph.x + 31 + (graph.w - 39) * u, top + down * (1 - FxDuckCurve(shape, FxDuckBend(u, sl.p[11]))),
+                graph.x + 31 + (graph.w - 39) * v, top + down * (1 - FxDuckCurve(shape, FxDuckBend(v, sl.p[11]))), 1.5f, Col.accent);
+      }
+      const float gr = dsp && sl.active && ch.power ? dsp->readReduction() : 0.f;
+      cv.textBox(FONT_SMALL, Rect(graph.x, graph.b() + 3, graph.w, 16), Str::fmt("Reduction  %.1f dB", gr).c(), ink, ALIGN_CENTER);
+      if (gr > .01f) meterMovingNext = true;
+      if (ui.mouseIn(graph)) hint = "Volume envelope preview: Attack, Hold, and shaped Release";
+    } else if (sl.type == FX_LOFI || sl.type == FX_FET1176) {
       const Rect meter = sl.type == FX_LOFI ? Rect(x + 650, SY + 157, 111, 35)
                                             : Rect(x + d.gx, SY + d.gy, d.gw, d.gh);
       const float reduction = dsp && sl.active && ch.power ? dsp->readReduction() : 0.f;

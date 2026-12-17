@@ -29,7 +29,15 @@ for name_with_extension in "${bundles[@]}"; do
   source_bundle="$bundle_dir/$name_with_extension"
   source_plist="$source_bundle/Contents/Info.plist"
   /usr/bin/codesign --verify --strict "$source_bundle"
-  [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$source_plist") == "$version" ]]
+  bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$source_plist")
+  if [[ "$name_with_extension" == Heist.component ]]; then
+    [[ "$bundle_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    IFS=. read -r au_major au_minor au_build <<< "$bundle_version"
+    [[ "$au_minor" -lt 256 && "$au_build" -lt 256 ]]
+    [[ $(/usr/libexec/PlistBuddy -c 'Print :AudioComponents:0:version' "$source_plist") == "$(( (au_major << 16) | (au_minor << 8) | au_build ))" ]]
+  else
+    [[ "$bundle_version" == "$version" ]]
+  fi
   staged_bundle="$staging/$name_with_extension"
   # Stage only release files and leave build-machine xattrs and ACLs behind.
   /usr/bin/ditto --norsrc --noextattr --noacl "$source_bundle" "$staged_bundle"
@@ -38,6 +46,7 @@ for name_with_extension in "${bundles[@]}"; do
 done
 
 /usr/bin/install -m 0644 "$install_notes" "$staging/Install.txt"
+/usr/bin/install -m 0644 "$root/CHANGELOG.txt" "$staging/CHANGELOG.txt"
 /usr/bin/install -m 0644 "$root/LICENSE" "$staging/LICENSE.txt"
 /usr/bin/install -m 0644 "$root/FONT_LICENSE.txt" "$staging/FONT_LICENSE.txt"
 /usr/bin/install -m 0644 "$root/third_party/clap/LICENSE" "$staging/CLAP-LICENSE.txt"
