@@ -1,5 +1,150 @@
+11.28.52 (macOS)
+- Add 50–90% UI scaling options in Preferences for smaller plugin windows.
+
+11.28.51 (macOS)
+- Add an optional Paint mode to Melody and Chord graph lanes. Drag across notes to set their graph values.
+- Make Melody and Chord graph markers thicker and clearer.
+- Start newly selected engines in Step and Drum browser modes, remembering each engine's settings on return.
+- Improve adjustment of the Longer and Shorter knobs in Melody Ideas.
+
+11.28.50 (macOS)
+- Disable selected-note Scale Quantize when no editable notes are selected and mark Entire pattern as the default.
+- Split Melody Ideas length variation into independent Longer and Shorter amounts.
+
+11.28.49 (macOS)
+- Add Save Instrument As to store a pad's sound and melodic setup without replacing pattern notes.
+
+11.28.48 (macOS)
+- Add the selectable HiFi skin with brushed aluminium surfaces, graphite controls and amber indicators.
+
+11.28.47 (macOS)
+- Rework Studio with warm console surfaces, metal knob collars and deeper section borders.
+- Add editable key, scale and Mono/Poly to Melody Ideas. Mono generation avoids overlapping drawn notes.
+- Separate Ideas titles and knob captions across skins.
+
+11.28.46 (macOS)
+- Add Synthwave, a selectable purple hardware-inspired skin with cyan waveforms, magenta steps and amber playheads.
+
+11.28.45 (macOS)
+- Refine Studio with warm greige surfaces, shaded controls and clear engine Mute, Power and Solo buttons.
+- Add Spectrum, a charcoal skin with cool accents, coloured events and shaded controls.
+
+11.28.44 (macOS)
+- Give Studio its own Barlow Condensed typography and shaded, tick-marked knobs.
+- Keep chord roll rate and count independent of the existing sequence, and show the planned roll duration.
+
+11.28.43 (macOS)
+- Improve Studio accent contrast and fill the chord sequence strip with short sequences.
+
+11.28.42 (macOS)
+- Add Studio skin with warm paper tones, burgundy accents and dedicated knob styling.
+- Strengthen Ideas headings and sections in chord and melody views. Distinguish rests with hatching.
+- Fix long knob drags in floating panels and enforce short, consistent chord audition releases.
+
+11.28.41 (macOS)
+- Redesign Chord Ideas with distinct sequence and generation sections, draggable blocks, per-block lengths and a total duration readout.
+- Add shared rates up to 16 bars and visible generation knobs. Fix Ideas drag input and insert chords/rests after the selection.
+- Start empty scale-degree sequences on the tonic. Applying a longer sequence extends the pattern when it fits the 128-step limit.
+
+11.28.40 (macOS)
+- Add draggable controls to Ideas and key/scale selectors to chord generation.
+- Audition the current voiced chord sequence, including bass and voice leading. Shared voicing changes update the sequence.
+
+11.28.39 (macOS)
+- Add Absolute/Relative multi-edit for All Pads and All Layers, including mixer edits. Continuous controls preserve differences in Relative mode; switches and menus still copy.
+
+11.28.38 (macOS)
+- Chord Ideas: roll a chosen number of chords, re-roll unlocked blocks or a single chord, and edit roots, degrees, octaves and per-block voicing.
+- Scale-degree blocks follow the selected key and scale. Separate movement and voicing variation amounts.
+
 Heist - changelog
 =================
+
+11.28-macos.37  (17 December 2026)
+
+- Reorganized Melody and Chord controls, with selection and grouped transpose arrows.
+- Chord voicing opens in a shared popover. Fold and Scale Lock are removed from the header.
+- Ideas follows the active editor, with a Melody Generate window and variation amounts.
+- Chord Ideas adds an editable progression of chord and rest blocks, locking, regeneration and audition.
+- Generator settings and chord sequences are saved with the pattern.
+
+11.28-macos.36  (17 December 2026)
+
+- Melody and Chord graph lanes start collapsed.
+- Melody Scale Quantize moves selected notes or the entire pattern to the chosen key and scale.
+- Piano keys have clearer contrast, support held mouse audition, and illuminate for incoming MIDI.
+- Pitch zoom can show more octaves.
+
+11.28-macos.35  (17 December 2026)
+
+- Sound Mix Pad Envelope now has A/D/H/S/R and attack, decay and release curves.
+  It is bypassed by default and shapes the combined sample and synth voices.
+- Synth envelopes retain their own parameters and use the shared vertical fader style.
+- Slice editor ZC snaps slice boundaries to nearby zero crossings. Locked markers stay in place.
+- Rebuild Pattern clears the current pattern and regenerates it from the current slices.
+
+11.28-macos.34  (17 December 2026)
+
+- Sound Mix sample amp and free envelopes use the sample editor's vertical faders and curve controls.
+- Synth amplitude, fast and slow envelopes use skin-aware vertical faders while retaining their own parameters.
+- Group sample envelope, zero-crossing and crossfade controls outside the navigator.
+
+11.28-macos.33  (17 December 2026)
+
+- Add a collapse control and the Step graph shape menu to the Melody and Chord graph lane.
+
+11.28-macos.32  (17 December 2026)
+
+- Put the parameter selector directly on the Melody and Chord graph lane.
+
+11.28-macos.31  (17 December 2026)
+
+- Keep layer editor space stable during pattern resizing and retain fixed mixer layouts.
+- Add a single graph lane to Melody and Chord with editable note values.
+- Place Drum and Melodic beside Load, start new instances in Drum, and enable All Pad Edit after melodic import.
+- Double-click a chord tone in Melody to expand that chord. Rebuild Chords restores original voicings.
+- Add sample amp and free envelope views to Sound Mix and draggable synth envelope handles.
+- Route macOS Control-click to the context menu input.
+
+11.28-macos.30  (17 December 2026)
+
+- Normalize macOS swipe directions and apply Reverse scroll direction throughout the editor, including controls and navigation.
+
+11.28-macos.29  (17 December 2026)
+
+- Added a ZC switch on the sampler waveform toolbar to snap sample and loop markers to nearby zero crossings.
+
+11.28-macos.28  (17 December 2026)
+
+- Chord-mode piano-roll entry keeps the clicked note and octave instead of snapping every new chord to one selected degree.
+- Restored an explicit Single Key toggle for chord MIDI input and recording.
+- Compressed the Melody/Chord header and kept the pad-layer controls attached to the pattern/editor divider when resized.
+- Command-Z and Shift-Command-Z are consumed by the pattern editor for Undo/Redo instead of being passed to the host.
+- Added a one-shot Legato edit for selected melodic notes: each note extends to the next note start without moving it.
+
+11.28-macos.27  (17 December 2026)
+
+- Added an X overlay switch beside A/F in Sound > Samples to show loop crossfading directly on the waveform.
+- Drag the top crossfade handle to change X-Fade length or the curve node to change Curve.
+- The overlay follows the existing forward/reverse loop points, offsets and available crossfade audio in every skin.
+
+11.28-macos.26  (17 December 2026)
+
+- MIDI Keys explicitly controls chromatic input and recording and retains its state across editor views.
+- Single-key chord playback and recording use the same voicing. Chord playback preserves every tone when Melody uses Mono or Legato.
+- Record uses a neutral inactive button and a bright active state. Input Quantize sits beneath Record with straight and triplet divisions from 1/4 to 1/64.
+- Input quantization applies to drum timing and melodic/chord start and end times. The chosen grid saves with the project.
+- Count-in sounds and displays its progress. Internal playback waits for the count, while host playback stays synchronized and recording starts after the count.
+- Step, Melody and Chord share fixed tabs and input controls. Arp power and settings form one connected control, and Drag Edit enable sits beneath its selector.
+- The pattern/sound divider supports gradual resizing and saves its position. Shared controls and editor bounds stay in place across modes.
+
+11.28-macos.25  (17 December 2026)
+
+- One persistent arpeggiator per engine processes held MIDI keys and melodic or chord patterns on the same clock.
+- Chord mode separates Free Chord from Scale Degree. Scale Degree derives the voicing from the selected scale.
+- Switching to Melody shows the chord's individual tones. Edit Chord Tones creates a separate editable expansion.
+- Fixed drum/pad MIDI capture at transport start and added live MIDI recording into Melody and Chord patterns.
+- Moved X2 beside the pattern step count and Round Bar beside the slicer's Bars and Beats fields.
 
 11.28-macos.23  (17 December 2026)
 

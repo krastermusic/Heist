@@ -1,0 +1,358 @@
+@@01|GETTING STARTED|The instrument
+Heist is a multi-engine drum sampler, sequencer and percussion synthesizer. A pad can play samples, a synth patch, or both. Each engine has its own kit, patterns and mixer settings. Step, Melody and Chord are views of a pattern, so you can combine rhythmic and pitched material.
+# The main areas
+The top strip selects one of eight engines and provides transport and global commands. The Browser on the left locates sounds and presets. Pads select and audition sounds. The main Pattern area contains the sequencer. the Sound editor below it controls the selected pad and layer.
+Layer Mixer, Pad Mixer and Global Mixer expose different stages of the signal path. Scenes capture combinations of patterns for performance. Song arranges patterns and scenes on a timeline. Mapping shows MIDI and host mappings. TransMod opens modulation sources and assignments.
+# Your first beat
+1. Select Engine 1 and a pad in Bank A. Open Browser and locate a kick sample.
+2. Select Drum and load the sample. Repeat for a snare and hi-hat on other pads.
+3. In Pattern, choose Step, set the length and click cells to place hits. Start playback with the transport.
+4. Select a hit or pad and adjust velocity, sound or mixer level. Save the kit or your host project.
+> A new instance starts in Drum mode. The exact appearance varies with skin and window size.
+# Transport
+Use Play and Stop for the internal sequencer, or follow the host transport when synchronized. Record arms live capture. Swing and tempo controls affect the rhythmic feel. Check whether Song playback is active before recording a pattern.
+@@02|GETTING STARTED|Install and open
+# macOS formats
+The Universal build supports Apple Silicon and Intel. VST3, CLAP and native AUv2 are separate bundles. Use a host that supports the format you choose. Ableton Live supports VST3 and AUv2. use VST3 when you need MIDI output from Heist.
+# Install
+Unzip the release and copy whole bundles into the appropriate folder. User locations are ~/Library/Audio/Plug-Ins/VST3/, ~/Library/Audio/Plug-Ins/CLAP/ and ~/Library/Audio/Plug-Ins/Components/. A system-wide AU can also be installed in /Library/Audio/Plug-Ins/Components/.
+Restart or rescan the host if needed. In Live, enable the relevant plug-in format in Preferences or Settings and look under the manufacturer category. Avoid keeping old copies of the same AU identity in both user and system folders.
+# macOS security
+The distributed bundles are ad hoc signed. If macOS blocks a trusted release, review System Settings > Privacy & Security for Open Anyway. Verify the release ZIP checksum before using any quarantine workaround. Keep Gatekeeper enabled.
+# Sample permissions
+If a folder is inaccessible, check the DAW's Files and Folders permissions in macOS settings. A removable drive must be mounted. Heist runs inside the host, so the host may need permission to access protected locations.
+@@03|GETTING STARTED|Navigation and editing
+# Select and audition
+Choose an engine in the top strip, then a bank and pad. Selecting a pad brings its layers into the Sound editor. Audition a pad or layer to hear it. Mute and Solo controls can silence an otherwise valid sound. check the relevant engine, pad, layer and mixer.
+# Work with controls
+Click buttons and menus to change modes. Drag knobs or faders to adjust values. Many numeric fields support typing. double-click where offered. Hover for tooltips. Shift commonly gives finer adjustment. Right-click opens contextual actions on supported objects. On macOS, Control-click also opens the context menu.
+# Layout and scrolling
+Drag the divider between the Pattern and Sound areas to resize the pattern editor. Mixer layouts remain fixed. Scroll over the waveform to zoom and swipe horizontally to pan. A vertical wheel over a fader changes the fader. Preferences > Reverse scroll direction reverses navigation throughout the editor.
+# Appearance
+Choose the skin from the top theme menu. Studio uses warm tones and shaded controls. other skins retain the same functions. UI scaling and browser text size are available in preferences. If controls are hidden by a narrow layout, widen the window or use the toolbar options menu.
+@@04|BROWSER|Find and load sounds
+# Browse
+Use the Browser tree to navigate folders, favourites, shortlists and Library. Search filters the current view. File-type filters and sorting help narrow the list. Column headings can sort by name or date where available. Select a file to preview it using the browser audition controls.
+# Build the Library
+Right-click a folder and choose Add this folder to the Library, then confirm. Heist scans and classifies sounds by type. Add more folders as needed. Library content supplies the sound selection for Dice and Generate. Open a pack in Library to restrict a roll to that pack.
+# Drum loading
+Choose Drum beside Load. Select a sound and click Load, or use the browser's normal load gesture. The selected pad receives the audio. Dragging a sound onto a pad is another way to place it. Check locks before replacing a sound. Layer selection determines which sample settings you edit.
+# Melodic loading
+Choose Melodic explicitly and double-click the file or click Load. The import spreads the sound chromatically across pads in the selected engine and layer, with the root at Bank C pad 1. It selects the melodic workflow and enables All Pad Edit for shaping the spread. Other layers and the pad synth remain intact.
+> Melodic import replaces the destination layer across the spread. The root is inferred from a filename note tag or audio analysis. Verify tuning by ear. locked destinations and pitches outside the supported tuning range are skipped.
+# Browser audition
+Browser preview lets you hear a file before loading. A Load loads automatically in Drum mode when enabled. Melodic import remains explicit through Load or a double-click to protect the current spread.
+@@05|SOUND|Pads and layers
+# Structure
+Each engine contains 64 pads in four banks of 16. A pad can contain multiple sample layers and a percussion synth. Select a pad, then select a layer in the layer list. The layer list and Sound editor show the current selection. Each engine remembers its selected bank and pad.
+# Source switches
+In Sound, turn Samples and Synth on or off independently. Both may be on for a hybrid sound or off for silence. Turning a source off preserves its settings. Audition the pad to hear enabled sources together. audition a layer to hear that sample alone.
+# Edit several destinations
+All Pad Edit and All Layer Edit let you change multiple sounds. Absolute copies the edited value to all targets. Relative applies the change to each target while preserving differences where possible. Switches and menu choices copy their setting in either mode. Check the target scope before editing.
+# Protect and replace
+A locked pad or layer is protected from applicable replacement and generation operations. Loading a new melodic sample clears the current destination layer only. Other layers, synth settings and patterns remain. Use Reset Heist only when you intend to reset the wider working state.
+@@06|SOUND|Sample playback
+# Waveform and markers
+The main sample editor shows the selected layer's waveform. Drag start and end region handles to define the playable range. Loop markers define the repeating section in Looping mode. Use navigator zoom and pan for precise placement. ZC snaps markers to nearby zero crossings when enabled.
+# Playback mode
+One shot plays the region through. Length bound limits playback by the event length. Gated responds to note release. Looping repeats the loop region while the voice remains active. Choose a mode according to whether the sound should ring, follow note length or sustain.
+# Loop crossfade
+In Sound > Samples, use X beside the envelope view controls to show the crossfade overlay. Adjust X-Fade and Curve in Looping or drag the overlay handles. Crossfade blends the loop boundary to reduce clicks. Available audio around the loop limits the usable fade.
+# Shaping a sample
+Setup includes choke and envelope tracking. Mix provides gain, pan, reverse, phase and vintage controls. Tuning includes coarse, octave and fine pitch. Filter controls shape tone with cutoff, resonance and drive. Play and Looping expose offsets and loop behavior. Amp and Free envelopes provide additional time shaping.
+# Loop editing example
+Set the playable start and end first. Enable Looping, move the loop markers into a stable sustained section and increase X-Fade until the seam is quiet. Toggle the overlay to inspect the blend.
+@@07|SOUND|Envelopes and choke
+# Amp and Free
+The sample Amp envelope shapes voice level. Adjust attack, decay, hold, sustain and release with the vertical handles. curve controls alter the transitions. The Free envelope provides a separate modulation contour. Use A and F to show the relevant envelope view.
+# Pad envelope
+Sound > Mix includes an optional Pad amp envelope. It shapes the combined sample and synth output, in addition to the sources' own envelopes. It is bypassed by default. Its settings are captured at the start of a hit. Enable it when you want a common articulation across a hybrid sound.
+# Choke
+Choke determines which voices stop when a new hit occurs. Self retriggers the same sound without stacking its tail. Other modes can cut a pad, respond to other pads, or use engine and global groups. Assign matching groups deliberately for open/closed hats. Test with alternating hits.
+# Pitch and release
+Track Pitch lets envelope timing follow pitch where supported. Gated playback follows note-off. one-shot playback follows the sample region. For sustained melodic material, check both the sample playback mode and the envelope release.
+@@08|SOUND|Percussion synthesizer
+# Start a patch
+Select a pad, open Sound > Synth and enable Synth. Disable Samples to hear only synthesis. Use Presets > Factory for a starting patch. Presets > Save preset… stores a user patch under Synth Presets. Recall does not replace the pad's sample layers or source balance.
+# Oscillator and noise
+Oscillator controls pitch, fine tuning, shape, pulse width, sync, FM, phase and spectrum. Pitch buttons shift by one or twelve semitones. Noise & Mix blends noise, sub and oscillator components. Choose the sub octave and adjust noise tone, width and stereo placement.
+# Drive and filter
+Drive & Filter selects pre- and post-drive models, filter family, response, cutoff, resonance and filter drive. Use a little drive first and compensate level when comparing. Clean and Fat offer different responses.
+# Partials and display
+Partials exposes pitch, level, damping and phase for eight partials. The display shows the oscillator or partial behavior being edited. Changes can be assigned modulation depth just like other synth parameters.
+# Build a kick
+Start with a low oscillator pitch and a short Amp decay. Add a positive Fast envelope depth to Pitch for a falling attack. Mix in a little noise for the transient, then use the filter and drive to balance brightness.
+@@09|SOUND|Synth motion and trigger
+# Envelopes
+The synth Amp envelope shapes its level. Fast and Slow are separate modulation envelopes with Attack, Hold, Decay, Curve and Velocity. They begin with each hit. Select Fast or Slow in Edit controls, open a destination page and adjust its signed depth. Return to Base values to edit the patch itself.
+# LFO and sample-and-hold
+LFO & S+H provides two LFOs and sample-and-hold. Select a waveform, rate and phase. Sync follows tempo. free phase and unipolar options change how the source runs. LFO 1 can reach audio rates for pitch modulation. S+H rate changes the random target and Slew smooths transitions.
+# Trigger
+Trigger controls include repeats and their interval. Synth level and pan feed the pad bus. Oversampling can be Auto, 1×, 2× or 4×. Higher rates can reduce aliasing for aggressive patches at increased CPU cost. Some setup values are captured at hit start.
+# Assign modulation
+Choose an internal source in Edit controls, then edit a destination's depth. Alternatively select a source on the bottom TransMod strip and drag a synth control. Double-click the depth to clear that route. Src returns to base editing. The synth supports up to 32 shared routes per pad.
+@@10|SOUND|Hybrid sounds and saving
+# Balance sources
+Sound > Mix provides independent sample and synth level and pan, plus Balance. At center both enabled sources play at their set levels. Turning toward one source attenuates the other. The same balance is available under Pad Mixer faders. Layer Mixer > Sources edits the shared source mix.
+# Watch the output
+The pad output display in Sound > Mix shows the combined sound. Use it with audition to check transients and tails. A source may be enabled yet silent because its level is down or the pad is muted.
+# Save a complete sound
+Kit, engine, pad and project saves include applicable sample and synth settings, source switches, balance and pad envelope. Synth presets store the synth patch and its modulation assignments. Save Samples with Presets collects audio where that option is used.
+> Test a saved hybrid by reopening it and checking both source switches. External sample files must remain available unless collected into the save.
+@@11|SEQUENCING|Step patterns
+# Program a beat
+Open Pattern and choose Step. Set Steps and the step length to define the loop. Click cells on pad rows to add or remove hits. The row controls select, mute, solo or lock a track. The bank selection determines which pads are visible.
+# Edit events
+Select a group of hits and use Cut, Copy, Paste or Duplicate. Quantize resets timing shifts on the selection, or the whole pattern if nothing is selected. X2 doubles the pattern length and repeats its content within the step limit. Duplicate copies the selection or pattern.
+# Graph lanes
+Expand a track's graph lane to edit per-hit values. Single view displays one global graph lane for the selected track. Choose a target in Drag Edits, then drag vertically on a hit. Velocity, gate, probability, timing and many sound parameters can be edited this way.
+# Variations
+Randomise rearranges triggers without moving their time positions. Keep beats preserves steps 1, 5, 9 and 13 of each 16-step bar. Allow repeats permits repeated hits. Original restores the pre-roll order during the current editing session. Locked rows stay protected.
+# Pattern and track length
+A pattern can contain up to 128 steps. A track can have its own shorter length for polymetric cycles. Check Gated and Restart in the pattern toolbar when triggering patterns from MIDI. Remix makes a new hit take its step from other tracks.
+# Generate a drum pattern
+Open Generate… in Step view. Choose a Genre and Original, Varied or Mixed. Enable Patterns, Sounds and Swing as needed. Select a Library folder or All sounds, then Generate. Lock a pad's sound or pattern before rolling to preserve it.
+@@12|SEQUENCING|Melody and piano roll
+# Open Melody
+Choose Pattern > Melody. The roll uses the pattern's bound pad and plays its enabled sample layers and synth together. Select a pad, then click Source to bind it to the pattern. MIDI Keys enables chromatic input. A melodic browser import sets up the spread and switches to the melodic workflow.
+# Draw and edit
+Click to place a note, drag its body to move it and drag its right edge to resize. Shift-drag selects a group. Right-click or Delete removes selected notes. Snap sets the grid, including straight, dotted and triplet divisions. Alt/Option bypasses snapping while dragging.
+# Navigate pitch
+Click a piano key to audition it. Incoming MIDI lights the corresponding key. Use pitch zoom to show more or fewer octaves, and scroll to change register. Pan horizontally when zoomed into time. A collapsed graph lane can be expanded for quick per-note edits.
+# Playback and pitch
+Poly permits overlapping notes. Mono releases the previous pitched note before the next, with a short fade. Legato can reuse a sustained voice. Set glide in milliseconds where available. Use semitone and octave arrows on a selection or the keyboard shortcuts to transpose.
+# Source and root
+Select a pad, then use the Source control in Melody to bind it to the pattern. Root defines the pitch reference. Change the source deliberately when layering sounds. The note inspector provides Velocity, Gate and Probability for selected notes.
+@@13|SEQUENCING|Chord editing
+# Choose a chord mode
+In Pattern > Chord, Free Chord uses an explicit chord quality. Scale Degree derives tones from the selected key and scale. Set the key and scale before entering chords. Single Key lets one MIDI note trigger or record the current voicing.
+# Enter and voice
+Click the roll at the desired root and octave. Select a chord and open Voicing to set inversion, octave spread, bass, voices and voice leading. Bass can add a root octave or follow the inversion. Custom quality accepts semitone intervals where offered.
+# Edit the tones
+Melody can display constituent notes of a chord. Double-click a chord tone to expand the chord into separately editable notes. Rebuild Chords restores original voicings where available. Expansion is an explicit edit. save a copy if you need both versions.
+# Copy across modes
+Copy and paste a phrase to another pattern or engine. The destination recognizes the copied format and switches to the appropriate view. A chord can play all tones even when the melodic voice mode is Mono or Legato.
+@@14|SEQUENCING|Recording and input
+# Record live
+Select the intended engine and pattern, then enable Record and start transport. Play the pads or send MIDI notes from the host. Step view records pad hits. Melody and Chord record pitched events using the selected source and input mode. Check MIDI Keys and Single Key when recording chords.
+# Quantization
+Input Quantize is beside Record. Choose a straight or triplet division from its menu. It applies to drum timing and to melodic or chord start and end times. Use a finer division for less correction. The setting is saved with the project.
+# Count-in
+Enable Count In and choose the count length. Internal playback waits for the count. host playback remains synchronized and recording starts after the count. Watch the count indicator. Make sure transport is running and the host routes MIDI to Heist.
+# Troubleshoot capture
+Check the selected engine, active pattern, track locks, MIDI channel and source mode. For chords, confirm Single Key is on when playing a voicing from one key. Stop and replay a short test, including the first beat, before recording a full phrase.
+# MIDI note entry
+With MIDI Keys on, incoming notes control pitch. With Single Key on in Chord, one incoming note triggers the selected chord voicing. Turn Single Key off when entering individual chord tones. The arp, if enabled, also processes held input.
+@@15|SEQUENCING|Arpeggiator and articulation
+# One persistent arp
+The engine's Arp switch applies to incoming held MIDI and to pitched pattern playback. Open the adjacent settings control for direction, rate, octave range and gate. Turning it off leaves the settings intact.
+# Choose a direction
+Up and Down traverse pitches in order. Up/Down and Down/Up alternate direction. Random varies the order. Outside In and Inside Out traverse from the edges or center. Octaves extends the pitch range and Gate controls the sounding portion of each step.
+# Note length
+Drag a note edge to resize it. Tie joins adjacent notes at the same pitch. Legato edit extends selected notes to the next note start without moving their starts. This edit is separate from the Legato playback mode.
+# Scale quantize
+Use Scale Quantize in Melody to move selected notes, or the entire phrase when nothing is selected, to the current key and scale. Review the result in the roll. Pitch zoom and MIDI key illumination help confirm the register.
+@@16|SEQUENCING|Pattern graphs and drag edits
+# Select a destination
+In Step, use Drag Edits to select a parameter, then drag a hit vertically. A graph lane can expose several values across time. In Melody and Chord, enable Drag Edit and choose a destination from the same menu. Drag vertically on a note or chord.
+# Understand offsets
+A drag edit generally offsets the sound's base value for that event. Zero offset uses the base value. Synth parameters are available alongside sample and effect controls where applicable. A chord's edit applies to its tones.
+# Timing and expression
+Velocity changes level or modulation response. Gate changes duration, probability controls whether a hit plays, and Shift offsets timing within the step. Repeats subdivide the gated event. Expand the melodic graph lane for direct editing and shape tools.
+# Protect and undo
+Lock tracks or protect selected events when generating variations. With the pattern editor focused, Undo and Redo use Heist's edit history. If the host removes the plug-in, return focus to Heist before using its shortcuts.
+@@17|IDEAS|Generate a melody
+# Open Ideas
+In Melody, open Ideas from the pattern controls. The Melody Ideas window offers pitch and time, generation and additional settings. Set Low pitch and High pitch, note length and whether to respect the selected scale. The displayed key and scale follow the pattern.
+# Shape the phrase
+Density sets how much of the grid is filled. Density variation changes local activity. Range variation changes the pitch span used. Length variation changes durations. Movement limits pitch steps in semitones, with Movement variation adding variation to those steps.
+# Further controls
+Repetition encourages recurring pitches. Syncopation favors off-beat placement. Root bias weights the root, and Dynamics varies velocity. Start with a moderate density and short note length, then adjust one control at a time.
+# Apply and protect
+Generate creates a phrase using the current settings. Regenerate rolls another variation. Protected notes remain in place. Check the pattern length and source before applying. Generator settings are saved with the pattern.
+# Example phrase
+Set a narrow pitch range and a quarter- or eighth-note length. Enable scale respect when a scale is selected. Raise Density for more events, then add a small amount of length and movement variation. Protect a favorite note before regenerating.
+@@18|IDEAS|Generate chord sequences
+# Build the sequence
+Open Ideas in Chord view. Free Chord and Scale Degree share the progression editor. In Scale Degree, select the key and scale. Roll rate sets the duration of each generated slot, from short subdivisions up to 16 bars. Chord count sets how many chords are requested.
+# Generate
+Movement and Move variation shape root movement. Voice variation changes voicing variety. Rest amount introduces rests within generated slots. Roll Sequence replaces the current Ideas sequence. Re-roll Unlocked changes unlocked chords while keeping locked ones.
+# Edit blocks
+Select a chord or rest to edit its length and properties. Add a chord or rest after the selection. Drag blocks to reorder them. Use the per-block lock to protect a chord from re-rolls. The total sequence readout shows the resulting duration.
+# Audition and apply
+Audition plays the current voiced progression. Adjust inversion, spread, bass and voices for a block, or use Voicing to all. Apply writes the sequence to the pattern and extends its length if it fits the 128-step limit. Read Pattern loads the existing progression into Ideas.
+> Roll rate and chord count are generation settings. Changing them does not resize existing blocks. Their product determines the planned roll duration.
+# Example progression
+Select a key and scale in Scale Degree. Set Roll rate to one bar and Chord count to four. Roll Sequence creates four slots before rests are considered. Edit or lock a favorite block, then audition the result.
+@@19|SAMPLING|Slice a loop
+# Open the slicer
+Load a loop into a pad and open Slice, or use Reslice below the Pattern grid to edit an existing sliced loop. If several sources match, choose the source loop. Opening Reslice leaves the existing pads and pattern unchanged until extraction.
+# Set the grid
+Choose a detection or grid-division mode. Set Bars and Beats to match the loop. Round Bar fits the region to the nearest whole bar and adjusts the tempo relationship. Sensitivity controls how many transient candidates are found in detection mode.
+# Edit markers
+Use Insert to add or move a marker, Remove to delete one, Lock to protect it and Drag to move a slice. Right-click a marker for its menu. ZC snaps boundaries to nearby zero crossings. Locked markers remain fixed. Scroll vertically over the waveform to zoom around the pointer. swipe horizontally to pan.
+# Reduce clicks
+Smoothing fades the edges of extracted slices in milliseconds. Use a short fade for sharp transients and a longer one if a boundary clicks. The setting affects extraction, so extract again to hear a changed fade.
+@@20|SAMPLING|Extract and rebuild
+# Choose what to write
+Audio sends slices to pads. Pattern writes triggers to the current pattern. Audio+Ptn does both. Check the destination bank and available space before extracting. Locked pads are protected. The pattern viewer shows the current result.
+# Repair a stuck pattern
+Rebuild Pattern clears the current pattern and regenerates it from the current slice markers. Audio and markers remain intact. Use it when repeated edits leave an inconsistent trigger pattern. Check the pattern before committing.
+# Move individual slices
+With the Drag tool, drag a slice onto a pad. The normal drop replaces unlocked sample layers on that pad. Alt/Option drop targets the next free unlocked layer. The destination uses the slice's start and end region.
+# Finish safely
+Done keeps the extracted result. Cancel undoes extraction changes from the current slicer session. Revert slices restores the markers and settings from when the slicer opened. Original audio is the source for slice regions.
+@@21|MIXING|Mixers and signal flow
+# Layer Mixer
+Layer Mixer shows the selected pad's sample layers. Mix adjusts layer levels and pan. Sends and Effects expose the layer's processing. Sources opens the shared sample/synth mix. The source balance is also available in Sound > Mix.
+# Pad Mixer
+Pad Mixer controls pads in the selected engine. Switch banks or show All to see all 64 pads. Adjust faders, pan, mute and solo. Balance below each fader controls the sample/synth relationship. Out selects a destination for separate host outputs.
+# Global Mixer
+Global Mixer brings together the engine and output stages. Set relative engine levels, inspect meters and configure effects and sends. Keep headroom when several engines play together.
+# Metering and navigation
+Use the mixer meters while playing the loudest section. Wheel over a fader changes its value. horizontal gestures navigate wide mixers. Reverse scroll direction changes navigation throughout the editor. Mixer layouts stay fixed as the pattern divider moves.
+# Common controls
+Mute silences a channel and Solo isolates it. Sends feed shared processing while inserts process the channel itself. When comparing levels, bypass an effect and match its output to the dry signal.
+@@22|MIXING|Routing and sends
+# Route separate outputs
+Assign a pad's Out in Pad Mixer to a sub-output. In your DAW, enable the corresponding additional audio channels for Heist. The native AU exposes a stereo master and 31 stereo auxiliary outputs. Available host routing depends on the plug-in format and DAW.
+# Use sends
+Sends feed shared effects. Open Sends in the appropriate mixer and raise the desired send. Choose pre- or post-fader operation where available. A pre-fader send can remain audible when the channel fader is down.
+# Check the path
+If a routed pad disappears from the master, inspect its Out setting and the host's return channel. Check mute, solo, layer power and engine level. Test one pad at a time before routing a whole kit.
+# Print stems
+For aligned WAV stems, assign each pad to its own output and use Tools > Export as audio… with All assigned outputs. Unused outputs are skipped. The exported files share a length.
+@@23|EFFECTS|Effects overview
+# Insert an effect
+Open Effects in the relevant mixer or the effect view above the strips in a taller layout. Select a channel and an effect slot, then choose a device from the menu. Adjust input, mix and output as needed. Save or recall a device preset from its header.
+# Distortion and dynamics
+Distortion includes Distortion, Shaped Distortion, Driver, Maul, Bit Crusher, Ring Mod, Dirty DAC and Analog Ring Mod. Dynamics includes Gain, Stereo Width, Channel, Bus, VCA and FET compressors, Noise Gate, Envelope Shaper, Drum Dynamics, Limiter and Ducker.
+# EQ and filters
+EQ offers Parametric EQ, DJ EQ, Vari-EQ, Hi-Lo Balance and Enhancer. Filter options include Filter, Modulated Filter, Comb Filter, Three Oh! Three, Hoover, Grandad, Little Fatty, Child Genius, Japan and Morph filters.
+# Time and space
+FX includes Delay, Flanger, Chorus, Phaser, Frequency Shifter, Amber Chorus, PhaseMod Array, Audio Freezer, Bloom, Lo-Fi, Trance Gate and Stereo Tape Delay. Reverbs include Hall, Plate, Room, Inverse, Tin Can, Reverb and Steel Plate. HI SPEED DUPE is also available.
+# Device controls
+The device header offers its preset menu and bypass where available. Input or trim drives the processing stage, Mix blends dry and processed sound, and Level adjusts the result. Available controls vary with the device. Drag a knob while a TransMod source is selected to set its modulation depth.
+@@24|EFFECTS|Dynamics and ducking
+# Compress
+Use a compressor to reduce peaks or shape transients. Adjust threshold, ratio, attack and release as provided by the device. Match output level when comparing. The FET Compressor has ratio controls and a gain-reduction meter.
+# Ducker
+Insert Ducker on the sound to be lowered. Choose Pad, Engine, Output or Sidechain as the trigger source. Select the corresponding target for pad, engine or output triggering. Empty or muted pads can act as ghost triggers.
+# Shape the dip
+Depth sets maximum attenuation. Attack reaches the dip. Hold keeps it down. Release restores level. Sync sets release in musical divisions. Choose Linear, Fast, Slow, Smooth or Elastic and adjust Bend. Threshold applies to output and sidechain detection.
+# Host sidechain
+Enable and route the host's sidechain input if using Sidechain. Start with a clear trigger and moderate depth. If no ducking occurs, verify the host input, threshold and selected trigger. For rhythmic pumping, tune release to the groove.
+@@25|EFFECTS|Gating and tape delay
+# Trance Gate
+Insert Trance Gate and set the 16-step pattern. Enable Stereo for independent left and right patterns. Choose a tempo division and adjust Contour to soften opening and closing edges. Use Mix to blend the gated signal with the original.
+# Stereo Tape Delay
+Left Time and Right Time set separate echoes. Sync switches between note divisions and milliseconds. Left FB and Right FB control feedback independently. Ping Pong cross-feeds the channels for alternating repeats.
+# Colour the repeats
+Wobble adds speed variation. Low Cut removes bass and High Cut darkens the repeats. Drive saturates the feedback path. Raise feedback cautiously and keep output levels in view.
+# Try a stereo rhythm
+Set different left and right synced times, enable Ping Pong, then add a small amount of Wobble and Drive. Shorten the high cut for darker repeats. Use a send for a shared delay or an insert for a single sound.
+@@26|MODULATION|TransMod and mapping depth
+# Choose a source
+Open TransMod on the left. Add or select a source slot and choose its type. Available sources include envelopes, LFOs and sample-and-hold. Set the source rate, shape or envelope stages. Sync rate-based sources to the host when desired.
+# Assign a destination
+Select the source, then drag a destination control to set signed modulation depth. The control displays the offset. Double-click clears that source's route. Choose Src to return to the base value. One source can drive multiple destinations.
+# Synth and effects
+Synth parameters are modulation destinations, including stepped controls. Amp and Fast are available on the strip. Slow is available in Synth > Edit controls. Effects also accept TransMod depths. For a filter sweep, choose the effect cutoff and set its depth with the free envelope.
+# Understand the result
+The destination's base value remains the starting point. Positive and negative depth move it in opposite directions. A route may be silent if its source is not triggered. Check the source display and ensure the relevant pad or note is playing.
+# Example assignment
+Select an empty slot and choose LFO. Set a slow synced rate. Select the slot on the bottom strip, then drag the cutoff of the desired filter. Adjust the depth until the sweep stays in a useful range.
+@@27|ARRANGEMENT|Scenes and live changes
+# Capture a scene
+Open Scenes and choose an empty scene. A scene stores the active pattern choices across engines. Snapshot Next captures the current combination into the next free scene. Use the six scene banks of 16 slots to navigate the 96 available scenes.
+# Perform
+Click a scene to trigger it. Previous and Next step through scenes. Use the scene controls to prepare a change while playback runs. Verify the current engine patterns before capturing another snapshot.
+# Edit carefully
+Right-click a scene tile for available actions. Clear All removes the scene collection, so save first if you need it. Scenes can be placed in Song alongside individual pattern parts.
+@@28|ARRANGEMENT|Arrange in Song
+# Build the timeline
+Open Song. Choose Pattern or Scene as the placement tool, then place parts on the timeline. Pattern parts address an engine's pattern. scene parts recall a captured combination. Drag to arrange the order and inspect the lanes.
+# Edit and audition
+Use Erase to remove parts. Check the song transport and position before playback. The eight engine lanes share the song timeline. Zoom or scroll to work on a longer arrangement.
+# Capture a performance
+Use song recording to capture pattern or scene changes where supported by the transport controls. Review the resulting parts and adjust boundaries. Clear All removes the song parts. save a copy before clearing.
+# Render
+Choose Song as the export source for a complete arrangement. Confirm the song's end and effect tails, then render. For a loop or individual engine pattern, choose the corresponding export source instead.
+@@29|CONTROL|MIDI and host mapping
+# Play Heist
+Route a MIDI track to Heist in the host. Pad notes trigger assigned pads. MIDI Keys enables chromatic input for the selected melodic source. In Chord, Single Key plays the selected voicing from one key. Check the current engine and input mode.
+# Learn a control
+Enable Learn, then select a supported control and move a MIDI controller or assign a host parameter. The Mapping page lists bindings with their path, name, minimum, maximum and type. Adjust the range to limit the response.
+# Manage mappings
+Use Auto select to follow the selected mapping. Edit Min and Max or invert the range from the context menu. Remove individual mappings when needed. Clear All removes all bindings after confirmation.
+# MIDI output
+Enable Send Note or Send CC in Mapping for the corresponding output. Route the plug-in's MIDI output in a host that supports it. In Live, use VST3 for MIDI output. Each engine can use a separate MIDI channel on the same bus.
+# Default note layout
+Pads initially start at MIDI note 36 and continue upward. Engines 1–8 receive on MIDI channels 1–8. Channel 9 addresses the selected engine. Channel 10 addresses the first 16 pads of each engine in successive groups of 16 notes. Channel 11 triggers scenes. The selected-engine alias is also available on channel 16, with a scene-note exception.
+# Pattern selection
+On an engine's MIDI channel, notes 12–35 select patterns 1–24. When MIDI Keys is enabled, pitched note input is handled by the melodic input mode. Check the mode before using the pattern-selection notes.
+@@30|FILES|Save and export
+# Save your work
+Use File to save the project, kit, engine, pad or preset as appropriate. A host project stores plug-in state for recall. Kits include pads and their sample/synth settings. Synth presets store the synth patch and its routes. Keep external samples in place or use the option to save samples with presets.
+# Export audio
+Tools > Export as audio… offers All Engine Patterns, Current Engine Pattern, Song and One-shots (pads). Choose Stereo Mixdown, Single Output or All assigned outputs. One-shots produce individual pad files.
+# Render options
+Normalization mode controls clipping handling. Prompt if clipping detected asks before changing gain. Loop renders two passes to carry the final tail into the start. AutoCrop trims trailing silence. Choose a destination and inspect the resulting WAV files.
+# Recall safely
+After moving samples, open the missing-files dialog and locate the files. Save again after relinking. Keep a backup of important kits and projects before large imports or resets.
+@@31|SETTINGS|Preferences and troubleshooting
+# Preferences
+Open Tools > Preferences for editor behavior, tooltips, scroll direction, UI scale and browser text size. Reverse scroll direction affects wheel and trackpad navigation. Pattern right-click behavior and add/delete swapping can be changed here.
+# No sound
+Check transport, engine and pad mute/solo, source switches, sample availability, faders and output routing. Audition the pad directly. If a sample is silent, inspect its start/end markers and playback mode. For a synth, check its amp envelope and level.
+# Unexpected pitch or timing
+Verify the source pad, root and MIDI Keys state. Check pattern step length, Snap, tempo sync and input quantize. For a sustained sound, check Gated or Looping and release. A root detected from audio or a filename may need correction.
+# Plug-in missing or blocked
+Check the installed format and host scan settings. In Live, enable Use AUV2 for AU discovery. Check macOS Privacy & Security if blocked. Avoid deleting global plug-in caches. If a host rejects an audio format, try a stereo instrument track and verify the host's bus configuration.
+# Missing samples
+Use Tools > Find missing files… to relink moved audio. Tools > Save samples with presets collects sample files with saved presets when enabled. Save a separate copy before using Reset Heist.
+@@32|REFERENCE|Shortcuts and quick reference
+# Pattern editing on macOS
+With Heist focused and the pointer over the Pattern steps, Command-A selects events across banks. Shift-Command-A deselects. Command-C, X and V copy, cut and paste at the pointer. Command-D duplicates the selection or the whole pattern. Command-Z and Shift-Command-Z undo and redo focused edits.
+# Melody and Chord
+Up/Down transpose selected notes by semitones. Shift-Up/Down moves an octave. Control-Up/Down moves by a scale degree where applicable. Delete removes selected notes. Shift-drag selects a group. Option/Alt bypasses snapping while dragging.
+# Mouse and trackpad
+Drag a control to adjust it. Shift often provides fine adjustment. Double-click a supported value to type or reset it. Right-click or Control-click opens contextual actions. Scroll over a waveform to zoom and swipe sideways to pan. A wheel over a fader adjusts the fader.
+# Where to look
+Browser finds sounds. Sound edits a pad. Pattern programs events. Ideas generates phrases. Mixers control levels and effects. TransMod assigns movement. Scenes and Song arrange patterns. Mapping connects controllers. File saves and exports.
+@@33|REFERENCE|Synth control guide
+# Oscillator and spectrum
+Pitch and Fine set the fundamental. Shape moves through saw, pulse and triangle. Pulse width changes the pulse duty cycle. Hard sync resets partial phase against the sub oscillator. FM adds pitch movement from LFO 1. Phase sets the starting position.
+# Partials
+Eight partials have independent pitch offsets, levels, damping and phase. Spectrum selects a distribution and Peak, Roll, Space and Partial decay shape its weights. Cloud controls the spread of the oscillator components. The sub runs one, two or three octaves down.
+# Noise and stereo
+Noise sets the noise contribution. Noise tone and Width shape its character. Stereo controls spread. The synth output level and pan feed the pad. Use the Sound Mix balance to combine it with samples.
+# Envelopes and repeats
+Amp shapes the voice. Fast and Slow provide modulation contours. Repeats and Interval retrigger the synth envelope within a hit. They are separate from sequencer repeats. Oversampling trades CPU for additional high-frequency quality.
+@@34|REFERENCE|TransMod source guide
+# Time-varying sources
+LFO cycles a waveform. Morphing LFO blends shapes over time. Sample And Hold generates stepped random values. AD Envelope rises and decays when triggered. Mini Sequencer produces a repeating control sequence.
+# Utility sources
+Maths combines or transforms source values. Constant supplies a fixed offset. Bouncing Ball creates a repeating, decaying bounce shape. Choose a slot type from its menu and use its controls to set rate, shape and behavior.
+# Performance sources
+The bottom strip includes A-En, F-En, Velocity, Random, sixteen TransMod slots and four macros. Mod wheel, pitch bend, pressure and transport are also available. A source must have a changing value to produce movement.
+# Example
+Select an LFO slot, set a slow synced rate, select the slot on the strip and drag a pad filter cutoff upward. Return to Src to change the base cutoff. Reduce depth if the sweep reaches the extremes too often.
+@@35|REFERENCE|Effect and modulation recipes
+# Shorten a noisy hit
+Use the sample Amp envelope or Envelope Shaper for a tighter decay. Place a compressor after the shaping stage if peaks still dominate. Listen at matched levels and compare the bypassed sound.
+# Make a ghost-triggered pump
+Place Ducker on a sustained pad or mix bus. Choose Pad as the source and select an unused trigger pad. Program that pad on the beat. Adjust Depth and Release, then mute the trigger's audible sound if needed.
+# Sweep a filter
+Insert a filter and set a useful base cutoff. Choose an AD envelope or LFO in TransMod. Select the source and drag the filter cutoff to set its depth. Check that the source is triggered and the filter is active.
+# Tape echoes
+Use Stereo Tape Delay on a send. Set a low cut and high cut, then choose synced left and right times. Add modest feedback, wobble and drive. Check the return level before increasing feedback.
+@@36|REFERENCE|Host and project checklist
+# Audio
+Create an instrument track and load Heist. Start with stereo master output. For separate outputs, enable the plug-in's additional outputs in the host and route pads in Pad Mixer. Sidechain input must be connected in the host for audio-triggered ducking.
+# MIDI
+Send a short note to a known pad first. For pitched playing, select the source and enable MIDI Keys. For one-key chords, also enable Single Key. Check the host's monitoring and recording settings. Arp processes the input when enabled.
+# Save and transfer
+Save the host project and a separate kit or preset for reuse. Collect samples with the save when moving between machines. After moving a project, relink missing files and verify a few pads, a hybrid sound and the output routing.
+# Before delivery
+Play the loudest section and inspect meters for clipping. Export a short stereo test, then render the final song or assigned outputs. Listen to the start, loop boundary and tail. Keep an unprocessed copy of important patterns.

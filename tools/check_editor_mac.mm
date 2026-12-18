@@ -258,10 +258,29 @@ static void checkPercussionEngine(const char* wave) {
   pad.percussion.set(PS_PAD_HOLD, .004f);
   pad.percussion.set(PS_PAD_DECAY, .005f);
   pad.percussion.set(PS_PAD_CURVE, 0);
+  pad.percussion.set(PS_PAD_ADHSR, 0); // legacy one-shot compatibility
   play(PS_HYBRID, hybrid);
   for (int i = 0; i < frames; ++i) {
     const float expected = (dry[i] + synth[i]) * PercEnvelope(i / float(rate), .005f, .004f, .005f, 0);
     assert(fabsf(hybrid[i] - expected) < .00001f);
+  }
+  {
+    PadAmpEnvelope env;
+    env.enabled = true;
+    env.attack = .002f; env.decay = .002f; env.hold = .003f;
+    env.sustain = .4f; env.release = .004f;
+    const float dt = .001f;
+    assert(env.tick(dt, false, false) == 0);
+    env.tick(dt, false, false);
+    env.tick(dt, false, false);
+    env.tick(dt, false, false);
+    assert(fabsf(env.tick(dt, false, false) - .4f) < .001f);
+    assert(fabsf(env.tick(dt, true, false) - .4f) < .001f);
+    env.tick(dt, true, false);
+    assert(env.tick(dt, true, false) < .4f);
+    // The envelope enforces a minimum release of 32 samples.
+    for (int i = 0; i < 40; ++i) env.tick(dt, true, false);
+    assert(env.done);
   }
   pad.percussion.set(PS_PAD_ENV, 0);
 
@@ -637,6 +656,28 @@ static void checkRootDetection() {
 
 static void checkMelody(Plugin& plugin, const char* wave) {
   assert(plugin.load("HEIST 2\nend\n"));
+  {
+    auto& pat = plugin.S().pats[plugin.S().current];
+    auto& lane = pat.melody;
+    lane = {}; lane.source = 3; lane.root = 62; lane.key = 2; lane.scale = 3; lane.mono = 2; lane.glideMs = 175;
+    assert(lane.add(pitched(120, 480, 65)));
+    auto& patch = plugin.E().pads[3].percussion;
+    patch.set(PS_CUTOFF, 1234.f);
+    const float cutoff = patch.get(PS_CUTOFF);
+    const Str instrument = plugin.saveInstrument(plugin.cur, 3);
+    assert(strstr(instrument.c(), "\nminstrument ") && !strstr(instrument.c(), "\nmnote "));
+    assert(plugin.loadPart(Plugin::PART_PAD, plugin.cur, 5, instrument.c()));
+    assert(lane.source == 5 && lane.root == 62 && lane.key == 2 && lane.scale == 3 && lane.mono == 2 && lane.glideMs == 175);
+    assert(lane.count == 1 && lane.events[0].pitch == 65 && lane.events[0].start == 120 && lane.events[0].length == 480);
+    assert(fabsf(plugin.E().pads[5].percussion.get(PS_CUTOFF) - cutoff) < .0001f);
+    pat.locked = true;
+    assert(!plugin.loadPart(Plugin::PART_PAD, plugin.cur, 6, instrument.c()));
+    pat.locked = false;
+    const Str plain = plugin.savePart(Plugin::PART_PAD, plugin.cur, 3);
+    assert(plugin.loadPart(Plugin::PART_PAD, plugin.cur, 6, plain.c()) && lane.source == 5);
+    assert(plugin.load("HEIST 2\nend\n"));
+    fprintf(stderr, "Instrument saves restore synth and melodic setup without replacing notes\n");
+  }
   auto& seq = plugin.S();
   auto& pattern = seq.pats[0];
   auto& lane = pattern.melody;
@@ -648,6 +689,15 @@ static void checkMelody(Plugin& plugin, const char* wave) {
   lane.seed = 420;
   assert(lane.hasPitch(62) && lane.hasPitch(65) && !lane.hasPitch(66));
   assert(lane.transposeDegree(62, -1) == 60 && lane.transposeDegree(62, 2) == 65);
+  {
+    auto note = pitched(120, 480, 64); // D Dorian: E is in scale, F# is not
+    note.pitch = 66;
+    QuantizeMelodyEvent(lane, note);
+    assert(note.pitch == 65 && note.start == 120 && note.length == 480);
+    note.pitch = 66; note.locked = 1;
+    QuantizeMelodyEvent(lane, note);
+    assert(note.pitch == 66);
+  }
   lane.add(pitched(120, 480, 62));
   lane.events[0].tied = 1;
   lane.add(pitched(600, 240, 62));
@@ -732,8 +782,64 @@ static void checkMelody(Plugin& plugin, const char* wave) {
   assert(ExpandMelodyChord(expanded, 3, 3840) && expanded.count == 7);
   assert(expanded.events[3].pitch == 62 && expanded.events[3].start == 1020 && expanded.events[3].length == 390);
   assert(expanded.events[3].editValue(LaneSynth(PS_SHAPE)) == 25);
+  Melody voicingTest = {};
+  auto inverted = pitched(0, 960, 60);
+  MelodyVoicing firstInversion;
+  firstInversion.inversion = 1;
+  VoiceMelodyChord(voicingTest, inverted, firstInversion);
+  inverted.bass = 1;
+  assert(MelodyBassPitch(inverted) == 48);
+  inverted.bass = 2;
+  assert(MelodyBassPitch(inverted) == 52);
+  inverted.arp = {ARP_UP, 0, 1, 50};
+  assert(voicingTest.add(inverted));
+  assert(seq.collectMelody(voicingTest, 0, 24000, spb, 0, hits, 32) == 5);
+  assert(hits[0].melodicPitch == 52 && hits[0].gate == 24000);
+  for (int i = 0; i < 4; ++i) {
+    const int expected[] = {64, 67, 72, 64};
+    assert(hits[i + 1].melodicPitch == expected[i] && hits[i + 1].offset == i * 6000 && hits[i + 1].gate == 3000);
+  }
+  voicingTest.events[0].arpBass = true;
+  assert(ExpandMelodyChord(voicingTest, 0, 3840) && voicingTest.count == 4);
+  for (int i = 0; i < 4; ++i) {
+    const int expected[] = {52, 64, 67, 72};
+    assert(voicingTest.events[i].pitch == expected[i] && voicingTest.events[i].length == 120);
+  }
+  const int arpNotes[] = {60, 64, 67, 71};
+  const int downUp[] = {71, 67, 64, 60, 64, 67};
+  const int outsideIn[] = {60, 71, 64, 67};
+  const int insideOut[] = {64, 67, 60, 71};
+  for (int i = 0; i < 6; ++i) assert(ArpPitch(arpNotes, 4, {ARP_DOWN_UP}, i) == downUp[i]);
+  for (int i = 0; i < 4; ++i) {
+    assert(ArpPitch(arpNotes, 4, {ARP_OUTSIDE_IN}, i) == outsideIn[i]);
+    assert(ArpPitch(arpNotes, 4, {ARP_INSIDE_OUT}, i) == insideOut[i]);
+  }
+  unsigned seen = 0;
+  for (int i = 0; i < 16; ++i) {
+    const int pitch = ArpPitch(arpNotes, 4, {ARP_RANDOM}, i);
+    for (int j = 0; j < 4; ++j) if (pitch == arpNotes[j]) seen |= 1u << j;
+  }
+  assert(seen == 0xf);
+  Melody scaleChords = {};
+  scaleChords.key = 0;
+  scaleChords.scale = 1;
+  MelodyVoicing degreeVoicing;
+  degreeVoicing.scaleDegrees = true;
+  const int thirds[] = {4, 3, 3, 4, 4, 3, 3};
+  const int fifths[] = {7, 7, 7, 7, 7, 7, 6};
+  for (int i = 0; i < 7; ++i) {
+    auto degree = pitched(0, 960, 60 + kSpreadScales[1].semitones[i]);
+    VoiceMelodyChord(scaleChords, degree, degreeVoicing);
+    assert(degree.tones == 3 && degree.intervals[1] == thirds[i] && degree.intervals[2] == fifths[i]);
+  }
+  auto seventh = pitched(0, 960, 62);
+  degreeVoicing.quality = 6;
+  VoiceMelodyChord(scaleChords, seventh, degreeVoicing);
+  assert(seventh.tones == 4 && seventh.intervals[1] == 3 && seventh.intervals[3] == 10);
 
   lane.generation = settings;
+  lane.generation.detailed = 1;
+  lane.generation.lengthLonger = 120; lane.generation.lengthShorter = 60;
   lane.generationSaved = 1;
   lane.protectedRanges[lane.rangeCount++] = {3300, 3840};
   lane.events[2].setEditValue(LANE_CUTOFF, 37);
@@ -744,11 +850,22 @@ static void checkMelody(Plugin& plugin, const char* wave) {
   assert(hits[1].offset == 9000 && hits[2].offset == 12750);
   assert(hits[1].gate == 3750 && fabsf(hits[1].mods.cutoff - .37f) < .001f);
   assert(hits[1].mods.melodyEdits->synthEdits[PS_CUTOFF] == -48);
+  lane.events[3].bass = 2;
+  lane.events[3].arp = {ARP_DOWN, 3, 2, 63};
+  lane.events[3].arpBass = true;
+  lane.events[3].scaleDegrees = true;
+  lane.chordKeys = true;
+  lane.chordKeyVoicing = degreeVoicing;
   const Str part = plugin.savePart(Plugin::PART_PATTERN, plugin.cur, 0);
   assert(strstr(part.c(), "mnote ") && plugin.loadPart(Plugin::PART_PATTERN, plugin.cur, 1, part.c()));
   auto& loaded = seq.pats[1].melody;
   assert(loaded.count == 4 && loaded.events[0].id == firstId && loaded.root == 60 && loaded.events[3].strum == -20);
   assert(loaded.events[3].voiceCount == 4 && loaded.generationSaved && loaded.generation.profile == 5);
+  assert(loaded.generation.lengthLonger == 120 && loaded.generation.lengthShorter == 60);
+  assert(loaded.events[3].bass == 2 && loaded.events[3].arp.mode == ARP_DOWN &&
+         loaded.events[3].arp.rate == 3 && loaded.events[3].arp.gate == 63 && loaded.events[3].arpBass);
+  assert(loaded.events[3].scaleDegrees && loaded.chordKeys && loaded.chordKeyVoicing.scaleDegrees &&
+         loaded.chordKeyVoicing.quality == 6);
   assert(loaded.events[3].editValue(LaneSynth(PS_SHAPE)) == 25);
   assert(loaded.rangeCount == 1 && loaded.protectedRanges[0].start == 3300);
   assert(loaded.events[2].editValue(LANE_CUTOFF) == 37 && loaded.events[2].editValue(LaneSynth(PS_CUTOFF)) == -48);
@@ -872,14 +989,139 @@ static void checkMelody(Plugin& plugin, const char* wave) {
   fprintf(stderr, "Melody timing, ties, generation, harmony, preset round trip, MIDI export, polyphony and glide passed\n");
 }
 
+static void checkRecording(const char* wave) {
+  struct ClockHost : HostIf {
+    VstTimeInfo info = {};
+    VstTimeInfo* time(VstInt32) override { return &info; }
+    void midiOut(VstEvents*) override {}
+    void beginEdit(int) override {}
+    void endEdit(int) override {}
+    void automate(int, float) override {}
+    void paramsChanged() override {}
+    void sizeWindow(int, int) override {}
+    void names(char* product, char* vendor) override { product[0] = vendor[0] = 0; }
+  } host;
+  auto* p = new Plugin();
+  p->init(false);
+  p->setRate(48000);
+  assert(p->loadPadFileTo(0, 3, wave, 0));
+  auto& q = p->seqs[0];
+  auto& lane = q.pats[0].melody;
+  lane.source = 3; lane.root = 60; lane.key = 0; lane.scale = 1;
+  lane.mono = 2;
+  lane.chordKeys = true;
+  lane.chordKeyVoicing.scaleDegrees = true;
+  lane.chordKeyVoicing.quality = kMelodyChordCount - 2;
+  q.editorView = 2;
+  p->publishMelodies();
+  float data[2][256] = {};
+  float* out[64] = {data[0], data[1]};
+  p->recOn = p->internalPlay = true;
+  p->prefs.preRoll = 0;
+  p->midiIn(0, 0x90, 62, 90);
+  p->midiIn(128, 0x80, 62, 0);
+  p->process(nullptr, out, 256);
+  assert(!p->drainPitchedTakes() && lane.count == 0);
+  p->setKeyboardPitch(0, 61);
+  p->midiIn(0, 0x90, 62, 90);
+  p->midiIn(128, 0x90, 65, 80);
+  p->process(nullptr, out, 256);
+  assert(AtomicLoad(&p->inputNotes[0][62]) == 90 && AtomicLoad(&p->inputNotes[0][65]) == 80);
+  p->midiIn(0, 0x80, 62, 0);
+  p->midiIn(128, 0x80, 65, 0);
+  p->process(nullptr, out, 256);
+  assert(!AtomicLoad(&p->inputNotes[0][62]) && !AtomicLoad(&p->inputNotes[0][65]));
+  assert(p->drainPitchedTakes() && lane.count == 2);
+  assert(lane.events[0].tones == 3 && lane.events[0].pitch == 62 && lane.events[0].intervals[1] == 3);
+  assert(lane.events[1].tones == 3 && lane.events[1].pitch == 65);
+  p->receiveMelodies();
+  assert(p->melodyAudio[0][0].count == 2 && p->inputKeyboardPad(0) == 3);
+  SeqHit hits[8] = {};
+  q.held = q.active = q.power = true;
+  assert(q.collectMelody(lane, 0, 1000, 24000, 0, hits, 8, 2, false) == 6);
+  for (const auto& hit : hits) if (hit.melodicPitch >= 0) assert(!hit.melodicMono);
+  const int count = lane.count;
+  p->setKeyboardPitch(0, -61);
+  p->midiIn(0, 0x90, 62, 90);
+  p->midiIn(128, 0x80, 62, 0);
+  p->process(nullptr, out, 256);
+  assert(!p->drainPitchedTakes() && lane.count == count);
+  p->internalPlay = false;
+  p->process(nullptr, out, 256);
+  p->recQuant = true;
+  for (int division = 0; division < Plugin::kRecordGrids; ++division) {
+    p->recDivision = division;
+    const double grid = Plugin::recordTicks[division] / 960.;
+    assert(fabs(p->quantizeInput(grid * 1.6, 1) - 2 * grid) < 1e-8);
+    assert(fabs(p->quantizeInput(grid * .8, 2) - grid) < 1e-8);
+  }
+  p->setKeyboardPitch(0, 61);
+  p->recDivision = 2;
+  p->recQuant = true;
+  p->prefs.preRoll = 1;
+  p->metronome = false;
+  p->internalPlay = true;
+  p->process(nullptr, out, 256);
+  assert(p->counting && !p->captureReady);
+  float clickPeak = 0;
+  for (float value : data[0]) clickPeak = Max(clickPeak, fabsf(value));
+  assert(clickPeak > 0);
+  for (int i = 0; i < 380 && !p->lastRunning; ++i) p->process(nullptr, out, 256);
+  assert(p->lastRunning && !p->counting && p->captureReady);
+  p->internalPlay = false;
+  p->process(nullptr, out, 256);
+  p->hif = &host;
+  host.info.tempo = 120;
+  host.info.timeSigNumerator = 4;
+  host.info.timeSigDenominator = 4;
+  host.info.flags = kVstTransportPlaying | kVstPpqPosValid | kVstTempoValid | kVstTimeSigValid;
+  const int before = lane.count;
+  for (int i = 0; i < 390; ++i) {
+    host.info.ppqPos = fmod(i * 256. / 24000, 4.);
+    if (i == 0 || i == 380) {
+      p->midiIn(0, 0x90, 62, 95);
+      p->midiIn(128, 0x80, 62, 0);
+    }
+    p->process(nullptr, out, 256);
+    p->drainPitchedTakes();
+  }
+  assert(p->captureReady && lane.count == before + 1);
+  assert(lane.events[before].start % 480 == 0 && lane.events[before].length % 480 == 0);
+  p->hif = nullptr;
+  p->recOn = false;
+  p->process(nullptr, out, 256);
+  const Str saved = p->save();
+  assert(strstr(saved.c(), "recordgrid 1 2"));
+  p->recDivision = 0;
+  p->recQuant = false;
+  p->load(saved.c());
+  assert(p->recQuant && p->recDivision == 2);
+  assert(p->seqs[0].pats[0].melody.count == before + 1);
+  p->destroy();
+  fprintf(stderr, "MIDI Keys, single-key chord capture, polyphonic chord playback, quantize divisions and internal/host count-in passed\n");
+}
+
 int main(int argc, char** argv) {
   assert(argc == 2);
+  {
+    Sample sample;
+    sample.frames = 40;
+    sample.ch[0] = (float*)calloc(40, sizeof(float));
+    sample.ch[1] = (float*)calloc(40, sizeof(float));
+    for (int i = 0; i < 40; ++i) {
+      sample.ch[0][i] = 1;
+      sample.ch[1][i] = i < 20 ? 1.f : -1.f;
+    }
+    assert(SliceZeroCrossing(&sample, 17, 1, 39) == 20);
+    assert(SliceZeroCrossing(&sample, 12, 1, 15) == 12);
+  }
   checkSteelPlate();
   checkLofi();
   checkLofiNoise(argv[1]);
   checkLofiStages();
   checkDupe();
   checkRootDetection();
+  checkRecording(argv[1]);
   @autoreleasepool {
     [NSApplication sharedApplication];
     auto* p = new Plugin();
@@ -914,17 +1156,17 @@ int main(int argc, char** argv) {
     pat.vel[0][0] = 90;
     pat.vel[1][1] = 100;
     pat.vel[40][1] = 95;
-    move(550, 200);
+    move(550, 330);
     assert(key(@"a") && a.selCount() == 3);
     assert(key(@"a", true) && a.selCount() == 0);
     pat.vel[40][1] = 0;
     assert(key(@"a") && key(@"c"));
-    move(700, 200);
+    move(700, 330);
     int r = a.hoverPad, s = a.hoverStep;
     assert(key(@"v") && pat.vel[r - 1][s] == 90 && pat.vel[r][s + 1] == 100);
     assert(key(@"x") && !pat.vel[r - 1][s] && !pat.vel[r][s + 1]);
     assert(key(@"v") && key(@"d") && pat.vel[r - 1][s + 2] == 90);
-    move(350, 200);
+    move(350, 330);
     assert(!key(@"a"));
     fprintf(stderr, "Pattern keys passed\n");
     a.in.down[0] = a.in.pressed[0] = true;
@@ -942,7 +1184,7 @@ int main(int argc, char** argv) {
     a.ui.menu.resultOwner = a.ui.menu.owner;
     a.ui.menu.result = cutoffIndex;
     a.ui.menu.open = false;
-    move(700, 200);
+    move(700, 330);
     const int synthLane = LaneSynth(PS_CUTOFF);
     assert(p->dragLane == synthLane);
     const int targetPad = a.hoverPad, targetStep = a.hoverStep;
@@ -950,11 +1192,11 @@ int main(int argc, char** argv) {
     const int velocity = pat.vel[targetPad][targetStep];
     pat.vel[targetPad][targetStep] = 100;
     a.in.down[0] = a.in.pressed[0] = true;
-    move(700, 200);
-    move(700, 176);
+    move(700, 330);
+    move(700, 306);
     a.in.down[0] = false;
     a.in.released[0] = true;
-    move(700, 176);
+    move(700, 306);
     const int cutoff = pat.get(synthLane, targetPad, targetStep);
     assert(cutoff > 0 && pat.vel[targetPad][targetStep] == 100);
     const Str synthPattern = p->savePart(Plugin::PART_PATTERN, p->cur, 0);
@@ -969,6 +1211,23 @@ int main(int argc, char** argv) {
     a.settings.autoLoad = false;
     a.openSlicer(argv[1]);
     assert(a.sl.open);
+    {
+      auto& pattern = p->S().pats[p->S().current];
+      const int marks = a.sl.marks.n;
+      Sample* audio = a.sl.s;
+      pattern.vel[63][127] = 55;
+      a.in.down[0] = a.in.pressed[0] = true;
+      move(350, 798);
+      a.in.down[0] = false; a.in.released[0] = true;
+      move(350, 798);
+      assert(pattern.vel[63][127] == 0 && pattern.vel[0][0] == 127);
+      assert(a.sl.marks.n == marks && a.sl.s == audio);
+      a.closeSlicer(false);
+      a.openSlicer(argv[1]);
+      assert(a.sl.open);
+      fprintf(stderr, "Rebuild Pattern clears and regenerates without changing slices or audio passed\n");
+    }
+
     move(600, 280);
     assert(!key(@"a"));
     auto wheel = [&](float d) {
@@ -1014,7 +1273,62 @@ int main(int argc, char** argv) {
     wheel(1);
     assert(fabs(sl.viewB - sl.viewA - 1) < 1e-6);
     assert(sl.a == 0 && sl.b == sl.s->frames);
+    const int slicerTheme = a.settings.theme;
+    for (int theme = 0; theme < THEME_COUNT; ++theme) {
+      a.settings.theme = theme;
+      SetTheme(theme);
+      a.firstFrame = true;
+      move(800, 170);
+      // Check both the light stem and its dark edge after the waveform, grid,
+      // and slice markers have rendered. Include the default opening range.
+      const u32 core = StyleMap(StyleFixed(0xFFFFFFFF, 0xFFFFFFFF));
+      const u32 outline = StyleMap(StyleFixed(0xFF121519, 0xFF121519));
+      assert(ShownContrast(core, outline) >= 7.f);
+      auto checkBrace = [&](int stem, int edge) {
+        assert(a.cv.pixelAt(stem, 280) == core && a.cv.pixelAt(edge, 280) == outline);
+      };
+      checkBrace(320, 322);
+      checkBrace(1384, 1383);
+      sl.a = sl.s->frames / 4;
+      sl.b = sl.s->frames * 3 / 4;
+      a.firstFrame = true;
+      move(800, 170);
+      const int left = 320 + (int)lround(sl.a * 1065.0 / sl.s->frames);
+      const int right = 319 + (int)lround(sl.b * 1065.0 / sl.s->frames);
+      checkBrace(left, left - 1);
+      checkBrace(right, right - 1);
+      sl.a = 0;
+      sl.b = sl.s->frames;
+    }
+    a.settings.theme = slicerTheme;
+    SetTheme(slicerTheme);
+    a.firstFrame = true;
+    fprintf(stderr, "Slicer region handles keep both contrast strokes in every skin\n");
     fprintf(stderr, "Slicer pan and zoom checks passed\n");
+    sl.transient = false;
+    auto roundBar = [&] {
+      a.in.down[0] = a.in.pressed[0] = true;
+      move(645, 85);
+      a.in.down[0] = false;
+      a.in.released[0] = true;
+      move(645, 85);
+    };
+    const int divisions = sl.divisions;
+    sl.bars = 1;
+    sl.beats = 2.4;
+    roundBar();
+    assert(sl.bars == 2 && sl.beats == 0);
+    const double regionSeconds = sl.s->frames / sl.s->rate;
+    assert(fabs(sl.bpm - 480 / regionSeconds) < 1e-6);
+    sl.beats = 1.6;
+    roundBar();
+    assert(sl.bars == 2 && sl.beats == 0);
+    sl.bars = 0;
+    sl.beats = .5;
+    roundBar();
+    assert(sl.bars == 1 && sl.beats == 0);
+    assert(sl.a == 0 && sl.b == sl.s->frames && sl.divisions == divisions);
+    fprintf(stderr, "Slicer Round Bar rounds in both directions and keeps the selected audio and divisions\n");
     // Shuffle, then restore both a simple loop and a loop spanning multiple layers.
     for (int count : {8, 16, 80}) {
       if (!sl.open) a.openSlicer(argv[1]);
@@ -1162,6 +1476,12 @@ int main(int argc, char** argv) {
     assert(sliced.vel[0][0] == 77);
     a.slicerExtract(false, true);
     assert(sliced.vel[0][0] == 127);
+    const int markerCount = sl.marks.n;
+    Sample* originalSliceAudio = sl.s;
+    sliced.vel[63][127] = 55;
+    click(350, 798); // Rebuild Pattern
+    assert(sliced.vel[63][127] == 0 && sliced.vel[0][0] == 127);
+    assert(sl.marks.n == markerCount && sl.s == originalSliceAudio);
     sl.smoothingMs = 7.5;
     a.slicerExtract(true, false);
     assert(p->E().pads[0].p.sliceFadeMs == 7.5f);
@@ -1228,9 +1548,9 @@ int main(int argc, char** argv) {
     a.sl.open = false;
     p->S().current = 0;
     p->S().pats[0].melody = {};
-    click(350, 139);
+    click(400, 144);
     assert(a.melodyView == 1);
-    click(650, 224);
+    click(650, 292);
     assert(p->S().pats[0].melody.count == 1 && a.melodySelectionCount == 1);
     assert(key(@"d") && p->S().pats[0].melody.count == 2);
     a.undo();
@@ -1245,21 +1565,21 @@ int main(int argc, char** argv) {
       move(toX, toY);
     };
     assert(!a.melodyDragEdit && a.melodyDragTarget == LANE_VEL);
-    click(353, 164);
+    click(850, 123);
     assert(a.melodyDragEdit);
-    drag(650, 231, 650, 211);
+    drag(650, 299, 650, 279);
     const auto& edit = p->S().pats[0].melody.events[0];
     assert(edit.velocity > beforeDrag.velocity && edit.pitch == beforeDrag.pitch && edit.start == beforeDrag.start);
     a.melodyDragTarget = LaneSynth(PS_CUTOFF);
-    drag(650, 231, 650, 251);
+    drag(650, 299, 650, 319);
     assert(edit.editValue(a.melodyDragTarget) < 0 && edit.pitch == beforeDrag.pitch && edit.length == beforeDrag.length);
     a.melodyDragTarget = LANE_VEL;
-    click(353, 164);
+    click(850, 123);
     assert(!a.melodyDragEdit);
-    drag(680, 231, 745, 231);
+    drag(680, 299, 745, 299);
     const auto afterResize = p->S().pats[0].melody.events[0];
     assert(afterResize.start == beforeDrag.start && afterResize.length > beforeDrag.length);
-    drag(640, 231, 705, 207);
+    drag(640, 299, 705, 275);
     const auto afterMove = p->S().pats[0].melody.events[0];
     assert(afterMove.start > afterResize.start && afterMove.pitch > afterResize.pitch && afterMove.length == afterResize.length);
     auto arrow = [&](unichar character, NSEventModifierFlags modifiers) {
@@ -1275,20 +1595,44 @@ int main(int argc, char** argv) {
     arrow(NSDownArrowFunctionKey, NSEventModifierFlagShift);
     assert(transposed.pitch == afterMove.pitch - 11);
     a.in.shift = false;
-    auto transposeMenu = [&](int item) {
-      a.ui.menu.resultOwner = HashId("melody.transpose");
-      a.ui.menu.result = item;
-      move(700, 200);
-    };
-    transposeMenu(3);
-    assert(transposed.pitch == afterMove.pitch + 1);
-    a.melodySelectionCount = 0;
-    transposeMenu(1);
-    assert(transposed.pitch == afterMove.pitch);
+    click(710, 160); // Semitone up
+    assert(transposed.pitch == afterMove.pitch - 10);
+    click(780, 160); // Octave down
+    assert(transposed.pitch == afterMove.pitch - 22);
+    a.ui.menu.resultOwner = HashId("melody.select"); a.ui.menu.result = 2;
+    move(700, 200);
+    assert(a.melodySelectionCount == 0);
+    a.ui.menu.resultOwner = HashId("melody.select"); a.ui.menu.result = 0;
+    move(700, 200);
+    assert(a.melodySelectionCount == 1);
     click(458, 143);
     assert(a.melodyView == 2);
-    click(650, 224);
+    click(650, 292);
     assert(p->S().pats[0].melody.count == 2 && p->S().pats[0].melody.events[1].tones == 3);
+    const auto chordBeforePan = p->S().pats[0].melody.events[1];
+    const int nav = a.gridBottom() - 30;
+    click(1347, nav);
+    assert(a.melodyZoom == 2 && a.melodyPage > 0);
+    const int zoomedPage = a.melodyPage;
+    drag(820, nav, 1000, nav);
+    assert(a.melodyPage > zoomedPage);
+    click(1369, nav);
+    assert(a.melodyZoom == 1 && a.melodyPage == 0);
+    click(348, nav);
+    assert(a.melodyPitchZoom == 1);
+    const int topPitch = a.melodyOctave;
+    drag(1391, nav - 50, 1391, nav - 10);
+    assert(a.melodyOctave < topPitch);
+    a.in.ctrl = true;
+    a.in.wheel = 1;
+    move(820, 323);
+    a.in.ctrl = false;
+    assert(a.melodyZoom == 2);
+    click(1369, nav);
+    assert(a.melodyZoom == 1 && a.melodyPitchZoom == 0);
+    const auto& chordAfterPan = p->S().pats[0].melody.events[1];
+    assert(chordAfterPan.id == chordBeforePan.id && chordAfterPan.pitch == chordBeforePan.pitch &&
+           chordAfterPan.start == chordBeforePan.start && chordAfterPan.length == chordBeforePan.length);
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.2]];
     move(900, 395);
     [v displayIfNeeded];
@@ -1296,7 +1640,142 @@ int main(int argc, char** argv) {
     [v cacheDisplayInRect:v.bounds toBitmapImageRep:chordPreview];
     [[chordPreview representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
       writeToFile:@"build/mac/chord-editor.png" atomically:YES];
+    {
+      auto& lane = p->S().pats[p->S().current].melody;
+      const Melody original = lane;
+      click(560, 180);
+      assert(a.melodyVoicingPanel);
+      const Rect voice = a.voicingRect();
+      click(voice.x + 180, voice.y + 137);
+      assert(lane.chordKeyVoicing.lead != original.chordKeyVoicing.lead);
+      click(voice.r() - 15, voice.y + 10);
+      assert(!a.melodyVoicingPanel);
+      a.genOpen = true;
+      move(800, 170);
+      const Rect ideas = a.genRect();
+      SetTheme(THEME_STUDIO); move(800, 170);
+      assert(Col.studio && Col.hertz);
+      [v displayIfNeeded];
+      auto studioIdeas = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+      [v cacheDisplayInRect:v.bounds toBitmapImageRep:studioIdeas];
+      [[studioIdeas representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+        writeToFile:@"build/mac/studio-ideas.png" atomically:YES];
+      SetTheme(a.settings.theme); move(800, 170);
+      assert(lane.chordIdeas.initialized);
+      click(ideas.x + 180, ideas.y + 435); // Roll sequence
+      assert(lane.chordIdeas.count > 0);
+      const int movement = lane.chordIdeas.movement;
+      // Hold over the floating panel long enough to exercise lost-release recovery.
+      a.in.down[0] = a.in.pressed[0] = true;
+      move(ideas.x + 85, ideas.y + 337);
+      [NSThread sleepForTimeInterval:.30];
+      e->idle();
+      move(ideas.x + 85, ideas.y + 300);
+      a.in.down[0] = false; a.in.released[0] = true;
+      move(ideas.x + 85, ideas.y + 300);
+      assert(lane.chordIdeas.movement != movement);
+      click(ideas.x + 35, ideas.y + 100);
+      click(ideas.x + 130, ideas.y + 203); // Lock first block
+      assert(lane.chordIdeas.blocks[0].locked);
+      const int lockedPitch = lane.chordIdeas.blocks[0].pitch;
+      click(ideas.x + 130, ideas.y + 173); // Insert rest after first
+      assert(a.chordIdeaSelected == 1 && lane.chordIdeas.blocks[1].rest);
+      drag(ideas.x + 35, ideas.y + 100, ideas.r() - 21, ideas.y + 100);
+      const int lastBlock = lane.chordIdeas.count - 1;
+      assert(lane.chordIdeas.blocks[lastBlock].locked && lane.chordIdeas.blocks[lastBlock].pitch == lockedPitch);
+      click(ideas.x + 300, ideas.y + 435); // Re-roll unlocked
+      assert(lane.chordIdeas.blocks[lastBlock].locked && lane.chordIdeas.blocks[lastBlock].pitch == lockedPitch);
+      click(ideas.r() - 55, ideas.y + 435);
+      assert(lane.count > 0);
+      p->S().editorView = 1; move(800, 170);
+      const Rect melodyIdeas = a.genRect();
+      drag(melodyIdeas.x + 190, melodyIdeas.y + 206, melodyIdeas.x + 190, melodyIdeas.y + 169);
+      lane.generation.lengthLonger = lane.generation.lengthShorter = 0;
+      move(melodyIdeas.x + 430, melodyIdeas.y + 210);
+      a.in.wheel = 1; move(melodyIdeas.x + 430, melodyIdeas.y + 210);
+      assert(lane.generation.lengthLonger == 60 && lane.generation.lengthShorter == 0);
+      a.in.wheel = 2; move(melodyIdeas.x + 550, melodyIdeas.y + 210);
+      assert(lane.generation.lengthLonger == 60 && lane.generation.lengthShorter == 120);
+      drag(melodyIdeas.x + 430, melodyIdeas.y + 210, melodyIdeas.x + 430, melodyIdeas.y + 180);
+      assert(lane.generation.lengthLonger > 60 && lane.generation.lengthLonger < 3840);
+      click(melodyIdeas.r() - 190, melodyIdeas.y + 355);
+      assert(lane.generationSaved && lane.generation.detailed);
+      assert(lane.generation.densityVariation > 0);
+      const Str state = p->saveEngineText(p->cur, false);
+      assert(strstr(state.c(), "mgenx ") && strstr(state.c(), "mci ") && strstr(state.c(), "mcb "));
+      a.genOpen = false; p->S().editorView = 2; lane = original;
+      a.melodyVoicing = lane.chordKeyVoicing; a.melodySelectionCount = 0;
+      p->publishMelodies(); move(800, 170);
+      a.melodyFocus = true;
+      fprintf(stderr, "Voicing popover, mode-specific Ideas, chord locking and saved generation settings passed\n");
+    }
     fprintf(stderr, "Melodic editor modes, note/chord creation, shortcut and Undo passed\n");
+    auto& mixedPattern = p->S().pats[0];
+    const int originalLength = mixedPattern.length;
+    const int tickOffset = (int)lround(originalLength * StepBeats(mixedPattern.res) * kMelodyPPQ);
+    mixedPattern.vel[3][2] = 86;
+    mixedPattern.dur[3][2] = 24;
+    mixedPattern.set(LaneSynth(PS_CUTOFF), 3, 2, 33);
+    a.stepSel[3][2] = 1;
+    a.undoCheck();
+    click(438, 103);
+    assert(mixedPattern.length == originalLength * 2 && mixedPattern.melody.count == 4);
+    assert(mixedPattern.vel[3][originalLength + 2] == 86 && mixedPattern.dur[3][originalLength + 2] == 24);
+    assert(mixedPattern.get(LaneSynth(PS_CUTOFF), 3, originalLength + 2) == 33);
+    for (int i = 0; i < 2; ++i) {
+      const auto& original = mixedPattern.melody.events[i];
+      const auto& copy = mixedPattern.melody.events[i + 2];
+      assert(copy.id != original.id && copy.start == original.start + tickOffset);
+      assert(copy.length == original.length && copy.pitch == original.pitch && copy.tones == original.tones);
+    }
+    a.undo();
+    assert(mixedPattern.length == originalLength && mixedPattern.melody.count == 2);
+    mixedPattern.locked = true;
+    click(438, 103);
+    assert(mixedPattern.length == originalLength);
+    mixedPattern.locked = false;
+    mixedPattern.length = Pattern::kMaxSteps / 2 + 1;
+    click(438, 103);
+    assert(mixedPattern.length == Pattern::kMaxSteps / 2 + 1 && mixedPattern.melody.count == 2);
+    mixedPattern.length = originalLength;
+    a.clearSel();
+    fprintf(stderr, "Pattern X2 repeats the drum steps, graphs, notes and chords in one Undo step\n");
+
+    auto patternMenu = [&](int slot, const char* action) {
+      a.keyMenu(slot, 700, 125);
+      int item = -1;
+      for (int i = 0; i < a.ui.menu.items.n; ++i)
+        if (a.ui.menu.items[i] == action) item = i;
+      assert(item >= 0);
+      a.ui.menu.resultOwner = a.ui.menu.owner;
+      a.ui.menu.result = item;
+      a.ui.menu.open = false;
+      a.keyMenuResult();
+    };
+    const int sourceEngine = p->cur, clipEngine = (sourceEngine + 1) % Plugin::kEngines;
+    move(700, 298);
+    assert(key(@"a") && key(@"c"));
+    patternMenu(0, "Copy");
+    p->selectEngine(clipEngine);
+    p->S().current = 0;
+    auto& clipPattern = p->S().pats[0];
+    p->S().editorView = 0;
+    move(650, 330);
+    assert(a.hoverPad >= 0 && key(@"v"));
+    assert(clipPattern.melody.count == 1 && clipPattern.melody.events[0].tones == 3 && p->S().editorView == 2);
+    clipPattern.clear();
+    p->S().editorView = 1;
+    move(650, 292);
+    assert(key(@"v"));
+    assert(clipPattern.melody.count == 1 && clipPattern.melody.events[0].tones == 3 && p->S().editorView == 2);
+    clipPattern.clear();
+    p->S().editorView = 0;
+    patternMenu(0, "Paste");
+    assert(clipPattern.melody.count == 2 && p->S().editorView == 2);
+    clipPattern.clear();
+    p->S().editorView = 0;
+    p->selectEngine(sourceEngine);
+    fprintf(stderr, "Chord clipboard switches Step and Melody destinations to Chord on paste\n");
     checkMelody(*p, argv[1]);
     checkPercussionEngine(argv[1]);
     const int melodicEngineIndex = p->cur;
@@ -1323,35 +1802,64 @@ int main(int argc, char** argv) {
     p->mix.ech[melodicEngineIndex].out = 2;
     p->S().tmNum = 3;
     a.entries.clear();
+    {
+      DirEntry file;
+      file.path = argv[1];
+      ReadEntryDates(file);
+      assert(file.datesRead && file.modified > 0 && file.created > 0);
+      for (int i = 0; i < 3; ++i) {
+        auto& entry = a.entries.add();
+        entry.name = Str::fmt("Date test %d", i);
+        entry.datesRead = true;
+        entry.modified = i ? i : 0;
+        entry.created = 4 - i;
+        entry.dir = i == 0;
+      }
+      auto& unknown = a.entries.add();
+      unknown.name = "No timestamp";
+      unknown.datesRead = true;
+      a.settings.sortDesc = true;
+      a.settings.sortBy = SORT_MODIFIED;
+      a.applySort();
+      assert(a.entries[0].dir && a.entries[1].modified == 2 && a.entries[3].modified == 0);
+      a.settings.sortBy = SORT_CREATED;
+      a.applySort();
+      assert(a.entries[0].dir && a.entries[1].created == 3 && a.entries[3].created == 0);
+      a.settings.sortDesc = false;
+      a.applySort();
+      assert(a.entries[0].dir && a.entries[1].created == 2 && a.entries[3].created == 0);
+      a.settings.sortBy = SORT_NAME;
+      a.entries.clear();
+    }
     auto& browserSample = a.entries.add();
     browserSample.path = argv[1];
     browserSample.name = "test.wav";
-    a.filesMenu(0, 160, 220);
-    int importAction = -1;
-    for (int i = 0; i < a.ui.menu.items.n; ++i)
-      if (a.ui.menu.items[i] == "Import Melodic...") importAction = i;
-    assert(importAction >= 0);
-    a.ui.menu.resultOwner = a.ui.menu.owner;
-    a.ui.menu.result = importAction;
-    a.ui.menu.open = false;
-    a.filesMenuResult();
-    assert(a.ui.menu.owner == HashId("br.import.melodic") && a.ui.menu.items[2] == "Major (Ionian)");
-    a.ui.menu.resultOwner = a.ui.menu.owner;
-    a.ui.menu.result = 2;
-    a.ui.menu.open = false;
-    a.libMenus();
+    ++a.entriesGen;
+    a.sel = -1;
+    a.scroll = a.scrollT = 0;
+    a.leftTab = 0;
+    a.settings.autoLoad = a.settings.sliceMode = true;
+    click(105, 99);
+    assert(a.settings.melodicBrowse);
+    click(155, 210);
+    assert(a.sel == 0 && !a.sl.open && !p->E().pads[32].layerSample(2));
+    a.in.dbl = true;
+    click(155, 210);
+    click(51, 99);
+    a.settings.autoLoad = a.settings.sliceMode = false;
     auto& imported = p->S().pats[2].melody;
     auto& importedPad = p->E().pads[32];
     assert(imported.source == 32 && imported.root == 70 && imported.key == 10 && p->bank == 2);
-    assert(imported.scale == 1 && a.curLayer() == 2);
+    assert(imported.scale == 0 && a.curLayer() == 2 && p->S().keyboardPitch == 71);
     assert(p->S().editorView == 1 && p->S().current == 2);
     assert(p->S().pats[2].vel[32][0] == 100 && p->seqs[otherEngine].pats[0].vel[32][0] == 94);
     assert(p->song.clips.n == 2 && engineEffects.s[0].type == FX_LOFI);
     assert(importedPad.layerP(2).mode == MODE_GATE && importedPad.layerCount() == 2 && importedPad.sample == originalSample);
     assert(importedPad.percussion.equals(originalPatch));
-    assert(!p->E().pads[31].layerSample(2) && p->E().pads[33].layerP(2).tune == 2);
+    assert(!p->E().pads[31].layerSample(2) && p->E().pads[33].layerP(2).tune == 1);
     assert(p->E().pads[33].layerSample(2) == importedPad.layerSample(2));
     a.undo();
+    assert(p->S().keyboardPitch == 0);
     assert(p->S().current == 2 && p->S().pats[2].vel[32][0] == 100 && importedPad.sample == originalSample);
     assert(!importedPad.layerSample(2) && p->song.clips.n == 2 && p->seqs[otherEngine].editorView == 0);
     assert(engineEffects.s[0].type == FX_LOFI && fabsf(engineEffects.s[0].mix - .35f) < .001f);
@@ -1359,6 +1867,180 @@ int main(int argc, char** argv) {
     a.redo();
     assert(p->S().editorView == 1 && importedPad.layerSample(2) && engineEffects.s[0].type == FX_LOFI);
     assert(importedPad.sample == originalSample);
+    {
+      auto& engine = p->E();
+      const int channel = p->cur;
+      const int pattern = p->S().current;
+      float audio[2][256] = {};
+      float* out[64] = {audio[0], audio[1]};
+      auto countKeys = [&](int note) {
+        int count = 0;
+        for (const auto& voice : engine.voices)
+          if (voice.active && voice.eRelT < 0 && voice.key == Engine::kKeyboardKey + note) {
+            assert(voice.pad == 32);
+            if (!voice.synthesized) assert(voice.hitSemis == note - imported.root);
+            ++count;
+          }
+        return count;
+      };
+      p->midiIn(0, 0x90 | channel, 24, 100);
+      p->midiIn(0, 0x90 | channel, 67, 100);
+      p->processBlock(nullptr, out, 256);
+      assert(countKeys(24) && countKeys(67) && p->S().current == pattern);
+      p->midiIn(0, 0x80 | channel, 24, 0);
+      p->processBlock(nullptr, out, 256);
+      // The imported layer and its synth gate independently. The older layer
+      // may still be playing a one-shot, so inspect its imported counterpart.
+      for (const auto& voice : engine.voices)
+        if (voice.active && voice.key == Engine::kKeyboardKey + 24 && voice.layer == 2) assert(voice.eRelT >= 0);
+      assert(countKeys(67));
+      p->midiIn(0, 0x80 | channel, 67, 0);
+      p->processBlock(nullptr, out, 256);
+      assert(!p->S().keyboardArp.enabled);
+      click(1310, 162);
+      assert(a.melodyArpPanel && !p->S().keyboardArp.enabled);
+      click(1205, 162);
+      assert(p->S().keyboardArp.enabled);
+      p->setKeyboardArp(channel, {{ARP_UP, 6, 1, 100}, true});
+      p->midiIn(0, 0x90 | channel, 60, 100);
+      p->midiIn(0, 0x90 | channel, 64, 100);
+      p->processBlock(nullptr, out, 256);
+      assert(countKeys(60) && !countKeys(64));
+      for (int i = 0; i < 12 && !countKeys(64); ++i) p->processBlock(nullptr, out, 256);
+      assert(countKeys(64));
+      p->midiIn(0, 0x80 | channel, 60, 0);
+      p->midiIn(0, 0x80 | channel, 64, 0);
+      p->processBlock(nullptr, out, 256);
+      assert(p->keyboardArpRun[channel].next < 0);
+      const auto engineState = p->saveEngineText(channel, false);
+      assert(strstr(engineState.c(), "mkeys 71") && strstr(engineState.c(), "marp 1 6 1 100"));
+      click(1205, 162);
+      assert(!p->S().keyboardArp.enabled && p->S().keyboardArp.settings.rate == 6);
+      assert(strstr(p->saveEngineText(channel, false).c(), "marp 0 6 1 100 1"));
+      click(1310, 162);
+      assert(!p->S().keyboardArp.enabled && !a.melodyArpPanel);
+      p->setKeyboardArp(channel, {});
+      click(458, 144);
+      assert(p->S().editorView == 2);
+      a.ui.menu.resultOwner = HashId("chord.mode");
+      a.ui.menu.result = 1;
+      move(650, 200);
+      a.ui.menu.resultOwner = HashId("melody.key");
+      a.ui.menu.result = 0;
+      move(650, 200);
+      a.ui.menu.resultOwner = HashId("melody.scale");
+      a.ui.menu.result = 0;
+      move(650, 200);
+      assert(imported.key == 0 && imported.scale == 1);
+
+      assert(imported.chordKeys && imported.chordKeyVoicing.scaleDegrees);
+      p->publishMelodies();
+      p->midiIn(0, 0x90 | channel, 62, 100);
+      p->processBlock(nullptr, out, 256);
+      bool chordPitches[128] = {};
+      for (const auto& voice : engine.voices) {
+        if (voice.active && !voice.synthesized && voice.layer == 2 && voice.eRelT < 0 &&
+            voice.key == Engine::kKeyboardKey + 62)
+          chordPitches[(int)voice.hitSemis + imported.root] = true;
+      }
+      assert(chordPitches[62] && chordPitches[65] && chordPitches[69] && !chordPitches[66]);
+      p->midiIn(0, 0x80 | channel, 62, 0);
+      p->processBlock(nullptr, out, 256);
+      for (const auto& voice : engine.voices)
+        if (voice.active && voice.layer == 2 && voice.key == Engine::kKeyboardKey + 62) assert(voice.eRelT >= 0);
+      p->setKeyboardArp(channel, {{ARP_UP, 6, 1, 100}, true});
+      p->midiIn(0, 0x90 | channel, 62, 100);
+      p->processBlock(nullptr, out, 256);
+      assert(countKeys(62) && !countKeys(65));
+      for (int i = 0; i < 12 && !countKeys(65); ++i) p->processBlock(nullptr, out, 256);
+      assert(countKeys(65));
+      p->midiIn(0, 0x80 | channel, 62, 0);
+      p->processBlock(nullptr, out, 256);
+      p->setKeyboardArp(channel, {});
+      imported.chordKeys = false;
+      imported.chordKeyVoicing = {};
+      imported.key = 10;
+      imported.scale = 0;
+      click(423, 144);
+      assert(p->S().editorView == 1);
+      p->publishMelodies();
+      fprintf(stderr, "Browser import, polyphonic MIDI input and live arpeggiation passed\n");
+    }
+
+    {
+      auto& q = p->S();
+      const int channel = p->cur, previous = q.current;
+      q.current = Sequencer::kPatterns - 1;
+      auto& pat = q.pats[q.current];
+      pat.clear();
+      float audio[2][256] = {};
+      float* out[64] = {audio[0], audio[1]};
+      const bool quant = p->recQuant;
+      const int preRoll = p->prefs.preRoll;
+      p->recQuant = true;
+      p->prefs.preRoll = 0;
+      p->recOn = p->internalPlay = true;
+      q.editorView = 0;
+      p->setKeyboardPitch(channel, 0);
+      p->midiIn(0, 0x90 | channel, p->E().pads[0].p.note, 83);
+      p->processBlock(nullptr, out, 256);
+      assert(pat.vel[0][0] == 83 && pat.melody.count == 0);
+      p->midiIn(0, 0x80 | channel, p->E().pads[0].p.note, 0);
+      q.editorView = 1;
+      p->setKeyboardPitch(channel, imported.root + 1);
+      p->recQuant = false;
+      p->setKeyboardArp(channel, {{ARP_DOWN, 6, 1, 100}, true});
+      p->midiIn(0, 0x90 | channel, 62, 92);
+      p->midiIn(0, 0x90 | channel, 65, 81);
+      p->processBlock(nullptr, out, 256);
+      p->midiIn(0, 0x80 | channel, 62, 0);
+      p->midiIn(128, 0x80 | channel, 65, 0);
+      p->processBlock(nullptr, out, 256);
+      assert(p->drainPitchedTakes() && pat.melody.count == 2);
+      assert(pat.melody.events[0].pitch == 62 && pat.melody.events[0].velocity == 92);
+      assert(pat.melody.events[0].start >= 0 && pat.melody.events[0].length < pat.melody.events[1].length);
+      pat.clear();
+      q.editorView = 2;
+      p->recQuant = true;
+      auto& lane = pat.melody;
+      lane.source = 32; lane.root = imported.root; lane.key = 0; lane.scale = 1;
+      lane.chordKeys = true;
+      lane.chordKeyVoicing.quality = kMelodyChordCount - 2;
+      lane.chordKeyVoicing.scaleDegrees = true;
+      p->publishMelodies();
+      p->midiIn(0, 0x90 | channel, 62, 77);
+      p->processBlock(nullptr, out, 256);
+      p->midiIn(0, 0x80 | channel, 62, 0);
+      p->processBlock(nullptr, out, 256);
+      assert(p->drainPitchedTakes() && lane.count == 1);
+      const auto chord = lane.events[0];
+      assert(chord.tones == 3 && chord.pitch == 62 && chord.intervals[1] == 3 && chord.velocity == 77);
+      assert(ForkMelodyChords(lane, 3840) && lane.count == 4 && lane.events[0].hasExpandedNotes);
+      for (int i = 1; i < 4; ++i) assert(lane.events[i].expandedNote && lane.events[i].velocity == chord.velocity);
+      assert(ForkMelodyChords(lane, 3840) && lane.count == 4);
+      assert(lane.events[0].id == chord.id && lane.events[0].tones == 3);
+      assert(strstr(p->saveEngineText(channel, false).c(), "forked=1"));
+      p->recOn = p->internalPlay = false;
+      p->processBlock(nullptr, out, 256);
+      p->internalPlay = true;
+      p->midiIn(0, 0x90 | channel, 48, 96);
+      p->processBlock(nullptr, out, 256);
+      auto& sharedArp = p->keyboardArpRun[channel];
+      assert(sharedArp.held[48] == 96 && sharedArp.pattern[62].hit.melodicPitch == 62 && sharedArp.step == 1);
+      p->midiIn(0, 0x80 | channel, 48, 0);
+      p->processBlock(nullptr, out, 256);
+      p->internalPlay = false;
+      p->processBlock(nullptr, out, 256);
+      p->recQuant = quant;
+      p->prefs.preRoll = preRoll;
+      p->setKeyboardArp(channel, {});
+      p->E().allNotesOff();
+      pat.clear();
+      q.current = previous;
+      q.editorView = 1;
+      p->publishMelodies();
+      fprintf(stderr, "Live pad, polyphonic melody and chord recording passed, including unduplicated chord expansion\n");
+    }
 
     const Str layerWave = Str::fmt("%s-layer.wav", argv[1]);
     float tone[9600];
@@ -1369,7 +2051,7 @@ int main(int argc, char** argv) {
     for (int layer : {0, 2}) {
       const int otherLayer = 2 - layer;
       auto* preserved = importedPad.layerSample(otherLayer);
-      assert(a.importMelodicInstrument(layerWave.c(), 1, layer));
+      assert(a.importMelodicInstrument(layerWave.c(), layer));
       assert(imported.root == 70 && imported.count == 2 && importedPad.layerSample(otherLayer) == preserved);
       assert(importedPad.layerP(layer).tune == 1 && importedPad.layerP(layer).mode == MODE_GATE);
       assert(importedPad.percussion.equals(originalPatch));
@@ -1417,14 +2099,59 @@ int main(int argc, char** argv) {
     p->selectEngine(melodicEngineIndex);
     assert(p->bank == 2 && p->selPad == 32);
     move(800, 170);
-    imported.scale = 0;
-    click(813, 142);
-    assert(!imported.fold);
     imported.scale = 1;
-    click(813, 142);
-    assert(imported.fold);
-    click(813, 142);
+    imported.fold = 0;
+    a.ui.menu.resultOwner = HashId("melody.scaleQuantize"); a.ui.menu.result = 1;
+    move(700, 200);
     assert(!imported.fold);
+
+    {
+      const Melody saved = imported;
+      const bool visible = a.melodyGraphVisible, paint = a.melodyGraphPaint;
+      const int target = a.melodyDragTarget;
+      imported = {}; imported.source = 32; imported.root = 60; imported.scale = 1;
+      imported.add(pitched(0, 240, 60));
+      imported.add(pitched(960, 240, 62));
+      imported.add(pitched(1920, 240, 64));
+      imported.events[1].locked = 1;
+      p->S().editorView = 1;
+      a.melodyGraphVisible = true; a.melodyGraphPaint = false; a.melodyDragTarget = LANE_VEL;
+      move(800, 170);
+      const int headerY = 348 + a.H - App::BH;
+      click(510, headerY + 9);
+      assert(a.melodyGraphPaint);
+      drag(361, headerY + 24, 875, headerY + 72);
+      assert(imported.events[0].velocity > 110 && imported.events[2].velocity < 20);
+      assert(imported.events[1].velocity == 100);
+      click(510, headerY + 9);
+      assert(!a.melodyGraphPaint);
+      imported = saved;
+      a.melodyGraphVisible = visible; a.melodyGraphPaint = paint; a.melodyDragTarget = target;
+      a.melodySelectionCount = 0;
+      p->publishMelodies();
+    }
+
+    {
+      const int current = p->cur, other = otherEngine;
+      const int oldView = p->seqs[other].editorView;
+      const bool oldBrowse = a.settings.melodicBrowse;
+      bool visited[Plugin::kEngines], modes[Plugin::kEngines];
+      memcpy(visited, a.engineVisited, sizeof visited);
+      memcpy(modes, a.engineMelodicBrowse, sizeof modes);
+      a.engineVisited[other] = false;
+      p->seqs[other].editorView = 2;
+      p->selectEngine(other); move(800, 170);
+      assert(p->S().editorView == 0 && !a.settings.melodicBrowse && p->bank == 1 && p->selPad == 23);
+      p->S().editorView = 2; a.settings.melodicBrowse = true;
+      p->selectEngine(current); move(800, 170);
+      p->selectEngine(other); move(800, 170);
+      assert(p->S().editorView == 2 && a.settings.melodicBrowse);
+      p->seqs[other].editorView = oldView;
+      p->selectEngine(current); move(800, 170);
+      memcpy(a.engineVisited, visited, sizeof visited);
+      memcpy(a.engineMelodicBrowse, modes, sizeof modes);
+      a.settings.melodicBrowse = oldBrowse;
+    }
 
     a.settings.hidePtr = true;
     a.modSel = MS_MACRO1;
@@ -1558,6 +2285,47 @@ int main(int argc, char** argv) {
       a.firstFrame = true;
       move(800, 170);
       assert(a.waveVisible);
+      if (theme == THEME_STUDIO || theme == THEME_SPECTRUM || theme == THEME_SYNTHWAVE || theme == THEME_HIFI) {
+        assert(theme == THEME_STUDIO ? Col.studio : theme == THEME_SPECTRUM ? Col.spectrum : theme == THEME_HIFI ? Col.hifi : Col.synthwave);
+        if (theme == THEME_SYNTHWAVE) {
+          assert(Col.waveFg == 0xFF24DDEB && Col.note == 0xFFFF3898);
+          assert(Col.selectionInk == 0xFF24DDEB && Col.playheadInk == 0xFFFFAA55);
+        }
+        // Capture a representative Step view for visual review without changing the test state.
+        auto& seq = p->S();
+        auto& pat = seq.pats[seq.current];
+        auto* savedPattern = new Pattern(pat);
+        const int oldView = seq.editorView, oldMelodyView = a.melodyView;
+        const int oldBank = p->bank, oldPad = p->selPad;
+        const bool oldIdeas = a.genOpen;
+        memset(pat.vel, 0, sizeof pat.vel);
+        for (int step = 0; step < 16; ++step) {
+          if (step % 4 == 0) pat.vel[0][step] = 110;
+          if (step % 8 == 4) pat.vel[1][step] = 105;
+          if (step % 2 == 0) pat.vel[2][step] = 85;
+        }
+        seq.editorView = a.melodyView = 0; p->bank = p->selPad = 0; a.genOpen = false;
+        a.firstFrame = true; move(800, 170);
+        [v displayIfNeeded];
+        auto preview = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+        [v cacheDisplayInRect:v.bounds toBitmapImageRep:preview];
+        [[preview representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+          writeToFile:(theme == THEME_STUDIO ? @"build/mac/studio-preview.png" : theme == THEME_SPECTRUM ? @"build/mac/spectrum-preview.png" : theme == THEME_HIFI ? @"build/mac/hifi-preview.png" : @"build/mac/synthwave-preview.png") atomically:YES];
+        pat = *savedPattern; delete savedPattern;
+        seq.editorView = oldView; a.melodyView = oldMelodyView;
+        p->bank = oldBank; p->selPad = oldPad; a.genOpen = oldIdeas;
+        a.firstFrame = true; move(800, 170);
+        for (int engine = 0; engine < 8; ++engine) {
+          auto& channel = p->mix.ech[engine];
+          const bool mute = channel.mute, power = p->seqs[engine].power, solo = channel.solo;
+          click(468 + engine * 73, 16); assert(bool(channel.mute) != mute);
+          click(468 + engine * 73, 16); assert(bool(channel.mute) == mute);
+          click(468 + engine * 73, 33); assert(bool(p->seqs[engine].power) != power);
+          click(468 + engine * 73, 33); assert(bool(p->seqs[engine].power) == power);
+          click(468 + engine * 73, 50); assert(bool(channel.solo) != solo);
+          click(468 + engine * 73, 50); assert(bool(channel.solo) == solo);
+        }
+      }
       if (theme == THEME_HERTZ) {
         p->E().triggerPad(32, 1);
         for (int block = 0; block < 6; ++block) p->E().render(waveLeft, waveRight, 1024);
@@ -1578,7 +2346,109 @@ int main(int argc, char** argv) {
         move(800, 170);
       }
       a.rightTab = 0;
+      const int keyboard = AtomicLoad(&p->S().keyboardPitch);
+      for (int view = 0; view < 3; ++view) {
+        p->S().editorView = view;
+        a.firstFrame = true;
+        move(700, 300);
+        assert(a.melodyView == view && AtomicLoad(&p->S().keyboardPitch) == keyboard);
+      }
+      // Render both new synth modulation pages and both Ideas modes in every skin.
+      a.soundTab = App::SOUND_SYNTH;
+      for (int page = 3; page <= 4; ++page) {
+        a.percPage = page; a.firstFrame = true; move(800, 170);
+        if (theme == THEME_STUDIO) {
+          [v displayIfNeeded];
+          auto shot = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+          [v cacheDisplayInRect:v.bounds toBitmapImageRep:shot];
+          [[shot representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+            writeToFile:(page == 3 ? @"build/mac/studio-envelopes.png" : @"build/mac/studio-lfo.png") atomically:YES];
+        }
+      }
+      const bool oldGen = a.genOpen;
+      a.genOpen = true;
+      for (int view = 1; view <= 2; ++view) {
+        p->S().editorView = view; a.firstFrame = true; move(800, 170);
+        const Rect ideas = a.genRect();
+        assert(ideas.w >= 720 && ideas.h >= 450);
+        if (theme == THEME_STUDIO && view == 1) {
+          [v displayIfNeeded];
+          auto shot = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+          [v cacheDisplayInRect:v.bounds toBitmapImageRep:shot];
+          [[shot representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+            writeToFile:@"build/mac/studio-melody-ideas.png" atomically:YES];
+        }
+      }
+      if (theme == THEME_STUDIO) {
+        a.rightTab = 0; a.editorFull = false; a.ui.menu.open = false; a.ui.active = 0;
+        a.drag = App::DRAG_NONE; a.stepDraw = 0; a.panel = App::PANEL_NONE;
+        auto& lane = p->S().pats[p->S().current].melody;
+        auto& ideaPat = p->S().pats[p->S().current];
+        const auto oldLocked = ideaPat.locked; const auto oldLo = ideaPat.lockLo; const auto oldHi = ideaPat.lockHi;
+        ideaPat.locked = false; ideaPat.lockLo = ideaPat.lockHi = 0;
+        const Melody original = lane;
+        p->S().editorView = 1; move(800, 170);
+        const Rect ideas = a.genRect();
+        const int mono = lane.mono;
+        click(ideas.x + 540, ideas.y + 101);
+        assert(bool(lane.mono) != bool(mono));
+        a.ui.menu.resultOwner = HashId("idea.melodyKey"); a.ui.menu.result = 2;
+        move(800, 170); assert(lane.key == 2);
+        a.ui.menu.resultOwner = HashId("idea.melodyScale"); a.ui.menu.result = 3;
+        move(800, 170); assert(lane.scale == 3);
+        lane = original; ideaPat.locked = oldLocked; ideaPat.lockLo = oldLo; ideaPat.lockHi = oldHi; p->publishMelodies();
+      }
+      a.genOpen = oldGen; a.percPage = 0;
     }
+    a.settings.theme = THEME_HERTZ;
+    SetTheme(THEME_HERTZ);
+    p->page = 0;
+    a.pageFull = a.editorFull = false;
+    a.waveGrow = 0;
+    a.ui.menu.open = false;
+    a.ui.active = 0;
+    p->S().editorView = 1;
+    move(700, 300);
+    const int baseBottom = a.gridBottom();
+    drag(840, baseBottom + 18, 840, baseBottom - 32);
+    assert(a.waveGrow > 0 && !a.pageFull && !a.editorFull);
+    Settings savedLayout;
+    savedLayout.load();
+    assert(savedLayout.patternSplit == a.waveGrow);
+    drag(840, baseBottom - a.waveGrow + 18, 840, baseBottom + 18);
+    assert(a.waveGrow == 0);
+    click(350, 144);
+    assert(p->S().editorView == 0);
+    click(400, 144);
+    assert(p->S().editorView == 1);
+    const int keyboardBeforeToggle = AtomicLoad(&p->S().keyboardPitch);
+    click(350, 160);
+    assert((AtomicLoad(&p->S().keyboardPitch) > 0) != (keyboardBeforeToggle > 0));
+    click(350, 160);
+    assert((AtomicLoad(&p->S().keyboardPitch) > 0) == (keyboardBeforeToggle > 0));
+    const bool quantizeBefore = p->recQuant;
+    click(1190, 46);
+    assert(p->recQuant != quantizeBefore);
+    click(1190, 46);
+    a.ui.menu.resultOwner = HashId("record.division");
+    a.ui.menu.result = 3;
+    move(700, 300);
+    assert(p->recDivision == 3);
+    [v displayIfNeeded];
+    auto patternPreview = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+    [v cacheDisplayInRect:v.bounds toBitmapImageRep:patternPreview];
+    [[patternPreview representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+      writeToFile:@"build/mac/pattern-layout-hertz.png" atomically:YES];
+    a.setSize(App::MINW, App::MINH);
+    for (int view = 0; view < 3; ++view) {
+      p->S().editorView = view;
+      a.firstFrame = true;
+      move(700, 300);
+      assert(a.gridBottom() - a.waveGrowMax() >= 320);
+    }
+    a.setSize(App::BW, App::BH);
+    a.waveGrow = 0;
+    fprintf(stderr, "Pattern modes, MIDI Keys and input quantize controls, continuous divider and saved layout passed in every skin and minimum size\n");
     synthPad.percussion.setSourceEnabled(true, false);
     a.settings.theme = oldTheme;
     SetTheme(oldTheme);
@@ -1936,6 +2806,90 @@ int main(int argc, char** argv) {
 
 
 
+    p->selPad = 0;
+    a.selLayer[0] = 0;
+    assert(p->loadPadFile(0, argv[1], 0));
+    auto& loopParams = p->E().pads[0].p;
+    auto* loopSample = p->E().pads[0].sample;
+    loopParams.mode = MODE_LOOP;
+    loopParams.lmS = .25f;
+    loopParams.lmE = .75f;
+    loopParams.xfade = .4f;
+    loopParams.xcurve = 0;
+    a.pageFull = a.editorFull = false;
+    a.waveGrow = 0;
+    a.rightTab = 0;
+    a.soundTab = App::SOUND_SAMPLES;
+    a.showAmpEnv = a.showFreeEnv = false;
+    a.autoZoom = 0;
+    a.viewA = 0; a.viewB = a.envExt = a.viewMaxPrev = 1;
+    a.modSel = MS_NONE;
+    for (int theme = 0; theme < THEME_COUNT; ++theme) {
+      a.settings.theme = theme;
+      SetTheme(theme);
+      a.ui.active = 0;
+      a.showLoopCrossfade = false;
+      move(800, 170);
+      const int crossfadeX = Col.hstyle ? 1274 : 1266;
+      const int crossfadeY = Col.hstyle ? 611 : 608;
+      click(crossfadeX, crossfadeY);
+      assert(a.showLoopCrossfade && loopParams.xfade == .4f);
+      click(crossfadeX, crossfadeY);
+      assert(!a.showLoopCrossfade && loopParams.xfade == .4f);
+    }
+    // Test the same gesture helper used by both waveform renderers.
+    const Rect overlay(500, 500, 700, 90);
+    a.showLoopCrossfade = true;
+    auto overlayFrame = [&](int x, int y, bool pressed, bool down) {
+      a.in.setMouse(x, y);
+      a.in.pressed[0] = pressed;
+      a.in.down[0] = down;
+      a.cv.pushClip(overlay);
+      const bool hit = a.drawLoopCrossfade(overlay, loopParams, *loopSample);
+      a.cv.popClip();
+      return hit;
+    };
+    a.viewA = 0; a.viewB = 1;
+    a.ui.active = 0;
+    a.drag = App::DRAG_NONE;
+    a.ui.menu.open = false;
+    assert(overlayFrame(955, 509, true, true));
+    assert(overlayFrame(920, 509, false, true));
+    overlayFrame(920, 509, false, false);
+    assert(loopParams.xfade > .59f && loopParams.xfade < .61f);
+    assert(overlayFrame(972, 545, true, true));
+    overlayFrame(972, 555, false, true);
+    overlayFrame(972, 555, false, false);
+    assert(loopParams.xcurve > .19f && loopParams.xcurve < .21f);
+    loopParams.reverse = 1;
+    loopParams.xfade = .4f;
+    a.ui.active = 0;
+    assert(overlayFrame(745, 509, true, true));
+    overlayFrame(780, 509, false, true);
+    overlayFrame(780, 509, false, false);
+    assert(loopParams.xfade > .59f && loopParams.xfade < .61f);
+    loopParams.loopAlt = 1;
+    assert(!overlayFrame(780, 509, true, true) && a.ui.active == 0);
+    loopParams.loopAlt = 0;
+    a.showLoopCrossfade = false;
+    const float crossfade = loopParams.xfade;
+    assert(!overlayFrame(780, 509, true, true) && loopParams.xfade == crossfade);
+    a.in.down[0] = a.in.pressed[0] = false;
+    const Str loopState = p->save();
+    loopParams.xfade = 0;
+    assert(p->load(loopState.c()) && fabsf(loopParams.xfade - crossfade) < .001f);
+    a.settings.theme = THEME_HERTZ;
+    SetTheme(THEME_HERTZ);
+    a.showLoopCrossfade = true;
+    a.showAmpEnv = a.showFreeEnv = false;
+    a.viewA = 0; a.viewB = a.envExt = a.viewMaxPrev = 1;
+    move(800, 170);
+    [v displayIfNeeded];
+    auto crossfadePreview = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+    [v cacheDisplayInRect:v.bounds toBitmapImageRep:crossfadePreview];
+    [[crossfadePreview representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+      writeToFile:@"build/mac/loop-crossfade-hertz.png" atomically:YES];
+    fprintf(stderr, "Waveform crossfade X switch in every skin, forward/reverse length, curve, bypassed overlay and state recall passed\n");
     p->destroy();
     [window release];
   }

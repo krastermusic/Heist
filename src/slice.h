@@ -2,6 +2,10 @@
 #pragma once
 #include "engine.h"
 
+// Find a nearby zero crossing within inclusive frame bounds. Return the target
+// when no crossing is found within the search window.
+int SliceZeroCrossing(const Sample* sample, int target, int lo, int hi);
+
 // Slice start positions (frames, ascending, the first is 'from') inside [from, to).
 // divisions > 0: that many equal slices. Otherwise transients; sensitivity 0..1 (classic default 0.75), the strongest
 // maxSlices are kept.

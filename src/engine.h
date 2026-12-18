@@ -178,6 +178,9 @@ struct PadParams {
   float psend[kAuxes] = {0, 0, 0, 0};
 };
 
+// Continuous parameter ranges used by the editor's relative multi-edit mode.
+bool PadFloatRange(size_t offset, float& lo, float& hi);
+
 // the pad-level part of layer 1's settings, kept when a layer's settings are reset
 inline void PadKeepPadFields(PadParams& to, const PadParams& from) {
   to.note = from.note; to.mute = from.mute; to.solo = from.solo; to.layerMode = from.layerMode; to.velsens = from.velsens;
@@ -235,13 +238,36 @@ float EnvShapeDown(float x, float curve);
 double AutoBpm(double seconds, double* bars);
 
 struct PadAmpEnvelope {
-  bool enabled = false;
-  float attack = 0, hold = 0, decay = 0, curve = 0;
-  int elapsed = 0;
-  float tick(float inverseRate) { return PercEnvelope(elapsed++ * inverseRate, attack, hold, decay, curve); }
-  bool finished(float inverseRate) const { return elapsed * inverseRate >= attack + hold + decay; }
+  bool enabled = false, legacy = false, releasing = false, done = false, releaseDriven = false;
+  float attack = 0, hold = 0, decay = 0, sustain = 1, release = 0;
+  float ac = 0, dc = 0, rc = 0, legacyCurve = 0, releaseLevel = 0;
+  int elapsed = 0, releaseStart = 0;
+  float tick(float inverseRate, bool gateOff, bool oneShot) {
+    const float t = elapsed * inverseRate;
+    if (legacy) {
+      ++elapsed;
+      done = t >= attack + hold + decay;
+      return done ? 0.f : PercEnvelope(t, attack, hold, decay, legacyCurve);
+    }
+    float level;
+    if (t < attack) level = EnvShapeUp(t / attack, ac);
+    else if (t < attack + decay) level = sustain + (1 - sustain) * EnvShapeDown((t - attack) / decay, dc);
+    else level = sustain;
+    if (!releasing && (gateOff || (oneShot && t >= attack + decay + hold))) {
+      releasing = true;
+      releaseStart = elapsed;
+      releaseLevel = level;
+    }
+    if (releasing) {
+      const float duration = Max(32 * inverseRate, release);
+      const float x = (elapsed - releaseStart) * inverseRate / duration;
+      done = x >= 1;
+      level = done ? 0.f : releaseLevel * EnvShapeDown(x, rc);
+    }
+    ++elapsed;
+    return level;
+  }
 };
-
 struct Voice {
   bool active = false, synthesized = false, layerAudition = false;
   float sampleSourceL = 1.f, sampleSourceR = 1.f, synthBlend = 1.f;
@@ -326,8 +352,10 @@ struct Voice {
 // messages from the GUI to the audio thread (single producer, single consumer)
 struct EngineMsg { int type, a, b; MelodyEvent note; };
 enum { MSG_TRIGGER = 1, MSG_STOP_PREVIEW = 2, MSG_PREVIEW = 3, MSG_TRIGGER_LAYER = 4, MSG_RELEASE_GUI = 5, MSG_TRIGGER_PITCH = 6, MSG_PANIC = 7,
-       MSG_PAD_AUDITION = 8, MSG_MELODY_AUDITION = 9 };   // 10.71: a = pad * Pad::kLayers + layer, b = vel (0: only stop it) - the browser's preview through the pad   // PITCH: b = vel + 256 * (semitones + 64)
+       MSG_PAD_AUDITION = 8, MSG_MELODY_AUDITION = 9, MSG_MELODY_KEY = 10, MSG_CHORD_PREVIEW = 11 };   // 10.71: a = pad * Pad::kLayers + layer, b = vel (0: only stop it) - the browser's preview through the pad   // PITCH: b = vel + 256 * (semitones + 64)
 const int KEY_REPEAT = -3;   // 9.27: Pad Repeat hits (recorded like hand-played ones)
+const int KEY_CHORD_PREVIEW = -5;
+const int KEY_MELODY_GUI = -4;  // Piano-roll audition
 const int KEY_GUI = -2;   // voices started by a click: released when the mouse button goes up
 
 struct Engine {
@@ -468,6 +496,8 @@ struct Engine {
   void triggerPad(int pad, float vel01, int gateSamples = -1, const HitMods* mods = nullptr, int key = -1, int onlyLayer = -1,
                   bool linked = false);
   void releaseMelody();
+  static constexpr int kKeyboardKey = 640;  // distinct from drum, channel-10 and sequencer keys
+  void releaseKeyboard();
   void clockMelody(double beat, double samplesPerBeat);
   void triggerMelody(const SeqHit& hit, double beat, double samplesPerBeat);
   void patternRestart();   // pattern looped: "Round robin reset" pads start again at layer 1

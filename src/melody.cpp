@@ -37,6 +37,19 @@ int Melody::nearestPitch(int pitch) const {
   }
   return pitch;
 }
+void QuantizeMelodyEvent(const Melody& lane, MelodyEvent& note) {
+  if (note.locked) return;
+  const int oldPitch = note.pitch;
+  const int newPitch = lane.nearestPitch(oldPitch);
+  if (note.tones && !note.scaleDegrees) {
+    for (int j = 0; j < note.tones; ++j) {
+      const int tone = Clamp(oldPitch + int(note.intervals[j]), 0, 127);
+      note.intervals[j] = (signed char)(lane.nearestPitch(tone) - newPitch);
+    }
+  }
+  note.pitch = (u8)newPitch;
+  if (note.tones && note.scaleDegrees) VoiceMelodyChord(lane, note, ReadMelodyVoicing(note));
+}
 int Melody::transposeDegree(int pitch, int degrees) const {
   pitch = nearestPitch(pitch);
   while (degrees != 0) {
@@ -57,6 +70,27 @@ static u32 MelodyRandom(u32& state) {
   state ^= state << 5;
   return state;
 }
+
+MelodyVoicing ReadMelodyVoicing(const MelodyEvent& event) {
+  MelodyVoicing voicing;
+  voicing.quality = event.quality;
+  voicing.inversion = event.inversion;
+  voicing.spread = event.spread;
+  voicing.voices = event.voiceCount;
+  voicing.strum = event.strum;
+  voicing.dynamics = event.velocitySpread;
+  voicing.lead = event.voiceLead;
+  voicing.scaleDegrees = event.scaleDegrees;
+  voicing.bass = event.bass;
+  voicing.arpBass = event.arpBass;
+  voicing.arp = event.arp;
+  if (event.customCount) {
+    voicing.customCount = event.customCount;
+    memcpy(voicing.custom, event.custom, sizeof voicing.custom);
+  }
+  return voicing;
+}
+
 void VoiceMelodyChord(const Melody& lane, MelodyEvent& event, const MelodyVoicing& voicing) {
   const int quality = Clamp(voicing.quality, 0, kMelodyChordCount - 1);
   event.quality = (u8)quality;
@@ -65,18 +99,23 @@ void VoiceMelodyChord(const Melody& lane, MelodyEvent& event, const MelodyVoicin
   event.voiceCount = (u8)Clamp(voicing.voices, 0, kMelodyTones);
   event.velocitySpread = (u8)Clamp(voicing.dynamics, 0, 40);
   event.voiceLead = voicing.lead;
+  event.bass = (u8)Clamp(int(voicing.bass), 0, 2);
+  event.scaleDegrees = voicing.scaleDegrees;
   event.customCount = (u8)Clamp(voicing.customCount, 1, kMelodyTones);
   memcpy(event.custom, voicing.custom, sizeof event.custom);
   event.strum = (short)Clamp(voicing.strum, -240, 240);
   int offsets[kMelodyTones] = {};
   int count = 0;
-  if (quality == kMelodyChordCount - 2) {
+  const bool degrees = voicing.scaleDegrees && lane.scale != 0;
+  const auto& scale = kSpreadScales[Clamp(lane.scale, 0, kSpreadScaleCount - 1)];
+  int degree = 0;
+  if (degrees || quality == kMelodyChordCount - 2) {
     event.pitch = (u8)lane.nearestPitch(event.pitch);
+    const int pc = SpreadPitchClass(event.pitch - lane.key);
+    while (degree + 1 < scale.count && scale.semitones[degree] != pc) ++degree;
+  }
+  if (quality == kMelodyChordCount - 2) {
     count = Clamp(voicing.voices ? voicing.voices : 3, 1, kMelodyTones);
-    const auto& scale = kSpreadScales[Clamp(lane.scale, 0, kSpreadScaleCount - 1)];
-    int degree = 0;
-    while (degree + 1 < scale.count && scale.semitones[degree] != SpreadPitchClass(event.pitch - lane.key))
-      ++degree;
     for (int i = 0; i < count; ++i) offsets[i] = SpreadInterval(scale, degree + i * 2) - scale.semitones[degree];
   } else {
     const auto& chord = kMelodyChords[quality];
@@ -85,6 +124,16 @@ void VoiceMelodyChord(const Melody& lane, MelodyEvent& event, const MelodyVoicin
     count = Clamp(voicing.voices ? voicing.voices : base, 1, kMelodyTones);
     for (int i = 0; i < count; ++i)
       offsets[i] = (custom ? voicing.custom[i % base] : chord.intervals[i % base]) + 12 * (i / base);
+    if (degrees) {
+      // Preserve the interval's chord function, then take its pitch from the key.
+      // A major or minor third both take the third degree above the root.
+      static constexpr int generic[] = {0, 1, 1, 2, 2, 3, 4, 4, 4, 5, 6, 6};
+      for (int i = 0; i < count; ++i) {
+        const int pitchClass = SpreadPitchClass(offsets[i]);
+        const int octave = (offsets[i] - pitchClass) / 12;
+        offsets[i] = SpreadInterval(scale, degree + generic[pitchClass]) - scale.semitones[degree] + 12 * octave;
+      }
+    }
   }
   std::sort(offsets, offsets + count);
   for (int i = 0; i < Clamp(voicing.inversion, 0, count - 1); ++i) {
@@ -121,6 +170,95 @@ int MelodyToneStart(const MelodyEvent& e, int tone) {
   return e.start + (e.strum < 0 ? int(e.tones) - 1 - tone : tone) * abs(e.strum);
 }
 int MelodyGateTicks(const MelodyEvent& e) { return Max(1, e.length * int(e.gate) / 100); }
+int MelodyBassPitch(const MelodyEvent& e) {
+  if (!e.tones || !e.bass) return -1;
+  int pitch = e.pitch;
+  if (e.bass == 2) {
+    pitch += *std::min_element(e.intervals, e.intervals + e.tones);
+  }
+  return pitch - 12;
+}
+
+int ArpPitch(const int* pitches, int count, const MelodyArp& arp, int step) {
+  int expanded[128];
+  if (arp.octaves > 1) {
+    bool included[128] = {};
+    for (int oct = 0; oct < arp.octaves; ++oct)
+      for (int i = 0; i < count && pitches[i] + oct * 12 < 128; ++i)
+        included[pitches[i] + oct * 12] = true;
+    count = 0;
+    for (int pitch = 0; pitch < 128; ++pitch) if (included[pitch]) expanded[count++] = pitch;
+    pitches = expanded;
+  }
+  const int total = count;
+  const bool pingPong = arp.mode == ARP_UP_DOWN || arp.mode == ARP_DOWN_UP;
+  const int period = pingPong && total > 1 ? 2 * total - 2 : total;
+  int index = step % period;
+  if (index >= total) index = period - index;
+  switch (arp.mode) {
+    case ARP_DOWN:
+    case ARP_DOWN_UP:
+      index = total - 1 - index;
+      break;
+    case ARP_RANDOM: {
+      // Calculate from the pulse so that exports and seeks reproduce the order.
+      u32 random = (u32(step) + 1u) * 0x9E3779B9u;
+      index = MelodyRandom(random) % total;
+      break;
+    }
+    case ARP_OUTSIDE_IN:
+      index = index % 2 ? total - 1 - index / 2 : index / 2;
+      break;
+    case ARP_INSIDE_OUT: {
+      const int middle = (total - 1) / 2;
+      index = index % 2 ? middle + 1 + index / 2 : middle - index / 2;
+      break;
+    }
+  }
+  return pitches[index];
+}
+
+MelodyTones::MelodyTones(const MelodyEvent& e, bool mono, int length, int firstTick, int lastTick, bool legacyArp)
+    : event(e), end(e.start + length), first(firstTick), last(lastTick), chord(e.tones && !mono),
+      bassPending(chord && MelodyBassPitch(e) >= 0 && (!legacyArp || !e.arp.mode || !e.arpBass)) {
+  if (!chord || !legacyArp || !e.arp.mode) return;
+  for (int i = 0; i < e.tones; ++i) sorted[pitchCount++] = e.pitch + e.intervals[i];
+  if (e.arpBass && MelodyBassPitch(e) >= 0) sorted[pitchCount++] = MelodyBassPitch(e);
+  std::sort(sorted, sorted + pitchCount);
+  pitchCount = (int)(std::unique(sorted, sorted + pitchCount) - sorted);
+  pulse = Max(0, (first - e.start) / kArpRateTicks[e.arp.rate]);
+}
+
+bool MelodyTones::next(MelodyTone& tone) {
+  if (bassPending) {
+    bassPending = false;
+    if (event.start >= first && event.start < last) {
+      tone = {event.start, end, MelodyBassPitch(event), event.velocity};
+      return true;
+    }
+  }
+  if (pitchCount) {
+    const int rate = kArpRateTicks[event.arp.rate];
+    int start = event.start + pulse * rate;
+    if (start < first) { start += rate; ++pulse; }
+    if (start >= Min(end, last)) return false;
+    const int pitch = ArpPitch(sorted, pitchCount, event.arp, pulse++);
+    int velocity = event.velocity;
+    for (int i = 0; i < event.tones; ++i)
+      if (event.pitch + event.intervals[i] == pitch) { velocity += event.dynamics[i]; break; }
+    tone = {start, Min(end, start + Max(1, rate * event.arp.gate / 100)), pitch, Clamp(velocity, 1, 127)};
+    return true;
+  }
+  while (index < (chord ? event.tones : 1)) {
+    const int i = index++;
+    const int start = chord ? MelodyToneStart(event, i) : event.start;
+    if (start < first || start >= Min(end, last)) continue;
+    tone = {start, end, event.pitch + (chord ? event.intervals[i] : 0),
+            Clamp((int)event.velocity + (chord ? event.dynamics[i] : 0), 1, 127)};
+    return true;
+  }
+  return false;
+}
 static bool MelodyTies(const MelodyEvent& before, const MelodyEvent& after) {
   return !before.tones && !after.tones && before.tied && before.pitch == after.pitch &&
          before.start + before.length == after.start;
@@ -167,20 +305,56 @@ bool MelodyEvent::hasSoundEdits() const {
 bool ExpandMelodyChord(Melody& lane, int index, int end) {
   if (index < 0 || index >= lane.count) return false;
   const MelodyEvent chord = lane.events[index];
-  if (!chord.tones || lane.count - 1 + chord.tones > kMelodyEvents) return false;
+  if (!chord.tones) return false;
+  MelodyTones tones(chord, false, MelodyGateTicks(chord), 0, end);
+  MelodyTone tone;
+  int count = 0;
+  while (tones.next(tone)) if (++count > kMelodyEvents - lane.count + 1) return false;
   lane.erase(index);
-  for (int i = 0; i < chord.tones; ++i) {
+  MelodyTones expansion(chord, false, MelodyGateTicks(chord), 0, end);
+  while (expansion.next(tone)) {
     MelodyEvent note = chord;
     note.id = 0;
     note.tones = note.tied = 0;
-    note.start = MelodyToneStart(chord, i);
-    if (note.start >= end || note.start >= chord.start + chord.length) continue;
-    note.length = Min(end, chord.start + MelodyGateTicks(chord)) - note.start;
-    note.pitch = (u8)(chord.pitch + chord.intervals[i]);
-    note.velocity = (u8)Clamp(int(chord.velocity) + chord.dynamics[i], 1, 127);
+    note.scaleDegrees = false;
+    note.bass = note.arpBass = 0;
+    note.arp = {};
+    note.start = tone.start;
+    note.length = Min(end, tone.end) - tone.start;
+    note.pitch = (u8)tone.pitch;
+    note.velocity = (u8)tone.velocity;
     note.gate = 100;
+    if (chord.arp.mode) note.setEditValue(LANE_REPEAT, 1);
     if (note.length > 0) lane.add(note);
   }
+  return true;
+}
+
+bool ForkMelodyChords(Melody& lane, int end, int only) {
+  Melody copy = lane;
+  for (int i = 0; i < lane.count; ++i) {
+    if (only >= 0 && i != only) continue;
+    const auto& chord = lane.events[i];
+    if (!chord.tones || chord.hasExpandedNotes || chord.start >= end) continue;
+    MelodyTones tones(chord, false, MelodyGateTicks(chord), 0, end, false);
+    MelodyTone tone;
+    while (tones.next(tone)) {
+      MelodyEvent note = chord;
+      note.id = 0;
+      note.tones = note.tied = note.bass = note.arpBass = 0;
+      note.arp = {};
+      note.scaleDegrees = false;
+      note.expandedNote = true;
+      note.pitch = tone.pitch;
+      note.velocity = tone.velocity;
+      note.start = tone.start;
+      note.length = Min(end, tone.end) - tone.start;
+      note.gate = 100;
+      if (!copy.add(note)) return false;
+    }
+    copy.events[i].hasExpandedNotes = true;
+  }
+  lane = copy;
   return true;
 }
 void GenerateMelody(Melody& lane, const MelodyGeneration& s, int end, int grid, int barTicks) {
@@ -189,7 +363,8 @@ void GenerateMelody(Melody& lane, const MelodyGeneration& s, int end, int grid, 
   if (end < 1) return;
   int pitches[128], count = 0;
   const int lo = Clamp(Min(s.low, s.high), 0, 127), hi = Clamp(Max(s.low, s.high), 0, 127);
-  for (int pitch = lo; pitch <= hi; ++pitch) if (lane.hasPitch(pitch)) pitches[count++] = pitch;
+  for (int pitch = lo; pitch <= hi; ++pitch)
+    if ((s.detailed && !s.useScale) || lane.hasPitch(pitch)) pitches[count++] = pitch;
   if (!count) return;
   lane.generation = s;
   lane.generationSaved = 1;
@@ -218,14 +393,28 @@ void GenerateMelody(Melody& lane, const MelodyGeneration& s, int end, int grid, 
     for (int i = 0; i < lane.count; ++i) {
       const auto& e = lane.events[i];
       if (e.tones && e.start <= t && e.start + e.length > t && (!chord || e.start > chord->start)) chord = &e;
-      if (!e.tones && e.start <= t && e.start + MelodyGateTicks(e) > t) occupied = true;
+      // In mono mode use the full drawn note length, including retained chords
+      // and locked notes. Gate time can be shorter than the piano-roll rectangle.
+      if ((lane.mono || !e.tones) && e.start <= t &&
+          e.start + (lane.mono ? e.length : MelodyGateTicks(e)) > t) occupied = true;
     }
     int density = s.density;
+    if (s.detailed && s.densityVariation) density += roll(2 * s.densityVariation + 1) - s.densityVariation;
     if (beat) density += (s.profile == 6 ? 65 : s.syncopation) / 2 - 15;
     else if (s.profile == 0) density += 20;
     if (occupied || roll(100) >= Clamp(density, 0, 100)) continue;
-    const int jump = roll(100) < s.movement ? 1 : 2 + roll(1 + s.complexity / 18);
-    walk = Clamp(walk + (roll(2) ? jump : -jump), 0, count - 1);
+    const int jump = s.detailed ? Max(0, s.step + roll(2 * s.movementVariation + 1) - s.movementVariation)
+                                : roll(100) < s.movement ? 1 : 2 + roll(1 + s.complexity / 18);
+    if (s.detailed) {
+      const int target = pitches[walk] + (roll(2) ? jump : -jump);
+      int best = 0;
+      for (int i = 1; i < count; ++i) if (abs(pitches[i] - target) < abs(pitches[best] - target)) best = i;
+      walk = best;
+      if (s.rangeVariation && roll(100) < 25) {
+        const int registerTarget = pitches[walk] + roll(2 * s.rangeVariation + 1) - s.rangeVariation;
+        for (int i = 0; i < count; ++i) if (abs(pitches[i] - registerTarget) < abs(pitches[walk] - registerTarget)) walk = i;
+      }
+    } else walk = Clamp(walk + (roll(2) ? jump : -jump), 0, count - 1);
     int target = pitches[walk];
     if (s.profile == 2) target = pitches[(n * 2) % count];
     else if (s.profile == 3 && motifSize) target = motif[0];
@@ -250,9 +439,10 @@ void GenerateMelody(Melody& lane, const MelodyGeneration& s, int end, int grid, 
       target = best;
     }
     if (motifSize < 8) motif[motifSize++] = target;
-    int length = Min(end - t, grid * (1 + roll(1 + s.noteLength / 18)));
+    int length = Min(end - t, s.detailed ? Max(1, s.lengthTicks - s.lengthShorter + roll(s.lengthShorter + s.lengthLonger + 1))
+                                         : grid * (1 + roll(1 + s.noteLength / 18)));
     for (int i = 0; i < lane.count; ++i)
-      if (!lane.events[i].tones && lane.events[i].start > t) length = Min(length, lane.events[i].start - t);
+      if ((lane.mono || !lane.events[i].tones) && lane.events[i].start > t) length = Min(length, lane.events[i].start - t);
     for (int i = 0; i < lane.rangeCount; ++i)
       if (lane.protectedRanges[i].start > t) length = Min(length, lane.protectedRanges[i].start - t);
     MelodyEvent e = {};
@@ -267,14 +457,158 @@ void GenerateMelody(Melody& lane, const MelodyGeneration& s, int end, int grid, 
   }
 }
 
+void ReadChordIdeas(ChordIdeas& ideas, const Melody& lane, int end) {
+  ideas.count = 0;
+  int cursor = 0;
+  while (cursor < end && ideas.count < kChordIdeaBlocks) {
+    const MelodyEvent* next = nullptr;
+    for (int i = 0; i < lane.count; ++i) {
+      const auto& e = lane.events[i];
+      if (e.tones && e.start >= cursor && e.start < end && (!next || e.start < next->start)) next = &e;
+    }
+    if (!next || next->start > cursor) {
+      int stop = next ? next->start : end;
+      ideas.blocks[ideas.count++] = {stop - cursor, 60, 0, true, false};
+      cursor = stop;
+    } else {
+      int length = Clamp(next->length, 1, end - cursor);
+      ideas.blocks[ideas.count++] = {length, next->pitch, next->quality, false, bool(next->locked)};
+      auto& block = ideas.blocks[ideas.count - 1];
+      block.inversion = next->inversion; block.spread = next->spread; block.voices = next->voiceCount;
+      block.bass = next->bass; block.lead = next->voiceLead; block.voiced = true;
+      if (lane.chordKeyVoicing.scaleDegrees && lane.scale) SetChordIdeaPitch(block, lane);
+      cursor += length;
+    }
+  }
+  ideas.initialized = 1;
+}
+
+void SetChordIdeaDegree(ChordIdeaBlock& b, const Melody& lane, int degree, int octave) {
+  const auto& scale = kSpreadScales[Clamp(lane.scale, 1, kSpreadScaleCount - 1)];
+  b.degree = Clamp(degree, 0, scale.count - 1);
+  b.octave = Clamp(octave, -1, 9);
+  b.pitch = Clamp(b.octave * 12 + lane.key + scale.semitones[b.degree], 0, 127);
+  b.quality = kMelodyChordCount - 2;
+}
+
+void SetChordIdeaPitch(ChordIdeaBlock& b, const Melody& lane) {
+  const auto& scale = kSpreadScales[Clamp(lane.scale, 1, kSpreadScaleCount - 1)];
+  int pitch = lane.nearestPitch(b.pitch);
+  int pc = SpreadPitchClass(pitch - lane.key), degree = 0;
+  while (degree + 1 < scale.count && scale.semitones[degree] != pc) ++degree;
+  SetChordIdeaDegree(b, lane, degree, (pitch - lane.key - scale.semitones[degree]) / 12);
+}
+
+MelodyVoicing ChordIdeaVoicing(const Melody& lane, const ChordIdeaBlock& b) {
+  auto v = lane.chordKeyVoicing;
+  v.quality = Clamp(b.quality, 0, kMelodyChordCount - 1);
+  if (b.voiced) {
+    v.inversion = b.inversion; v.spread = b.spread; v.voices = b.voices;
+    v.bass = b.bass; v.lead = b.lead;
+  }
+  return v;
+}
+
+void RollChordIdea(ChordIdeaBlock& b, const Melody& lane, ChordIdeas& ideas) {
+  auto roll = [&](int n) { return int(MelodyRandom(ideas.seed) % Max(1, n)); };
+  const auto& scale = kSpreadScales[Clamp(lane.scale, 1, kSpreadScaleCount - 1)];
+  if (lane.chordKeyVoicing.scaleDegrees && lane.scale) {
+    int degree = b.degree >= 0 ? b.degree : 0;
+    int move = Max(1, ideas.movement + roll(2 * ideas.movementVariation + 1) - ideas.movementVariation);
+    degree = (degree + (roll(2) ? move : -move) + scale.count * 8) % scale.count;
+    SetChordIdeaDegree(b, lane, degree, b.octave);
+  } else {
+    int move = Max(1, ideas.movement + roll(2 * ideas.movementVariation + 1) - ideas.movementVariation);
+    b.pitch = Clamp(b.pitch + (roll(2) ? move : -move), 0, 127);
+    b.degree = -1; b.quality = Clamp(lane.chordKeyVoicing.quality, 0, kMelodyChordCount - 3);
+  }
+  auto v = lane.chordKeyVoicing;
+  b.voiced = true; b.inversion = v.inversion; b.spread = v.spread; b.voices = v.voices;
+  b.bass = v.bass; b.lead = v.lead;
+  if (roll(100) < Clamp(ideas.voicingVariation, 0, 100)) {
+    b.inversion = roll(3); b.spread = roll(3);
+  }
+  b.rest = false;
+}
+
+void GenerateChordIdeas(ChordIdeas& ideas, const Melody& lane, int end, bool regenerate) {
+  if (end < 1) return;
+  auto roll = [&](int n) { return int(MelodyRandom(ideas.seed) % Max(1, n)); };
+  if (regenerate && ideas.initialized && ideas.count > 0) {
+    for (int i = 0; i < ideas.count; ++i) {
+      auto& b = ideas.blocks[i];
+      if (!b.locked && !b.rest) RollChordIdea(b, lane, ideas);
+    }
+    return;
+  }
+  const int count = Clamp(ideas.chordCount, 1, 32);
+  const int rate = Max(1, ideas.rate);
+  if ((long long)count * rate > end) return;
+  ideas.count = 0;
+  ChordIdeaBlock b;
+  b.pitch = Clamp(60 + lane.key, 0, 127);
+  if (lane.chordKeyVoicing.scaleDegrees && lane.scale) SetChordIdeaDegree(b, lane, 0, 5);
+  else b.quality = Clamp(lane.chordKeyVoicing.quality, 0, kMelodyChordCount - 3);
+  for (int i = 0; i < count; ++i) {
+    if (i) RollChordIdea(b, lane, ideas);
+    else {
+      auto v = lane.chordKeyVoicing;
+      b.voiced = true; b.inversion = v.inversion; b.spread = v.spread;
+      b.voices = v.voices; b.bass = v.bass; b.lead = v.lead;
+    }
+    b.length = rate; b.rest = false; b.locked = false;
+    if (rate >= 2 && roll(100) < ideas.restAmount) {
+      b.length = Max(1, rate * 3 / 4);
+      ideas.blocks[ideas.count++] = b;
+      auto rest = b; rest.length = rate - b.length; rest.rest = true;
+      ideas.blocks[ideas.count++] = rest;
+    } else ideas.blocks[ideas.count++] = b;
+  }
+  ideas.initialized = 1;
+}
+
+bool ApplyChordIdeas(Melody& lane, const ChordIdeas& ideas, int end) {
+  if (!ideas.initialized || ideas.count < 1 || end < 1) return false;
+  Melody result = lane;
+  for (int i = result.count - 1; i >= 0; --i) {
+    const auto& e = result.events[i];
+    if (e.tones && e.start < end && !e.locked) result.erase(i);
+  }
+  int at = 0;
+  for (int i = 0; i < Clamp(ideas.count, 0, kChordIdeaBlocks) && at < end; ++i) {
+    const auto& b = ideas.blocks[i];
+    const int length = Clamp(b.length, 1, end - at);
+    if (!b.rest) {
+      bool protectedOverlap = false;
+      for (int j = 0; j < result.count; ++j) {
+        const auto& e = result.events[j];
+        if (e.tones && e.locked && at < e.start + e.length && e.start < at + length) protectedOverlap = true;
+      }
+      if (!protectedOverlap) {
+        MelodyEvent e = {};
+        e.start = at; e.length = length; e.pitch = (u8)Clamp(b.pitch, 0, 127);
+        e.velocity = 100; e.gate = 100; e.probability = 100;
+        auto voicing = ChordIdeaVoicing(lane, b);
+        VoiceMelodyChord(result, e, voicing);
+        if (!result.add(e)) return false;
+      }
+    }
+    at += length;
+  }
+  lane = result;
+  return true;
+}
+
 int MelodyPitchRows(const Melody& lane, bool chords, int end, int* pitches) {
   bool occupied[128] = {};
   for (int i = 0; i < lane.count; ++i) {
     const auto& note = lane.events[i];
-    if ((note.tones != 0) != chords || note.start >= end) continue;
-    occupied[note.pitch] = true;
-    if (chords) for (int t = 0; t < note.tones; ++t)
+    if (note.start >= end || (chords && !note.tones) || (!chords && note.hasExpandedNotes)) continue;
+    if (chords || !note.tones) occupied[note.pitch] = true;
+    for (int t = 0; t < note.tones; ++t)
       occupied[Clamp(int(note.pitch) + note.intervals[t], 0, 127)] = true;
+    const int bass = MelodyBassPitch(note);
+    if (bass >= 0) occupied[bass] = true;
   }
   int rows = 0;
   for (int pitch = 0; pitch < 128; ++pitch)

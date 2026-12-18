@@ -23,7 +23,7 @@ enum {
   PS_SH_RATE, PS_SH_SLEW, PS_SH_SYNC, PS_REPEATS, PS_INTERVAL,
   PS_LEVEL, PS_PAN, PS_SAMPLE_LEVEL, PS_QUALITY,
   PS_PART_PITCH, PS_PART_GAIN = PS_PART_PITCH + 8, PS_PART_DAMP = PS_PART_GAIN + 8,
-  PS_PART_PHASE = PS_PART_DAMP + 8, PS_SAMPLE_PAN = PS_PART_PHASE + 8, PS_BALANCE, PS_PAD_ENV, PS_PAD_ATTACK, PS_PAD_HOLD, PS_PAD_DECAY, PS_PAD_CURVE, PS_COUNT
+  PS_PART_PHASE = PS_PART_DAMP + 8, PS_SAMPLE_PAN = PS_PART_PHASE + 8, PS_BALANCE, PS_PAD_ENV, PS_PAD_ATTACK, PS_PAD_HOLD, PS_PAD_DECAY, PS_PAD_CURVE, PS_PAD_SUSTAIN, PS_PAD_RELEASE, PS_PAD_AC, PS_PAD_DC, PS_PAD_RC, PS_PAD_ADHSR, PS_COUNT
 };
 enum {
   PS_SRC_AMP, PS_SRC_FAST, PS_SRC_SLOW, PS_SRC_LFO1, PS_SRC_LFO2, PS_SRC_SH,
@@ -73,6 +73,7 @@ Str PercSaveSynthPreset(const PercPatch& patch);
 bool PercLoadSynthPreset(const char* text, PercPatch& patch);
 void PercSpectrum(int mode, float peak, float roll, float space, float decay,
                   float* ratios, float* weights, float* damping);
+float PercLfoShape(float phase, int wave);
 float PercEnvelope(float seconds, float attack, float hold, float decay, float curve);
 float PercOscillatorShape(float phase, float shape, float pulseWidth);
 float PercDrive(int type, float x);

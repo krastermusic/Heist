@@ -349,6 +349,9 @@ void Engine::releaseVoice(Voice& v, float seconds, float curve, bool freeToo) {
     v.fRelT = v.et;
     v.fRelLvl = v.fVal;
   }
+  if (v.synthesized && v.padAmp.enabled && !v.padAmp.legacy && freeToo) {
+    v.padAmp.releaseDriven = true;
+  }
   v.eRelT = v.et;
   v.eRelLvl = v.env;
   v.eRelLen = Max(1.f, floorf(seconds * (float)sr + 1e-3f));   // (10.58: whole samples, as designed - 66.15 -> 66)
@@ -364,7 +367,8 @@ void Engine::cutVoice(Voice& v) {
   if (v.eRelT >= 0 && v.eRelLen <= chokeSamples) return;
   v.eRelT = -1;
   v.loopRel = false;
-  releaseVoice(v, chokeSeconds, 0.f);
+  releaseVoice(v, chokeSeconds, 0.f, false);
+  v.padAmp.releaseDriven = false;
 }
 
 // 9.55 (fitted to the design's envelopes): the curves are hyperbolic, y = (1 + a) x / (1 + a x) with a = 6.49^c - 1
@@ -747,8 +751,18 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     }
   PadAmpEnvelope padAmp;
   if (np > 0 && !auditionLayer && pd.percussion.get(PS_PAD_ENV) != 0) {
-    padAmp = {true, pd.percussion.get(PS_PAD_ATTACK), pd.percussion.get(PS_PAD_HOLD),
-              pd.percussion.get(PS_PAD_DECAY), pd.percussion.get(PS_PAD_CURVE)};
+    const auto& patch = pd.percussion;
+    padAmp.enabled = true;
+    padAmp.legacy = patch.get(PS_PAD_ADHSR) == 0;
+    padAmp.attack = patch.get(PS_PAD_ATTACK);
+    padAmp.hold = patch.get(PS_PAD_HOLD);
+    padAmp.decay = patch.get(PS_PAD_DECAY);
+    padAmp.sustain = patch.get(PS_PAD_SUSTAIN);
+    padAmp.release = patch.get(PS_PAD_RELEASE);
+    padAmp.ac = patch.get(PS_PAD_AC);
+    padAmp.dc = patch.get(PS_PAD_DC);
+    padAmp.rc = patch.get(PS_PAD_RC);
+    padAmp.legacyCurve = patch.get(PS_PAD_CURVE);
   }
   for (int k = 0; k < np; k++) {
     int l = play[k];
@@ -768,7 +782,7 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
       v->melodic = mods && mods->melodic;
       v->melodyChord = mods && mods->melodyChord;
       v->melodyEdited = mods && mods->melodyEdits;
-      v->gateLeft = v->mode == MODE_GATE && gateSamples > 0 ? gateSamples : -1;
+      v->gateLeft = (key == KEY_CHORD_PREVIEW || v->mode == MODE_GATE) && gateSamples > 0 ? gateSamples : -1;
       v->hitSemis = mods ? mods->synthPitch() : 0;
       v->mpan = mods ? mods->pan : 0;
       rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
@@ -805,7 +819,7 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     v->gr *= gain[k];
     pd.layerFlash[l] = 1.f;
     int m = v->mode;
-    if (gateSamples > 0 && (m == MODE_GATE || m == MODE_LOOP)) v->gateLeft = gateSamples;
+    if (gateSamples > 0 && (key == KEY_CHORD_PREVIEW || m == MODE_GATE || m == MODE_LOOP)) v->gateLeft = gateSamples;
   }
   // Pad Linking: linked pads play along (once - links don't chain)
   if (!linked && !(mods && mods->melodic) && (pd.p.linkLo || pd.p.linkHi))
@@ -854,6 +868,12 @@ void Engine::noteOff(int note) {
   }
 }
 
+void Engine::releaseKeyboard() {
+  for (auto& v : voices)
+    if (v.active && v.key >= kKeyboardKey && v.key < kKeyboardKey + 128)
+      releaseVoice(v, v.eRel, v.eRelC);
+}
+
 void Engine::releaseMelody() {
   for (auto& v : voices) if (v.active && v.melodic && v.melodyEnd >= 0) {
     v.melodyEnd = -1;
@@ -893,7 +913,7 @@ void Engine::triggerMelody(const SeqHit& hit, double beat, double samplesPerBeat
   if (hit.melodicMono) {
     Voice* latest = nullptr;
     for (auto& v : voices) {
-      if (!v.active || !v.melodic) continue;
+      if (!v.active || !v.melodic || v.key >= 0) continue;
       if (v.melodyWait || (v.melodyFadeTotal && !v.melodyFadeOut)) {
         retire(v);
         continue;
@@ -902,7 +922,7 @@ void Engine::triggerMelody(const SeqHit& hit, double beat, double samplesPerBeat
     }
     const int outgoing = latest ? latest->key : 0;
     for (auto& v : voices) {
-      if (!v.active || !v.melodic) continue;
+      if (!v.active || !v.melodic || v.key >= 0) continue;
       if (v.key != outgoing) { retire(v); continue; }
       const double tail = v.glideEnd > v.et && v.glideEnd > v.glideStart
           ? v.glideFrom * (v.glideEnd - v.et) / (v.glideEnd - v.glideStart) : 0;
@@ -931,7 +951,7 @@ void Engine::triggerMelody(const SeqHit& hit, double beat, double samplesPerBeat
       // A layered note can have both gated and one-shot layers. A legato
       // transition retains only the layers that can follow the held note.
       for (auto& v : voices)
-        if (v.active && v.melodic && v.key != token) retire(v);
+        if (v.active && v.melodic && v.key < 0 && v.key != token) retire(v);
     }
   }
   if (!retained) triggerPad(hit.pad, hit.vel / 127.f, hit.gate, &hit.mods, token);
@@ -1142,6 +1162,29 @@ void Engine::render(MixBus& bus, int off, int n) {
         triggerPad(pad, m.b / 127.f, 1 + (int)(Min(secs, 30.0) * sr), nullptr, -1, layer);
       }
     }
+    else if (m.type == MSG_MELODY_KEY && m.b < 0) {
+      for (auto& v : voices) if (v.active && v.key == KEY_MELODY_GUI)
+        releaseVoice(v, v.eRel, v.eRelC);
+    }
+    else if (m.type == MSG_MELODY_KEY && m.a >= 0 && m.a < kPads) {
+      HitMods mods;
+      mods.melodic = true;
+      mods.pitchedNote = Clamp(m.b, 0, 127);
+      mods.pitch = float(mods.pitchedNote - pads[m.a].p.note);
+      triggerPad(m.a, 100 / 127.f, -1, &mods, KEY_MELODY_GUI);
+    }
+    else if (m.type == MSG_CHORD_PREVIEW && m.b < 0) {
+      for (auto& v : voices) if (v.active && v.key == KEY_CHORD_PREVIEW) cutVoice(v);
+    }
+    else if (m.type == MSG_CHORD_PREVIEW && m.a >= 0 && m.a < kPads) {
+      HitMods mods;
+      FillMelodyEdits(m.note, mods);
+      mods.melodic = true;
+      mods.pitchedNote = ((m.b >> 18) & 255) - 1;
+      mods.pitch += float(((m.b >> 8) & 255) - 128);
+      const int samples = Max(1, (int)lround(sr * Clamp(m.note.length, 1, 3600000) / 1000.0));
+      triggerPad(m.a, (m.b & 255) / 127.f, samples, &mods, KEY_CHORD_PREVIEW);
+    }
     else if (m.type == MSG_MELODY_AUDITION) {
       HitMods mods;
       FillMelodyEdits(m.note, mods);
@@ -1252,12 +1295,12 @@ void Engine::render(MixBus& bus, int off, int n) {
         if (v.melodyWait > 0) { --v.melodyWait; continue; }
         float gain = mono;
         if (v.padAmp.enabled) {
-          if (v.padAmp.finished(inverseRate)) { v.active = false; break; }
-          gain *= v.padAmp.tick(inverseRate);
+          gain *= v.padAmp.tick(inverseRate, v.eRelT >= 0, v.mode == MODE_ONESHOT);
+          if (v.padAmp.done) { v.active = false; break; }
         }
-        if (v.eRelT >= 0) gain *= Max(0.f, 1.f - float((v.et - v.eRelT) / v.eRelLen));
+        if (v.eRelT >= 0 && !v.padAmp.releaseDriven) gain *= Max(0.f, 1.f - float((v.et - v.eRelT) / v.eRelLen));
         if (v.melodyFadeIn) gain *= (13 - v.melodyFadeIn--) / 12.f;
-        if (v.eRelT >= 0 && v.et - v.eRelT >= v.eRelLen) { v.active = false; break; }
+        if (v.eRelT >= 0 && !v.padAmp.releaseDriven && v.et - v.eRelT >= v.eRelLen) { v.active = false; break; }
         const float glide = v.glideEnd > v.et && v.glideEnd > v.glideStart
           ? float(v.glideFrom * (v.glideEnd - v.et) / (v.glideEnd - v.glideStart)) : 0.f;
         float l, r;
@@ -1345,13 +1388,16 @@ void Engine::render(MixBus& bus, int off, int n) {
     double hi = v.looping ? Max(v.endPos, v.loopB + 1.0) : v.endPos;
     for (int i = 0; i < n; i++) {
       if (v.melodyFadeTotal && !v.melodyFadeOut) { v.active = false; break; }
-      if (v.melodic && v.gateLeft >= 0 && --v.gateLeft < 0 && v.pad >= 0) releaseVoice(v, v.eRel, v.eRelC);
+      if (v.melodic && v.gateLeft >= 0 && --v.gateLeft < 0 && v.pad >= 0) {
+        if (v.key == KEY_CHORD_PREVIEW) cutVoice(v);
+        else releaseVoice(v, v.eRel, v.eRelC);
+      }
       const float monoGain = v.melodyFadeTotal ? (float)v.melodyFadeOut-- / v.melodyFadeTotal : 1.f;
       if (v.melodyWait > 0) { --v.melodyWait; continue; }
       float padAmpGain = 1.f;
       if (v.padAmp.enabled) {
-        if (v.padAmp.finished(inverseRate)) { v.active = false; break; }
-        padAmpGain = v.padAmp.tick(inverseRate);
+        padAmpGain = v.padAmp.tick(inverseRate, v.eRelT >= 0, v.mode == MODE_ONESHOT);
+        if (v.padAmp.done) { v.active = false; break; }
       }
       if (v.delay > 0) { v.delay--; continue; }   // pre delay
       if (!v.melodic && v.gateLeft >= 0 && --v.gateLeft < 0 && v.pad >= 0) releaseVoice(v, v.eRel, v.eRelC);

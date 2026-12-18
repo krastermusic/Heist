@@ -16,6 +16,7 @@ struct SlMark { int pos; bool locked; signed char type = -1; };   // 10.33 type:
 struct SlicerLayout {
   int a = 0, b = 0;                 // start / end markers (frames)
   Vec<SlMark> marks;                // slice points after the start, ascending
+  bool zeroCrossing = false;         // snap slice boundaries to nearby zero crossings
   bool transient = true;            // off = Divide
   float sens = 0.75f;
   double smoothingMs = 0;
@@ -98,13 +99,21 @@ struct App {
   static const int BW = 1400, BH = 851;   // 9.18: the layout as designed (the default size); bigger windows stretch it
   static const int MINW = 1160, MINH = 665;   // 10.41: the smallest window, as designed (measured): the grid and browser shorter, the right side cut off
   int W = BW, H = BH;                      // the window now (logical pixels)
+  // On macOS, smaller sizes use the native view's coordinate scaling. The
+  // canvas and font atlas remain at their 100% layout size.
+  static int DisplaySize(int size, int pct) {
+#ifdef __APPLE__
+    if (pct < 100) return (int)floorf(size * Max(50, pct) / 100.f + 0.5f);
+#endif
+    return size;
+  }
   // the window's size in pixels (the saved logical size times the UI scaling)
   static void SavedSize(int* w, int* h) {
     Settings s;
     s.load();
     float sc = kUiScales[ScaleIndex(Clamp(s.uiPct, 100, 300))];   // (11.10: rounded as the canvas rounds - the host's frame fits it exactly)
-    *w = (int)floorf(Max((int)MINW, s.winW) * sc + 0.5f);
-    *h = (int)floorf(Max((int)MINH, s.winH) * sc + 0.5f);
+    *w = DisplaySize((int)floorf(Max((int)MINW, s.winW) * sc + 0.5f), s.uiPct);
+    *h = DisplaySize((int)floorf(Max((int)MINH, s.winH) * sc + 0.5f), s.uiPct);
   }
   static int ScaleIndex(int pct) { int si = 0; for (int i = 0; i < UI_SCALES; i++) if (kUiScales[i] * 100 <= pct + 0.5f) si = i; return si; }
   Plugin* p;
@@ -219,6 +228,7 @@ struct App {
   void sideMenuResult();
   void viewMenu(int x, int y);
   void viewMenuResult();
+  void drawBrowserDateHeading(Rect heading, int column, u32 ink);
   void browserOptions(int x, int y);
   int padHolds(int pad, int layer, const char* path);   // 10.71: the layer of the pad this file is on (Preview through the pad), -1 none
   void togglePreviewPad();
@@ -239,10 +249,8 @@ struct App {
   void libMenus();
   Str TypeWhy(const DirEntry& en);
   void soundMenu(int entry, int x, int y);
-  void openMelodicImportMenu(int entry, int x, int y);
-  Str browserMelodicPath;
-  int browserMelodicLayer = 0;
-  int browserMelodicEngine = -1;
+  void drawBrowserLoadMode(int y);
+  void importBrowserMelody(const char* path);
   void sortBySimilar(int entry);
   int menuEntry = -1;      // the sound the right-click menu is about
   int menuEntryX = 0, menuEntryY = 0;   // 10.81: where that right-click was (a follow-up menu opens there, by the folder)
@@ -274,6 +282,9 @@ struct App {
   Rect genRect() const;
   void generateButton(int x, int y, int w, int h);
   void drawGenerate();
+  void drawMelodicGenerate();
+  Rect voicingRect() const;
+  void drawVoicingPanel();
   int generate();              // tracks changed
   int genPickSound(int pad, int role, int genre, u32 srcHash, int root, Vec<u32>& taken, Vec<Str>& folders, Vec<int>& folderN);
   void genRow(int pad);         // 10.60: a track row's dice
@@ -341,6 +352,11 @@ struct App {
   enum { SOUND_SAMPLES, SOUND_SYNTH, SOUND_MIX };
   int soundTab = SOUND_SAMPLES;
   int percPage = 0, percSource = -1, percPartial = 0;
+  struct PercGraphDrag {
+    u32 id = 0;
+    int x = 0, y = 0;
+    float value = 0, span = 0;
+  } percGraphDrag;
   bool saveLayerSample(int pad, int l);
   void padMenu(int pad, int x, int y);
   void padMenuResult();
@@ -394,6 +410,7 @@ struct App {
   int curLayer() const { return selLayer[p->selPad & 63]; }
   int layerAt(int x, int y);   // layer row of the pad editor under the mouse, -1 if none
   bool havePatClip = false;
+  int patClipView = 0;
   Pattern patClip;
   // step selection and moving (Shift-click / box; drag moves, Alt-drag copies)
   u8 stepSel[64][Pattern::kMaxSteps] = {};
@@ -430,6 +447,7 @@ struct App {
   int colXf(double s, int L) const;
   double stepAtXf(int x, int L) const;
   void duplicateSteps(Pattern& P, int cur);
+  void doublePattern(Pattern& pattern);
   struct Variation {
     // Each slot keeps its original time and indexes the hit playing there.
     struct Hit { int pad, force, velocity, step, shift, source, priorForce, priorShift; };
@@ -487,8 +505,14 @@ struct App {
   int sceneSelSeen = -1, sceneSerialSeen = -1;   // 9.85: the selection the view last followed
   bool sceneArrowLit[2] = {false, false};        // 9.85 (as designed): the arrows light / go out each time they play
   bool padErase = false;   // the classic "Pads Erase Mode": clicking a pad clears it
+  bool relativeMultiEdit = false;
   bool applyAllPads = false, applyAllLayers = false;   // header "Pad" / "Layer": edits go to every pad / layer
   bool showAmpEnv = true, showFreeEnv = true;          // waveform A / F
+  bool showLoopCrossfade = false;
+  int soundEnvelopeView = 0;
+  bool snapZeroCrossing = false;
+  float snapWavePosition(const Sample* sample, float position, float lo, float hi) const;
+  bool drawLoopCrossfade(Rect wave, PadParams& params, const Sample& sample);
   enum { EN_ATTACK, EN_ACURVE, EN_DECAY, EN_DCURVE, EN_SUSTAIN, EN_HOLD, EN_RELEASE, EN_RCURVE };
   int envHover = -1, envDrag = -1;                       // waveform envelope node: lane * 16 + EN_*
   static constexpr u32 idEnvDrag = 0x456E7644u;
@@ -989,6 +1013,8 @@ struct App {
     Vec<SongClip>* clips = nullptr;
     Pattern* all = nullptr;          // 9.27: every pattern of the engine (kept for loads: engine / kit / pattern bank ...)
     bool power = true, swingOn = false;
+    int keyboardPitch = 0, editorView = 0;
+    KeyboardArp keyboardArp;
     float swingDepth = 0;
     char what[64] = "";
     // 10.16: what pad / engine loads now change too - the engine's routes, Global Mixer channel, name and kit name, and
@@ -1056,11 +1082,20 @@ struct App {
   void drawPatKeys(int x0, int y0);
   void drawGrid();
   int melodyView = 0, melodyOctave = 65, melodySnap = 4, melodyPage = 0, melodyZoom = 1;
+  int melodyPitchZoom = 0;
   int melodyInspector = 0, melodyChordParam = 0;
   u32 modulationDragId = 0;
-  bool importMelodicInstrument(const char* path, int scale, int layer);
+  bool importMelodicInstrument(const char* path, int layer);
   bool melodyGenerator = false, melodyFocus = false;
   bool melodyDragEdit = false;
+  bool melodyGraphVisible = false;
+  bool melodyGraphPaint = false;
+  int browseEngine = -1, browseSerial = -1;
+  bool engineVisited[Plugin::kEngines] = {}, engineMelodicBrowse[Plugin::kEngines] = {};
+  float ideaLengthWheel[2] = {};
+  int melodyPreviewPitch = -1, melodyPreviewEngine = -1;
+  int melodyGraphIndex = -1;
+  int melodyGraphPaintX = 0, melodyGraphPaintY = 0;
   int melodyDragTarget = LANE_VEL, melodyEditLane = LANE_VEL;
   float melodyEditDelta = 0;
   int melodyEngine = -1, melodyPattern = -1, melodySerial = -1;
@@ -1069,13 +1104,30 @@ struct App {
   Melody melodyDragBase = {};
   MelodyEvent melodyClipboard[kMelodyEvents] = {};
   int melodyClipboardCount = 0;
+  int melodyClipboardView = 0;
+  bool melodyArpPanel = false, melodyVoicingPanel = false, transportWasRunning = false;
+  int voicingAnchorX = 0;
+  int chordIdeaSelected = -1, chordIdeaDrag = -1;
+  int chordIdeaAuditionEngine = -1;
+  bool chordIdeaResize = false, chordIdeaAudition = false;
+  int chordIdeaDragX = 0, chordIdeaDragLength = 0, chordIdeaAuditionIndex = -1;
+  float chordIdeaScroll = 0;
+  bool chordIdeaEnsureVisible = false;
+  double chordIdeaAuditionStart = 0;
+  Melody chordIdeaPreview = {};
+  u32 chordIdeaPreviewHash = 0;
+  bool chordIdeaPreviewValid = false;
+  const ChordIdeas* chordIdeaVoicingSource = nullptr;
+  MelodyVoicing chordIdeaLastVoicing;
+  bool melodyIdeasAdvanced = false;
+  void stopChordIdeaAudition();
+  void pasteMelody(Pattern& pattern, int at);
   u32 melodyVoicingSelection = 0;
   MelodyVoicing melodyVoicing;
   TextEdit melodyCustomIntervals;
   bool melodySelectedId(u32 id) const;
   void melodyToggleSelection(u32 id);
   void drawMelody();
-  void drawMelodyButton();
   void drawFooter();
   void drawPadEditor();
   void drawWave(Rect r);
@@ -1157,6 +1209,7 @@ struct App {
   void closeSlicer(bool done);
   void slicerTempo();
   void slicerDetect();
+  int slicerSnapFrame(int frame, int lo, int hi) const;
   void slicerSlice(int k, int* a, int* b) const;
   int slicerType(int k);
   void slicerSame();

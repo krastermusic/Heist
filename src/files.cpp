@@ -11,6 +11,11 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <linux/stat.h>
+#include <sys/syscall.h>
+#endif
 #endif
 static bool RecentPreset(const char* path);
 
@@ -50,7 +55,7 @@ int HeistFileKind(const char* name) {
   if (!strcmp(e, "heistpreset") || !strcmp(e, "phpreset")) return 1;
   if (!strcmp(e, "heistengine") || !strcmp(e, "phengine")) return 2;
   if (!strcmp(e, "heistkit") || !strcmp(e, "phkit")) return 3;
-  if (!strcmp(e, "heistpad")) return 4;
+  if (!strcmp(e, "heistpad") || !strcmp(e, "heistinstrument")) return 4;
   if (!strcmp(e, "heistpattern")) return 5;
   if (!strcmp(e, "heistpatterns")) return 6;
   if (!strcmp(e, "heistmap")) return 7;
@@ -225,6 +230,22 @@ static wchar_t* ToWide(const char* s) {
   return w;
 }
 
+static long long FileDate(FILETIME time) {
+  const unsigned long long ticks = (unsigned long long)time.dwHighDateTime << 32 | time.dwLowDateTime;
+  return ticks ? (long long)(ticks / 10) - 11644473600000000LL : 0;
+}
+
+void ReadEntryDates(DirEntry& entry) {
+  entry.datesRead = true;
+  WIN32_FILE_ATTRIBUTE_DATA data;
+  wchar_t* path = ToWide(entry.path.c());
+  const bool found = GetFileAttributesExW(path, GetFileExInfoStandard, &data);
+  free(path);
+  if (!found) return;
+  entry.modified = FileDate(data.ftLastWriteTime);
+  entry.created = FileDate(data.ftCreationTime);
+}
+
 static bool HasExt(const char* name, const char* ext) {
   size_t n = strlen(name), e = strlen(ext);
   if (n <= e) return false;
@@ -249,6 +270,9 @@ bool ListFolder(const char* path, Vec<DirEntry>& out, const char* onlyExt) {
     e.name = name;
     e.path = JoinPath(path, name.c());
     e.dir = dir;
+    e.modified = FileDate(fd.ftLastWriteTime);
+    e.created = FileDate(fd.ftCreationTime);
+    e.datesRead = true;
     if (!dir) e.size = (long long)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
   } while (FindNextFileW(h, &fd));
   FindClose(h);
@@ -387,6 +411,27 @@ Str ConfigPath() {
   return JoinPath(dir.c(), "Heist.cfg");
 }
 #else
+static void SetEntryDates(DirEntry& entry, const struct stat& st) {
+#ifdef __APPLE__
+  entry.modified = (long long)st.st_mtimespec.tv_sec * 1000000 + st.st_mtimespec.tv_nsec / 1000;
+  entry.created = (long long)st.st_birthtimespec.tv_sec * 1000000 + st.st_birthtimespec.tv_nsec / 1000;
+  entry.datesRead = true;
+#else
+  entry.modified = (long long)st.st_mtim.tv_sec * 1000000 + st.st_mtim.tv_nsec / 1000;
+#endif
+}
+
+void ReadEntryDates(DirEntry& entry) {
+  struct stat st;
+  if (stat(entry.path.c(), &st) == 0) SetEntryDates(entry, st);
+#if defined(__linux__) && defined(SYS_statx) && defined(STATX_BTIME)
+  struct statx info = {};
+  if (syscall(SYS_statx, AT_FDCWD, entry.path.c(), 0, STATX_BTIME, &info) == 0 && (info.stx_mask & STATX_BTIME))
+    entry.created = (long long)info.stx_btime.tv_sec * 1000000 + info.stx_btime.tv_nsec / 1000;
+#endif
+  entry.datesRead = true;
+}
+
 static bool HasExt(const char* name, const char* ext) {
   size_t n = strlen(name), e = strlen(ext);
   if (n <= e) return false;
@@ -408,6 +453,7 @@ bool ListFolder(const char* path, Vec<DirEntry>& out, const char* onlyExt) {
     e.name = de->d_name;
     e.path = full;
     e.dir = dir;
+    SetEntryDates(e, st);
     if (!dir) e.size = (long long)st.st_size;
   }
   closedir(d);
@@ -570,6 +616,7 @@ void Settings::load() {
     else if (!strncmp(l.c(), "padsplit ", 9)) padSplit = atoi(l.c() + 9);
     else if (!strncmp(l.c(), "uiscale ", 8)) uiScale = Clamp(atoi(l.c() + 8), 0, 4);   // 100 .. 200 % (larger sizes are for full screen only)
     else if (!strncmp(l.c(), "aload ", 6)) autoLoad = atoi(l.c() + 6) != 0;
+    else if (!strncmp(l.c(), "melodicbrowse ", 14)) melodicBrowse = atoi(l.c() + 14) != 0;
     else if (!strncmp(l.c(), "previewpad ", 11)) previewPad = atoi(l.c() + 11) != 0;
     else if (!strncmp(l.c(), "winsize ", 8)) sscanf(l.c() + 8, "%d %d", &winW, &winH);
     else if (!strncmp(l.c(), "playhost ", 9)) playHost = atoi(l.c() + 9) != 0;
@@ -594,6 +641,8 @@ void Settings::load() {
         else if (!strcmp(k, "hideptr")) hidePtr = iv != 0;
         else if (!strcmp(k, "reversescroll") || !strcmp(k, "reversemixscroll")) reverseScroll = iv != 0;
         else if (!strcmp(k, "tips")) showTips = iv != 0;
+        else if (!strcmp(k, "patternsplit")) patternSplit = Clamp(iv, -90, 800);
+        else if (!strcmp(k, "patternmax")) patternMax = iv != 0;
         else if (!strcmp(k, "brtext")) browserText = iv < 0 ? 0 : iv > 2 ? 2 : iv;
         else if (!strcmp(k, "keyctl")) keyControls = iv != 0;
         else if (!strcmp(k, "extkeys")) extKeys = iv != 0;
@@ -614,11 +663,17 @@ void Settings::load() {
         else if (!strcmp(k, "sendnote")) sendNote = iv != 0;
         else if (!strcmp(k, "sendcc")) sendCC = iv != 0;
         else if (!strcmp(k, "lockmaps")) lockMaps = iv != 0;
-        else if (!strcmp(k, "uipct")) uiPct = iv == 110 || iv == 120 || iv == 135 || (iv >= 100 && iv <= 300 && iv % 25 == 0 && iv != 275) ? iv : 100;   // 11.10: the design's steps (older 50 / 75 / 275 %: 100 %)
+        else if (!strcmp(k, "uipct")) {
+          bool small = false;
+#ifdef __APPLE__
+          small = iv == 50 || iv == 60 || iv == 70 || iv == 75 || iv == 80 || iv == 90;
+#endif
+          uiPct = small || iv == 110 || iv == 120 || iv == 135 || (iv >= 100 && iv <= 300 && iv % 25 == 0 && iv != 275) ? iv : 100;
+        }
         else if (!strcmp(k, "defpreset")) defaultPreset = v;
         else if (!strcmp(k, "viewmask")) viewMask = iv;
         else if (!strcmp(k, "cols")) { int a = 0, b = 0; sscanf(v, "%d %d", &a, &b); colType = a != 0; colSize = b != 0; }
-        else if (!strcmp(k, "sort")) { int a = 0, b = 0; sscanf(v, "%d %d", &a, &b); sortBy = Clamp(a, 0, 2); sortDesc = b != 0; }
+        else if (!strcmp(k, "sort")) { int a = 0, b = 0; sscanf(v, "%d %d", &a, &b); sortBy = Clamp(a, (int)SORT_NAME, (int)SORT_CREATED); sortDesc = b != 0; }
         else if (!strcmp(k, "searchopt")) { int a = 0, b = 0; sscanf(v, "%d %d", &a, &b); searchSub = a != 0; searchFav = b != 0; }
         else if (!strcmp(k, "rsearch")) { if (recentSearches.n < 10) recentSearches.push(Str(v)); }
         else if (!strcmp(k, "ssearch")) savedSearches.push(Str(v));
@@ -694,6 +749,7 @@ void Settings::save() {
   s += Str::fmt("skinname %s\nuiscale %d\ntreew %d\npadsplit %d\nutilw %d\n", kThemeNames[Clamp(theme, 0, THEME_COUNT - 1)], uiScale, treeW,
                 padSplit, utilW).c();
   s += Str::fmt("aload %d\nslicemode %d\n", autoLoad ? 1 : 0, sliceMode ? 1 : 0).c();
+  s += Str::fmt("melodicbrowse %d\n", melodicBrowse).c();
   s += Str::fmt("previewpad %d\n", previewPad ? 1 : 0).c();
   s += Str::fmt("dicesim %.3f\n", diceSimilar).c();
   s += Str::fmt("gen %d %d %d %d\n", genMode, genPat ? 1 : 0, genSnd ? 1 : 0, genSwing ? 1 : 0).c();
@@ -715,6 +771,7 @@ void Settings::save() {
   s += Str::fmt("pref hideptr %d\npref keyctl %d\npref extkeys %d\npref yvel %d\n", hidePtr ? 1 : 0, keyControls ? 1 : 0, extKeys ? 1 : 0, yVelPads ? 1 : 0).c();
   s += Str::fmt("pref tips %d\npref brtext %d\n", showTips ? 1 : 0, browserText).c();
   s += Str::fmt("pref reversescroll %d\n", reverseScroll ? 1 : 0).c();
+  s += Str::fmt("pref patternsplit %d\npref patternmax %d\n", patternSplit, patternMax).c();
   s += Str::fmt("pref sampler3 %d %d %d %d %.3f %d %.3f %.3f %d %d %d %.3f\npref slbeats %d\n", smpSource, smpChan, smpTrig, smpAssign, smpGain,
                 smpMonitor ? 1 : 0, smpStart, smpStop, smpLenSecs ? 1 : 0, smpBars, smpBeats, smpSecs, slBeats ? 1 : 0).c();
   s += Str::fmt("pref export3 %d %d %d %d %.3f %d %d\n", exSource, exFiles, exSingle, exNorm, exTail, exLoop ? 1 : 0, exCrop ? 1 : 0).c();

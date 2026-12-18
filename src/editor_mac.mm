@@ -15,6 +15,7 @@
 struct MacEditor;
 @interface HeistNativeView : NSView <NSDraggingSource>
 @property(nonatomic, assign) MacEditor* owner;
+@property(nonatomic, assign) BOOL controlClick;
 @end
 
 static NSString* NSStr(const char* s) { return s ? ([NSString stringWithUTF8String:s] ?: @"") : @""; }
@@ -76,6 +77,14 @@ struct MacEditor : Editor {
   int shownCursor = -1;
   NSCursor* custom[CURSOR_COUNT] = {};
   NSPoint motion{};
+  void sizeView() {
+    int cw = app->cv.w, ch = app->cv.h;
+    w = App::DisplaySize(cw, app->settings.uiPct);
+    h = App::DisplaySize(ch, app->settings.uiPct);
+    [view setFrameSize:NSMakeSize(w, h)];
+    [view setBounds:NSMakeRect(0, 0, cw, ch)];
+    [view setNeedsDisplay:YES];
+  }
   NSCursor* cursor() {
     int c = app->cursor;
     if (c == CURSOR_NONE && !app->in.down[0]) return NSCursor.arrowCursor;
@@ -172,9 +181,8 @@ struct MacEditor : Editor {
       auto& title = ((MacEditor*)c)->app->openTitle;
       return Pick(c, false, title.empty() ? "Open audio" : title.c(), "wav aif aiff aifc rx2 rex rcy", "", "", out);
     };
-    w = app->cv.w;
-    h = app->cv.h;
-    view = [[HeistNativeView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    view = [[HeistNativeView alloc] initWithFrame:NSMakeRect(0, 0, app->cv.w, app->cv.h)];
+    sizeView();
     view.owner = this;
     [view registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
     [(NSView*)parent addSubview:view];
@@ -228,9 +236,7 @@ struct MacEditor : Editor {
     if (app->wantW > 0) {
       app->setSize(app->wantW, app->wantH);
       app->wantW = app->wantH = 0;
-      w = app->cv.w;
-      h = app->cv.h;
-      [view setFrameSize:NSMakeSize(w, h)];
+      sizeView();
       resized = true;
     }
     bool changed = app->frame();
@@ -264,8 +270,8 @@ struct MacEditor : Editor {
     Input& in = app->in;
     NSPoint pt = [view convertPoint:e.locationInWindow fromView:nil];
     if (app->cursor == CURSOR_NONE && e.type == NSEventTypeLeftMouseDragged) {
-      motion.x += e.deltaX;
-      motion.y += e.deltaY;
+      motion.x += e.deltaX * app->cv.w / Max(1, w);
+      motion.y += e.deltaY * app->cv.h / Max(1, h);
     } else
       motion = pt;
     in.setMouse((int)motion.x, (int)motion.y);
@@ -378,7 +384,7 @@ struct MacEditor : Editor {
     CGContextSaveGState(ctx);
     CGContextTranslateCTM(ctx, 0, self.bounds.size.height);
     CGContextScaleCTM(ctx, 1, -1);
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+    CGContextSetInterpolationQuality(ctx, e->app->settings.uiPct < 100 ? kCGInterpolationMedium : kCGInterpolationNone);
     CGContextDrawImage(ctx, CGRectMake(0, 0, self.bounds.size.width, self.bounds.size.height), img);
     CGContextRestoreGState(ctx);
     CGImageRelease(img);
@@ -388,10 +394,12 @@ struct MacEditor : Editor {
 }
 - (void)mouseDown:(NSEvent*)e {
   [self.window makeFirstResponder:self];
-  if (self.owner) self.owner->mouse(e, 0, 1);
+  self.controlClick = (e.modifierFlags & NSEventModifierFlagControl) != 0;
+  if (self.owner) self.owner->mouse(e, self.controlClick ? 1 : 0, 1);
 }
 - (void)mouseUp:(NSEvent*)e {
-  if (self.owner) self.owner->mouse(e, 0, -1);
+  if (self.owner) self.owner->mouse(e, self.controlClick ? 1 : 0, -1);
+  self.controlClick = NO;
 }
 - (void)rightMouseDown:(NSEvent*)e {
   if (self.owner) self.owner->mouse(e, 1, 1);
@@ -438,8 +446,13 @@ struct MacEditor : Editor {
       (ev.scrollingDeltaX || ev.scrollingDeltaY))
     axis = fabs(ev.scrollingDeltaX) > fabs(ev.scrollingDeltaY) ? Input::AxisPan : Input::AxisZoom;
   e->app->in.waveWheelScale = ev.momentumPhase != NSEventPhaseNone ? 0.f : ev.hasPreciseScrollingDeltas ? 0.25f : 1.f;
-  e->app->in.wheel += ev.scrollingDeltaY / div;
-  e->app->in.hwheel += ev.scrollingDeltaX / div;
+  // Express gestures as up/right movement regardless of macOS's natural
+  // scrolling preference. Wheel notches retain their usual up-positive sign.
+  const bool natural = ev.isDirectionInvertedFromDevice;
+  const float dy = ev.hasPreciseScrollingDeltas && natural ? -ev.scrollingDeltaY : ev.scrollingDeltaY;
+  const float dx = ev.hasPreciseScrollingDeltas && !natural ? -ev.scrollingDeltaX : ev.scrollingDeltaX;
+  e->app->in.wheel += dy / div;
+  e->app->in.hwheel += dx / div;
   e->mouse(ev);
 }
 - (BOOL)handlePatternShortcut:(NSEvent*)ev {

@@ -11,6 +11,8 @@ struct DirEntry {
   Str sub;        // 9.17 Library lists: the folders between the pack and the file ("Drums/Kicks")
   int tsrc = 0, tconf = 0;   // 9.17: where the type came from (TS_*), how sure the sound guess is (0..100)
   long long size = -1;       // 9.28: bytes (files), for the Size column / sorting / search
+  long long modified = 0, created = 0;  // microseconds since the Unix epoch, 0 when unavailable
+  bool datesRead = false;
 };
 
 #ifdef _WIN32
@@ -31,6 +33,8 @@ bool IsMidiFile(const char* name);   // 9.28: .mid / .midi (listed in the Browse
 // 7 pattern bank, 8 mappings, 9 MIDI
 enum { FK_FOLDER, FK_AUDIO, FK_PRESET, FK_ENGINE, FK_KIT, FK_PADF, FK_PATTERN, FK_BANK, FK_MAPS, FK_MIDI, FK_KINDS };
 int EntryKind(const DirEntry& e);
+void ReadEntryDates(DirEntry& entry);
+enum { SORT_NAME, SORT_TYPE, SORT_SIZE, SORT_MODIFIED, SORT_CREATED };
 const char* EntryKindName(int k);
 bool AudioLength(const char* path, double* seconds, double* rate = nullptr);   // from the file's header (WAV / AIFF)
 int HeistFileKind(const char* name);     // 1 .phpreset, 2 .phengine, 3 .phkit, 0 other (10.8: and imported preset / kit)
@@ -56,6 +60,7 @@ struct Settings {
   int utilW = 300;       // 9.15: the browser column's width (0 = closed, else 250 .. 600)
   int padSplit = 587;    // the browser / pad bank divider (134 .. 805)
   bool autoLoad = true;  // browser "A Load": clicking a sound loads it into the selected pad / layer; the slicer sends slices as you slice
+  bool melodicBrowse = false;  // browser double-click imports audio as a chromatic instrument
   bool sliceMode = false; // browser "Slice": opening a file opens the slicer (always off when Heist starts)
   bool previewPad = false; // 10.71: with A Load, a file clicked is heard from the pad it lands on (its effects, tuning, envelope)
   static const int kRecent = 5;   // 10.19 (as designed): the last 5 presets
@@ -84,7 +89,9 @@ struct Settings {
   bool resetLayerOnLoad = false;   // a sample loaded into a layer resets the layer's settings
   bool activeSensing = false;      // MIDI out: active sensing every 300 ms
   bool restoreOutputs = true;      // presets set the output selectors
-  bool reverseScroll = false; // reverse sideways navigation in the mixer and its effects rack
+  bool reverseScroll = false; // reverse scroll input throughout the editor
+  int patternSplit = 0;
+  bool patternMax = false;
   bool hidePtr = true;             // 9.50: a knob being dragged hides the pointer (it moves on past the screen's edge)
   int browserText = 0;             // 11.27: the browser's text size - 0 Normal, 1 Large, 2 Larger
   bool showTips = true;            // 11.27: tooltips on (off: only the value tip while a knob / slider is turned)
@@ -103,7 +110,7 @@ struct Settings {
   // favourite names and colour labels; folders whose files don't open in the slicer; the preview output; hidden dividers
   int viewMask = 0x3FF;            // the FK_* kinds shown (bit per kind; FK_FOLDER = folders)
   bool colType = false, colSize = false;
-  int sortBy = 0;                  // 0 name, 1 type, 2 size
+  int sortBy = SORT_NAME;
   bool sortDesc = false;
   bool searchSub = false, searchFav = false;
   Vec<Str> recentSearches;         // newest first

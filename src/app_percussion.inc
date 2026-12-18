@@ -30,17 +30,25 @@ static void FormatSoundBalance(float balance, char* out) {
   else snprintf(out, 32, "%d%% %s", amount, balance < 0 ? "Samples" : "Synth");
 }
 
-static u32 SoundGraphBackground() { return MixColor(Col.panel2, Col.waveBg, .12f); }
+static u32 SoundGraphBackground() { return Col.studio || Col.hifi ? Col.waveBg : MixColor(Col.panel2, Col.waveBg, .12f); }
 
 static u32 SoundOutline(u32 background) { return MixColor(background, InkOn(background), .32f); }
 
 static void SoundCard(Canvas& cv, Rect card, const char* title) {
-  cv.rrect(card, 4, Col.panel2);
-  cv.rrectStroke(card, 4, 1, SoundOutline(Col.panel2));
+  if (Col.hifi) {
+    cv.metal(card, Col.panel); cv.frame(card, Col.line);
+    Rect heading(card.x + 1, card.y + 1, card.w - 2, 24);
+    cv.fill(heading, Col.engineBg);
+    cv.textBox(FONT_BOLD, heading.inset(9, 0), title, Col.engineText);
+    return;
+  }
+  cv.rrect(card, 4, Col.studio ? Col.panel : Col.panel2);
+  cv.rrectStroke(card, 4, 1, Col.studio ? Col.line : SoundOutline(Col.panel2));
   const Rect heading(card.x + 1, card.y + 1, card.w - 2, 24);
-  cv.fill(heading, Col.raised);
-  cv.fill(Rect(heading.x, heading.b(), heading.w, 1), SoundOutline(Col.raised));
-  cv.textBox(FONT_BOLD, heading.inset(9, 0), title, IcOn(Col.raised));
+  const u32 head = Col.studio ? Col.sectionHead : Col.raised;
+  cv.fill(heading, head);
+  cv.fill(Rect(heading.x, heading.b(), heading.w, 1), SoundOutline(head));
+  cv.textBox(FONT_BOLD, heading.inset(9, 0), title, IcOn(head));
 }
 
 void App::drawSoundPower(Rect button, bool synth, bool mixer) {
@@ -221,39 +229,63 @@ void App::drawSoundMix(Rect box, bool mixer) {
   if (output.h >= 45)
     drawPadWave(Rect(output.x + 7, output.y + 31, output.w - 14, output.h - 38));
 
-  SoundCard(cv, envelope, "Pad amp envelope");
+  SoundCard(cv, envelope, "Pad envelope");
   const Rect power(envelope.r() - 31, envelope.y + 3, 24, 19);
   const bool on = patch.get(PS_PAD_ENV) != 0;
   if (!locked && p->learnOn)
-    learnSpot(power, Plugin::PercTargetId(p->cur, padIndex, PS_PAD_ENV), "Pad amp envelope power", 0, 1);
-  else if (ui.mouseIn(power)) hint = on ? "Bypass the pad amp envelope" : "Shape both sources with one amp envelope";
+    learnSpot(power, Plugin::PercTargetId(p->cur, padIndex, PS_PAD_ENV), "Pad envelope power", 0, 1);
+  // Preserve old one-shot pad envelopes until the user edits them.
+  auto modernize = [&]() {
+    if (patch.get(PS_PAD_ADHSR) != 0) return;
+    patch.set(PS_PAD_SUSTAIN, 0);
+    patch.set(PS_PAD_RELEASE, 0);
+    patch.set(PS_PAD_DC, 2 * patch.get(PS_PAD_CURVE) - 1);
+    patch.set(PS_PAD_ADHSR, 1);
+  };
   btnSkipOnce = true;
-  if (iconBtn(HashId("sound.amp.power"), power, ICON_POWER, on, !locked, "Pad amp envelope power"))
+  if (iconBtn(HashId("sound.amp.power"), power, ICON_POWER, on, !locked, "Pad envelope power")) {
+    if (!on && patch.get(PS_PAD_ADHSR) == 0) {
+      // A previously bypassed legacy pad starts with the new envelope defaults.
+      patch.set(PS_PAD_ADHSR, 1);
+      patch.set(PS_PAD_SUSTAIN, 1);
+      patch.set(PS_PAD_RELEASE, kPercParams[PS_PAD_RELEASE].initial);
+      patch.set(PS_PAD_AC, 0); patch.set(PS_PAD_DC, 0); patch.set(PS_PAD_RC, 0);
+    }
     patch.set(PS_PAD_ENV, on ? 0.f : 1.f);
-  const int knobOffset = Max(29, envelope.h - 63);
-  const int labelWidth = envelope.w / 4 - 4;
-  control(envelope, envelope.x + envelope.w / 8, PS_PAD_ATTACK, "Attack", FormatSoundTime, 24, knobOffset, labelWidth);
-  control(envelope, envelope.x + 3 * envelope.w / 8, PS_PAD_HOLD, "Hold", FormatSoundTime, 24, knobOffset, labelWidth);
-  control(envelope, envelope.x + 5 * envelope.w / 8, PS_PAD_DECAY, "Decay", FormatSoundTime, 24, knobOffset, labelWidth);
-  control(envelope, envelope.x + 7 * envelope.w / 8, PS_PAD_CURVE, "Curve", FmtPct, 24, knobOffset, labelWidth);
-
-  const Rect graph(envelope.x + 7, envelope.y + 31, envelope.w - 14, knobOffset - 38);
-  if (graph.w > 16 && graph.h > 16) {
-    const u32 background = SoundGraphBackground();
-    cv.rrect(graph, 3, background);
-    cv.rrectStroke(graph, 3, 1, SoundOutline(background));
-    const int baseline = graph.b() - 8, amplitude = graph.h - 16;
-    cv.fill(Rect(graph.x + 8, baseline, graph.w - 16, 1), SoundOutline(background));
-    const float a = patch.get(PS_PAD_ATTACK), h = patch.get(PS_PAD_HOLD), d = patch.get(PS_PAD_DECAY);
-    const float curve = patch.get(PS_PAD_CURVE);
-    const u32 ink = on ? MixColor(Col.accent, InkOn(background), .3f) : SoundOutline(background);
-    const int steps = graph.w - 16;
-    float last = 0;
-    for (int i = 0; i <= steps; ++i) {
-      const float level = PercEnvelope((a + h + d) * i / steps, a, h, d, curve);
-      if (i) cv.line(graph.x + 7 + i, baseline - last * amplitude,
-                     graph.x + 8 + i, baseline - level * amplitude, 1.4f, ink);
-      last = level;
+  }
+  static const int params[] = {PS_PAD_ATTACK, PS_PAD_DECAY, PS_PAD_HOLD, PS_PAD_SUSTAIN, PS_PAD_RELEASE};
+  static const char* const labels[] = {"A", "D", "H", "S", "R"};
+  static const float maxima[] = {10, 10, 60, 1, 15}, defaults[] = {0, 0, 4, 1, 0};
+  static const float curves[] = {4, 4, 4, 1, 4};
+  const int sliderTop = envelope.y + 32, sliderHeight = Max(20, envelope.h - 55);
+  const int pitch = Max(12, (envelope.w - 48) / 5);
+  for (int i = 0; i < 5; ++i) {
+    const int parameter = params[i];
+    float value = patch.get(parameter);
+    if (patch.get(PS_PAD_ADHSR) == 0) {
+      if (parameter == PS_PAD_SUSTAIN || parameter == PS_PAD_RELEASE) value = 0;
+    }
+    Rect r(envelope.x + 5 + i * pitch + (pitch - 12) / 2, sliderTop, 12, sliderHeight);
+    if (!locked && p->learnOn)
+      learnSpot(r, Plugin::PercTargetId(p->cur, padIndex, parameter), kPercParams[parameter].name, 0, maxima[i]);
+    if (vslider(HashId("sound.pad.env.slider", i), r, &value, 0, maxima[i], defaults[i], curves[i],
+                labels[i], i == 3 ? FmtPct3 : FmtSecs, !locked)) {
+      modernize();
+      patch.set(parameter, value);
+    }
+  }
+  static const int shapes[] = {PS_PAD_AC, PS_PAD_DC, PS_PAD_RC};
+  static const char* const shapeLabels[] = {"A-C", "D-C", "R-C"};
+  const int cx = envelope.r() - 19, knobSize = Min(20, Max(12, sliderHeight / 5));
+  for (int i = 0; i < 3; ++i) {
+    float value = patch.get(shapes[i]);
+    if (patch.get(PS_PAD_ADHSR) == 0 && shapes[i] == PS_PAD_DC)
+      value = 2 * patch.get(PS_PAD_CURVE) - 1;
+    if (knob(HashId("sound.pad.env.curve", i), cx,
+             sliderTop + knobSize / 2 + i * Max(24, (sliderHeight - knobSize) / 3),
+             knobSize, shapeLabels[i], &value, -1, 1, 0, true, FmtCurvePct, 1, !locked)) {
+      modernize();
+      patch.set(shapes[i], value);
     }
   }
 }
@@ -466,6 +498,57 @@ void App::drawPercussion(Rect box) {
     }
   };
 
+  // Graphs use the same patch values, modulation destinations and Learn targets
+  // as the controls above them. The drag span stays fixed until release.
+  auto plot = [&](Rect section, int topY, const char* title) {
+    const int bottom = section.b() - 9;
+    if (bottom - (section.y + topY) < 15) return Rect();
+    Rect g(section.x + 8, section.y + topY, section.w - 16, 1);
+    g.h = bottom - g.y;
+    if (g.h >= 40)
+      cv.textBox(FONT_CAP, Rect(g.x, g.y - 17, g.w, 15), title, IcOn(Col.studio ? Col.panel : Col.panel2));
+    const u32 bg = SoundGraphBackground(), edge = SoundOutline(bg);
+    cv.fill(g, bg); cv.frame(g, edge);
+    for (int i = 1; i < 4; ++i) {
+      cv.vline(g.x + g.w * i / 4, g.y + 1, g.b() - 1, MixColor(bg, edge, .40f));
+      cv.hline(g.x + 1, g.r() - 1, g.y + g.h * i / 4, MixColor(bg, edge, .40f));
+    }
+    return g.inset(6, 5);
+  };
+  auto handle = [&](Rect g, int parameter, float xh, float yh, bool vertical, float span = 0.f) {
+    const u32 id = HashId("perc.graph", parameter);
+    const int hx = (int)lroundf(xh), hy = (int)lroundf(yh);
+    const Rect hit(hx - 6, hy - 6, 13, 13);
+    const bool hot = ui.mouseIn(hit), active = ui.active == id;
+    const auto& d = kPercParams[parameter];
+    const bool base = percSource < 0 && modSel == MS_NONE;
+    ModT target; target.percussion = &patch; target.dst = parameter;
+    if (!locked && base) {
+      tContext(hit, target);
+      if (p->learnOn) learnSpot(hit, Plugin::PercTargetId(p->cur, padIndex, parameter), d.name, 0, 1);
+      if (hot && in.pressed[0]) {
+        ui.active = id;
+        percGraphDrag = {id, in.mx, in.my, patch.get(parameter), span};
+      }
+      if (active && percGraphDrag.id == id) {
+        if (!in.down[0]) { ui.active = 0; percGraphDrag.id = 0; }
+        else {
+          const float delta = vertical ? float(percGraphDrag.y - in.my) / Max(1, g.h)
+                                       : float(in.mx - percGraphDrag.x) / Max(1, g.w);
+          float value = span > 0 ? percGraphDrag.value + delta * percGraphDrag.span
+            : PercFromUnit(parameter, Clamp(PercToUnit(parameter, percGraphDrag.value) + delta, 0.f, 1.f));
+          patch.set(parameter, value);
+        }
+      }
+    } else if (!locked && modSel != MS_NONE) {
+      tContext(hit, target);
+      tDrag(id, hit, target);
+    }
+    cv.circle(xh, yh, 5.f, MixColor(Col.panel, 0xFF000000, .35f));
+    cv.circle(xh, yh, 3.5f, Col.studio || Col.hifi ? Col.waveFg : hot || active ? Col.accentHi : Col.accent);
+    if (hot) hint = Str::fmt("%s · drag %s", d.name, vertical ? "vertically" : "horizontally").c();
+  };
+
   if (percPage == 0) {
     const Rect osc = card(0, 2, "Cloud oscillator");
     fields(osc, {PS_SHAPE, PS_WIDTH, PS_PITCH, PS_FINE, PS_PHASE, PS_SYNC, PS_FM});
@@ -538,35 +621,110 @@ void App::drawPercussion(Rect box) {
     for (int row = 0; row < 3; ++row) {
       Rect section = card(row, 3, (compact ? shortNames : names)[row]);
       int start = PS_AMP_A + row * 5;
-      for (int j = 0; j < 5; ++j) field(start + j, section, section.y + 32 + j * gap);
-      Rect graph(section.x + 8, section.y + 148, section.w - 16, 65);
-      const u32 background = SoundGraphBackground();
-      cv.rrect(graph, 3, background);
-      cv.rrectStroke(graph, 3, 1, SoundOutline(background));
-      float a = patch.get(start), h = patch.get(start + 1), d = patch.get(start + 2), curve = patch.get(start + 3);
-      float oldY = float(graph.b() - 5);
-      for (int j = 0; j < graph.w - 8; ++j) {
-        const float t = (a + h + d) * j / (graph.w - 9);
-        float yy = graph.b() - 5 - (graph.h - 10) * PercEnvelope(t, a, h, d, curve);
-        if (j) cv.line(graph.x + 3 + j, oldY, graph.x + 4 + j, yy, 1.4f, MixColor(Col.accent, InkOn(background), .3f));
-        oldY = yy;
+      // Skin-aware vertical faders, as in the sample envelope editor.
+      // Synth envelopes retain their attack/hold/decay, curve and velocity model.
+      static const char* const labels[] = {"A", "H", "D", "C", "V"};
+      const int sliderTop = section.y + 32;
+      const int graphSpace = Min(92, Max(34, section.h / 3));
+      const int sliderHeight = Max(20, Min(132, section.h - 82 - graphSpace));
+      const int pitch = Max(16, (section.w - 12) / 5);
+      for (int j = 0; j < 5; ++j) {
+        const int parameter = start + j;
+        const auto& d = kPercParams[parameter];
+        const Rect r(section.x + 6 + j * pitch + (pitch - 12) / 2, sliderTop, 12, sliderHeight);
+        const u32 id = HashId("perc.env.slider", parameter);
+        ModT target; target.percussion = &patch; target.dst = parameter;
+        const Rect hit(r.x - 3, r.y - 6, r.w + 6, r.h + 12);
+        if (!locked) tContext(hit, target);
+        if (!locked && p->learnOn)
+          learnSpot(hit, Plugin::PercTargetId(p->cur, padIndex, parameter), d.name, 0, 1);
+        if (modSel != MS_NONE) {
+          float depth = patch.depth(kPercTransMod + modSel, parameter);
+          if (!locked && tDrag(id, hit, target)) ui.hot = id;
+          if (vslider(id, r, &depth, -1, 1, 0, 1, labels[j], FmtCurvePct, !locked))
+            patch.setRoute(kPercTransMod + modSel, parameter, depth);
+        } else {
+          float value = PercToUnit(parameter, patch.get(parameter));
+          percSliderParam = &d;
+          if (vslider(id, r, &value, 0, 1, PercToUnit(parameter, d.initial), 1, labels[j], FormatPercSlider, !locked))
+            patch.set(parameter, PercFromUnit(parameter, value));
+        }
+        if (ui.mouseIn(hit)) hint = Str::fmt("%s · %s", names[row], d.name).c();
       }
-      if (sounding) {
-        const int pos = (int)lroundf(Engine::PercMonitor::read(monitor.envelope[row]) * graph.w);
-        cv.fill(Rect(graph.x, graph.b() - 2, pos, 2), Col.good);
+      const Rect g = plot(section, 32 + sliderHeight + 37, "Envelope · drag A / H / D / curve");
+      if (g.w > 12 && g.h > 8) {
+        const float a = patch.get(start), h = patch.get(start + 1), d = patch.get(start + 2), c = patch.get(start + 3);
+        float span = Max(.001f, (a + h + d) * 1.18f);
+        const u32 activeId = ui.active;
+        for (int j = 0; j < 3; ++j)
+          if (activeId == HashId("perc.graph", start + j) && percGraphDrag.id == activeId)
+            span = percGraphDrag.span;
+        const auto X = [&](float t) { return g.x + Clamp(t / span, 0.f, 1.f) * g.w; };
+        const auto Y = [&](float v) { return g.b() - Clamp(v, 0.f, 1.f) * g.h; };
+        const u32 ink = Col.studio ? Col.waveFg : MixColor(Col.accent, InkOn(SoundGraphBackground()), .20f);
+        float lastX = X(0), lastY = Y(0);
+        for (int i = 1; i <= 80; ++i) {
+          const float t = span * i / 80, xx = X(t), yy = Y(PercEnvelope(t, a, h, d, c));
+          cv.line(lastX, lastY, xx, yy, 1.5f, ink);
+          lastX = xx; lastY = yy;
+        }
+        // Separate coincident attack/hold handles vertically when hold is zero.
+        handle(g, start, X(a), Y(1) + 1, false, span);
+        handle(g, start + 1, X(a + h), Y(1) + 14, false, span);
+        handle(g, start + 2, X(a + h + d), Y(0) - 1, false, span);
+        handle(g, start + 3, X(a + h + d * .5f), Y(PercEnvelope(a + h + d * .5f, a, h, d, c)), true);
+        if (sounding) {
+          const float level = Engine::PercMonitor::read(monitor.envelope[row]);
+          cv.hline(g.x, g.r(), (int)Y(level), WithA(Col.good, 150));
+        }
       }
     }
   } else if (percPage == 4) {
     for (int lfo = 0; lfo < 2; ++lfo) {
       const Rect section = card(lfo, 3, lfo ? "LFO 2" : "LFO 1");
-      static const char* const labels[] = {"Rate", "Wave", "Phase", "Tempo sync", "Free-running", "Unipolar"};
-      for (int j = 0; j < 6; ++j)
-        field(PS_LFO1_RATE + lfo * 6 + j, section, section.y + 32 + j * gap, labels[j]);
+      static const char* const labels[] = {"Rate", "Wave", "Phase", "Sync", "Free", "Unipolar"};
+      // Two columns leave room for the waveform even in shorter editor windows.
+      for (int j = 0; j < 6; ++j) {
+        Rect col(section.x + (j % 2) * section.w / 2, section.y, section.w / 2, section.h);
+        field(PS_LFO1_RATE + lfo * 6 + j, col, section.y + 28 + (j / 2) * 20, labels[j]);
+      }
+      const Rect g = plot(section, 108, "Waveform · drag phase");
+      if (g.w > 12 && g.h > 8) {
+        const int first = PS_LFO1_RATE + lfo * 6;
+        const float phase = patch.get(first + 2);
+        const int wave = (int)patch.get(first + 1);
+        const auto Y = [&](float v) { return g.b() - (.5f + .5f * v) * g.h; };
+        float lx = g.x, ly = Y(PercLfoShape(phase, wave));
+        for (int i = 1; i <= 96; ++i) {
+          const float xx = g.x + g.w * i / 96.f, yy = Y(PercLfoShape(phase + 2.f * i / 96, wave));
+          cv.line(lx, ly, xx, yy, 1.5f, Col.studio ? Col.waveFg : Col.accent); lx = xx; ly = yy;
+        }
+        handle(g, first + 2, g.x + phase * g.w, g.y + 2, false);
+      }
     }
     const Rect sh = card(2, 3, "Sample & hold");
-    field(PS_SH_RATE, sh, sh.y + 32, "Rate");
-    field(PS_SH_SLEW, sh, sh.y + 32 + gap, "Slew");
-    field(PS_SH_SYNC, sh, sh.y + 32 + 2 * gap, "Tempo sync");
+    field(PS_SH_RATE, sh, sh.y + 30, "Rate");
+    field(PS_SH_SLEW, sh, sh.y + 51, "Slew");
+    field(PS_SH_SYNC, sh, sh.y + 72, "Sync");
+    const Rect g = plot(sh, 115, "Steps · drag rate / slew");
+    if (g.w > 12 && g.h > 8) {
+      const float rate = PercToUnit(PS_SH_RATE, patch.get(PS_SH_RATE));
+      const float slew = PercToUnit(PS_SH_SLEW, patch.get(PS_SH_SLEW));
+      const int steps = 4 + (int)(rate * 8);
+      float lastX = g.x, lastY = g.y + g.h * .5f;
+      unsigned seed = 1987;
+      for (int i = 0; i < steps; ++i) {
+        seed = seed * 1664525u + 1013904223u;
+        const float y = g.y + g.h * (.10f + .80f * ((seed >> 8) & 65535) / 65535.f);
+        const float x = g.x + g.w * i / (float)steps, next = g.x + g.w * (i + 1) / (float)steps;
+        const float ramp = (next - x) * slew * .85f;
+        cv.line(lastX, lastY, x + ramp, y, 1.5f, Col.studio ? Col.waveFg : Col.accent);
+        cv.line(x + ramp, y, next, y, 1.5f, Col.studio ? Col.waveFg : Col.accent);
+        lastX = next; lastY = y;
+      }
+      handle(g, PS_SH_RATE, g.x + rate * g.w, g.y + 2, false);
+      handle(g, PS_SH_SLEW, g.x + g.w * .5f, g.b() - slew * g.h, true);
+    }
   } else if (percPage == 5) {
     fields(card(0, 2, "Trigger ramp"), {PS_REPEATS, PS_INTERVAL});
   } else {

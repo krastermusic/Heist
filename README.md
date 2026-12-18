@@ -77,9 +77,10 @@ for normal use. [Apple’s guide to file and folder permissions](https://support
 ### Build from source
 
 Install the Apple Command Line Tools, then run `./build_mac.sh` from the checkout.
-The script compiles and ad hoc signs all three bundles in `build/mac/`. Copy them into
-the same folders listed above. Each contains an eight-byte `Contents/PkgInfo`
-file so Finder can present them as packages.
+The script builds and signs all three bundles in `build/mac/`. It installs VST3
+and CLAP in your user Library and AU in `/Library/Audio/Plug-Ins/Components`.
+Previous builds are kept in `~/Library/Application Support/Heist/Plug-in Backups`.
+Use `./build_mac.sh --no-install` for a build without installation.
 
 ### Package a macOS release
 
@@ -208,3 +209,5 @@ Pitched events use musical ticks and have their own lengths. The pattern's Steps
 ## Percussion Synth
 
 Select a pad and open **Synth** in the **Sound** editor. Use the independent **Samples** and **Synth** switches to choose which sources play. Open **Mix** to see the pad output waveform, set source levels and pan, adjust the balance, or enable the pad amp envelope. The **Synth → Oscillator** page previews one oscillator cycle. **Synth → Partials** shows how pitch, phase, level and damping shape the selected partial. **Layer Mixer → Sources** has the same source mix. In the upper **Pad Mixer**, adjust each pad’s Balance below its fader. In **Tools → Preferences**, enable **Reverse scroll direction** to flip wheel and trackpad navigation across Heist, including slicer pan and zoom. The vertical wheel adjusts a fader when the pointer is over it. Each engine remembers its own bank and selected pad. **Synth → Presets** includes 20 factory percussion, bass and texture patches and lets you save your own. Any pad in any engine can use the synth. See the [percussion synth reference](docs/percussion-synthesis.md) for controls, modulation, routing and the DSP test harness.
+
+Studio uses Barlow Condensed under the [SIL Open Font License](tools/fonts/OFL.txt).

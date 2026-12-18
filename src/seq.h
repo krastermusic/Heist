@@ -128,6 +128,11 @@ struct SeqHit {
   bool rep = false;         // 9.27: a Pad Repeat hit (recorded like a played one)
 };
 
+struct KeyboardArp {
+  MelodyArp settings = {ARP_UP};
+  bool enabled = false;
+};
+
 struct Sequencer {
   Sequencer() {}   // 10.45: (its patterns from zeroed memory - see Pattern)
   static void* operator new(size_t n) noexcept { return calloc(1, n); }
@@ -136,6 +141,8 @@ struct Sequencer {
   static const int kPatternNoteLow = 12;   // classic: MIDI notes 12..35 (C-1..B0) pick patterns 1..24
   Pattern pats[kPatterns];
   int editorView = 0;      // 0 step, 1 melody, 2 chord
+  int keyboardPitch = 0;   // root + 1 when enabled, its negative when disabled, 0 before import
+  KeyboardArp keyboardArp;
   int current = 0;           // pattern being edited and played (GUI and pattern notes change it)
   bool internalPlay = false; // play button (used while the host is stopped)
   bool power = true;         // the engine's "Pattern Power" (off: the sequencer plays nothing)
@@ -172,7 +179,8 @@ struct Sequencer {
 
   // Hits of the current pattern whose time falls in [beat0, beat0 + n / spb) (spb = samples per beat).
   int collect(double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut);
-  int collectMelody(const Melody& lane, double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut) const;
+  int collectMelody(const Melody& lane, double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut,
+                    int view = 0, bool legacyArp = true, bool resume = false) const;
   void melodyTiming(const Pattern& pattern, const MelodyEvent& note, int tick, int length,
                     double& on, double& off) const;
   void updatePlayhead(double beat);

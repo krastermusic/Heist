@@ -1,27 +1,36 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+install=true
+if [[ ${1:-} == --no-install ]]; then
+  install=false
+  shift
+fi
+if [[ $# != 0 ]]; then
+  echo "Usage: $0 [--no-install]" >&2
+  exit 2
+fi
 major=$(awk '$2 == "HEIST_VER_MAJOR" {print $3}' src/plugin.h)
 minor=$(awk '$2 == "HEIST_VER_MINOR" {print $3}' src/plugin.h)
 build=$(awk '$2 == "HEIST_MAC_BUILD" {print $3}' src/plugin.h)
 version="$major.$minor.$build"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-make -f Makefile.mac -j"${JOBS:-4}" all
-# Live can run either architecture on Apple Silicon (and the AU scanner may be
-# launched under Rosetta), so keep the AU bundle universal without changing the
-# existing VST3/CLAP outputs.  Build only the AU target in a disposable
-# x86_64 tree, then merge the two AU executables.
-au_x86=$(mktemp -d "${TMPDIR:-/tmp}/heist-au-x86.XXXXXX")
-trap 'rm -rf "$au_x86"' EXIT
-make -f Makefile.mac OUT="$au_x86" OBJ="$au_x86/obj" \
-  FLAGS='-arch x86_64 -mmacosx-version-min=11.0' \
-  "$au_x86/Heist.component/Contents/MacOS/Heist"
-lipo -create build/mac/Heist.component/Contents/MacOS/Heist \
-  "$au_x86/Heist.component/Contents/MacOS/Heist" \
-  -output build/mac/Heist.component/Contents/MacOS/Heist.universal
-mv build/mac/Heist.component/Contents/MacOS/Heist.universal \
-  build/mac/Heist.component/Contents/MacOS/Heist
-chmod 755 build/mac/Heist.component/Contents/MacOS/Heist
+for arch in arm64 x86_64; do
+  # Cache thin slices separately so a repeat build never merges an already
+  # universal executable with a new slice.
+  make -f Makefile.mac -j"${JOBS:-4}" \
+    OUT="build/mac/slices/$arch" OBJ="build/mac/$arch" \
+    FLAGS="-arch $arch -mmacosx-version-min=11.0" all
+done
+for format in vst3 clap component; do
+  executable="Heist.$format/Contents/MacOS/Heist"
+  mkdir -p "build/mac/${executable%/*}"
+  lipo -create "build/mac/slices/arm64/$executable" \
+    "build/mac/slices/x86_64/$executable" -output "build/mac/$executable.universal"
+  lipo "build/mac/$executable.universal" -verify_arch arm64 x86_64
+  mv "build/mac/$executable.universal" "build/mac/$executable"
+  chmod 755 "build/mac/$executable"
+done
 for format in vst3 clap; do
 bundle="build/mac/Heist.$format"
 cat > "$bundle/Contents/Info.plist" <<PLIST
@@ -82,4 +91,5 @@ codesign --force --sign - "$au"
 file "$au/Contents/MacOS/Heist"
 codesign --verify --strict "$au"
 plutil -lint "$au/Contents/Info.plist"
-/usr/bin/swift tools/check_mac_bundles.swift build/mac/Heist.vst3 build/mac/Heist.clap
+/usr/bin/swift tools/check_mac_bundles.swift build/mac/Heist.vst3 build/mac/Heist.clap "$au"
+if $install; then /bin/bash tools/install_mac.sh build/mac; fi

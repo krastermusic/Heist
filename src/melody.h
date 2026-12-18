@@ -3,6 +3,7 @@
 #include "seq_lanes.h"
 
 constexpr int kMelodyPPQ = 960;
+constexpr int kMelodicImportPad = 32;  // Bank C, Pad 1
 constexpr int kMelodyEvents = 256;
 constexpr int kMelodyTones = 8;
 constexpr int kMelodyMaxTicks = 128 * 4 * kMelodyPPQ;
@@ -24,6 +25,11 @@ inline constexpr SpreadScale kSpreadScales[] = {
 };
 constexpr int kSpreadScaleCount = sizeof kSpreadScales / sizeof *kSpreadScales;
 inline int SpreadPitchClass(int n) { return (n % 12 + 12) % 12; }
+inline int NearestPitchClass(int pitch, int pitchClass) {
+  const int up = SpreadPitchClass(pitchClass - pitch);
+  const int lower = pitch + up - 12, upper = pitch + up;
+  return upper > 127 || (lower >= 0 && up >= 6) ? lower : upper;
+}
 inline int SpreadInterval(const SpreadScale& scale, int degree) {
   int octaves = degree / scale.count;
   int i = degree % scale.count;
@@ -35,9 +41,20 @@ struct MelodyGeneration {
   int profile = 1, density = 65, complexity = 45, noteLength = 60, low = 48, high = 72;
   int movement = 60, rootBias = 45, repetition = 45, syncopation = 30, variation = 100;
   int legato = 20, dynamics = 24, bars = 1;
+  int rangeVariation = 0, densityVariation = 0, lengthLonger = 0, lengthShorter = 0, movementVariation = 0;
+  int useScale = 1;
+  int detailed = 0, lengthTicks = 480, step = 2;
 };
 constexpr int kMelodyRanges = 8;
 struct MelodyRange { int start, end; };
+
+enum { ARP_OFF, ARP_UP, ARP_DOWN, ARP_UP_DOWN, ARP_DOWN_UP, ARP_RANDOM, ARP_OUTSIDE_IN, ARP_INSIDE_OUT, ARP_MODES };
+inline constexpr int kArpRateTicks[] = {240, 480, 320, 160, 120, 80, 60};
+inline constexpr int kArpRates = sizeof kArpRateTicks / sizeof *kArpRateTicks;
+struct MelodyArp {
+  u8 mode = ARP_OFF, rate = 0, octaves = 1, gate = 75;
+};
+int ArpPitch(const int* sortedPitches, int count, const MelodyArp& arp, int step);
 
 struct MelodyEvent {
   u32 id;
@@ -49,11 +66,36 @@ struct MelodyEvent {
   signed char dynamics[kMelodyTones];
   u8 inversion, spread, voiceCount, velocitySpread, voiceLead, customCount;
   signed char custom[kMelodyTones];
+  u8 bass = 0, arpBass = 0;   // bass: 1 chord root, 2 lowest voiced note
+  bool scaleDegrees = false;
+  bool hasExpandedNotes = false, expandedNote = false;
+  MelodyArp arp;
   signed char edits[LANE_PFX1];             // graph values XOR their defaults
   signed char synthEdits[PS_COUNT];         // offsets in percent of parameter travel
   int editValue(int lane) const;
   void setEditValue(int lane, int value);
   bool hasSoundEdits() const;
+};
+struct MelodyVoicing {
+  int quality = 0, inversion = 0, spread = 0, voices = 0, strum = 0, dynamics = 0;
+  bool lead = false, scaleDegrees = false;
+  int customCount = 3;
+  signed char custom[kMelodyTones] = {0, 4, 7};
+  u8 bass = 0, arpBass = 0;
+  MelodyArp arp;
+};
+constexpr int kChordIdeaBlocks = 64;
+struct ChordIdeaBlock {
+  int length = kMelodyPPQ, pitch = 60, quality = 0;
+  bool rest = false, locked = false;
+  int degree = -1, octave = 5, inversion = 0, spread = 0, voices = 0, bass = 0;
+  bool lead = false, voiced = false;
+};
+struct ChordIdeas {
+  int initialized = 0, count = 0, rate = kMelodyPPQ, movement = 2, movementVariation = 1, restAmount = 15;
+  int chordCount = 4, voicingVariation = 0;
+  u32 seed = 1;
+  ChordIdeaBlock blocks[kChordIdeaBlocks];
 };
 struct Melody {
   int count, source, root, key, scale, fold, scaleLock, mono, glideMs;
@@ -62,6 +104,10 @@ struct Melody {
   MelodyGeneration generation;
   int rangeCount;
   MelodyRange protectedRanges[kMelodyRanges];
+  bool chordKeys = false;
+  int chordDegree = 0, chordRoot = 0;
+  MelodyVoicing chordKeyVoicing;
+  ChordIdeas chordIdeas;
   MelodyEvent events[kMelodyEvents];
   bool add(MelodyEvent event);
   void erase(int index);
@@ -85,17 +131,32 @@ inline constexpr MelodyChord kMelodyChords[] = {
   {"Diatonic", 0, {}}, {"Custom", 0, {}},
 };
 constexpr int kMelodyChordCount = sizeof kMelodyChords / sizeof *kMelodyChords;
-struct MelodyVoicing {
-  int quality = 0, inversion = 0, spread = 0, voices = 0, strum = 0, dynamics = 0;
-  bool lead = false;
-  int customCount = 3;
-  signed char custom[kMelodyTones] = {0, 4, 7};
-};
+void QuantizeMelodyEvent(const Melody& lane, MelodyEvent& event);
+MelodyVoicing ReadMelodyVoicing(const MelodyEvent& event);
 void VoiceMelodyChord(const Melody& lane, MelodyEvent& event, const MelodyVoicing& voicing);
 void GenerateMelody(Melody& lane, const MelodyGeneration& settings, int end, int grid, int barTicks = 4 * kMelodyPPQ);
+void ReadChordIdeas(ChordIdeas& ideas, const Melody& lane, int end);
+void GenerateChordIdeas(ChordIdeas& ideas, const Melody& lane, int end, bool regenerate);
+bool ApplyChordIdeas(Melody& lane, const ChordIdeas& ideas, int end);
+void SetChordIdeaDegree(ChordIdeaBlock& block, const Melody& lane, int degree, int octave);
+void SetChordIdeaPitch(ChordIdeaBlock& block, const Melody& lane);
+MelodyVoicing ChordIdeaVoicing(const Melody& lane, const ChordIdeaBlock& block);
+void RollChordIdea(ChordIdeaBlock& block, const Melody& lane, ChordIdeas& ideas);
 bool ExpandMelodyChord(Melody& lane, int index, int end);
+bool ForkMelodyChords(Melody& lane, int end, int only = -1);
 int MelodyToneStart(const MelodyEvent& e, int tone);
 int MelodyGateTicks(const MelodyEvent& e);
+int MelodyBassPitch(const MelodyEvent& e);
+struct MelodyTone { int start, end, pitch, velocity; };
+// Shared by playback, MIDI export and Expand to Notes.
+struct MelodyTones {
+  const MelodyEvent& event;
+  int end, first, last, index = 0, pulse = 0, pitchCount = 0;
+  int sorted[kMelodyTones + 1];
+  bool chord, bassPending;
+  MelodyTones(const MelodyEvent& e, bool mono, int length, int firstTick, int lastTick, bool legacyArp = true);
+  bool next(MelodyTone& tone);
+};
 int MelodyTiedTicks(const Melody& lane, const MelodyEvent& e);
 bool MelodyTieContinuation(const Melody& lane, const MelodyEvent& e);
 

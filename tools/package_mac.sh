@@ -25,10 +25,15 @@ if [[ -d "$bundle_dir/Heist.component" ]]; then
 fi
 staged=()
 expanded=()
+architecture_label=Universal
 for name_with_extension in "${bundles[@]}"; do
   source_bundle="$bundle_dir/$name_with_extension"
   source_plist="$source_bundle/Contents/Info.plist"
   /usr/bin/codesign --verify --strict "$source_bundle"
+  if ! /usr/bin/lipo "$source_bundle/Contents/MacOS/Heist" -verify_arch arm64 x86_64; then
+    /usr/bin/lipo "$source_bundle/Contents/MacOS/Heist" -verify_arch arm64
+    architecture_label=Apple-Silicon
+  fi
   bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$source_plist")
   if [[ "$name_with_extension" == Heist.component ]]; then
     [[ "$bundle_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -54,7 +59,7 @@ done
 /usr/bin/install -m 0644 "$root/third_party/vst3/NOTE.txt" "$staging/VST3-NOTICE.txt"
 
 /usr/bin/swift "$root/tools/check_mac_bundles.swift" "${staged[@]}"
-zip_name="$name-Apple-Silicon.zip"
+zip_name="$name-$architecture_label.zip"
 [[ ! -e "$output_dir/$zip_name" ]] || { echo "Archive already exists at $output_dir/$zip_name" >&2; exit 1; }
 # Package recognition comes from PkgInfo inside the bundle. Keep the directory
 # structure and mode bits while leaving machine-specific metadata out of the ZIP.

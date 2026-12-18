@@ -629,7 +629,7 @@ void Sequencer::melodyTiming(const Pattern& pattern, const MelodyEvent& note, in
 }
 
 int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb, int base,
-                            SeqHit* out, int capacity) const {
+                            SeqHit* out, int capacity, int view, bool legacyArp, bool resume) const {
   if (!lane.count || n <= 0 || spb <= 0 || capacity <= 0 || !held || !power || !active) return 0;
   const Pattern& p = pats[Clamp(current, 0, kPatterns - 1)];
   const int pad = Clamp(lane.source, 0, Pattern::kRows - 1);
@@ -647,29 +647,35 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
     const double finish = start + cycle;
     for (int i = 0; i < lane.count && count < capacity; ++i) {
       const auto& e = lane.events[i];
+      if (view == 1 ? e.hasExpandedNotes : e.expandedNote) continue;
       if (e.start >= limit || !e.probability) continue;
-      const int reps = e.editValue(LANE_REPEAT);
       const double window = 2 * stepBeats();
       const double earliest = start + e.start * rate;
-      if (earliest > end + window || (reps == 1 && earliest + abs(e.strum) * kMelodyTones * rate < beat0 - window)) continue;
+      const bool arp = legacyArp && e.tones && !lane.mono && e.arp.mode;
+      const int reps = arp ? 1 : e.editValue(LANE_REPEAT);
+      if (earliest > end + window || (!resume && !arp && reps == 1 && earliest + abs(e.strum) * kMelodyTones * rate < beat0 - window)) continue;
       if (MelodyTieContinuation(lane, e)) continue;
       u32 draw = StepSeed(pass, i, playSalt ^ e.id);
       if (draw % 100 >= e.probability) continue;
       const int length = Max(1, e.tones ? MelodyGateTicks(e) : MelodyTiedTicks(lane, e));
-      const bool chord = e.tones && !lane.mono;
-      for (int tone = 0; tone < (chord ? e.tones : 1) && count < capacity; ++tone) {
-        const int tick = chord ? MelodyToneStart(e, tone) : e.start;
-        if (tick >= limit || tick >= e.start + length) continue;
-        if (exStart && pass < 0) continue;
+      const bool chord = e.tones && (view == 2 || !lane.mono);
+      if ((exStart || (resume && beat0 <= origin + 1e-8)) && pass < 0) continue;
+      const int firstTick = arp ? Max(0, (int)floor((beat0 - window - start) / rate)) : 0;
+      const int lastTick = arp ? Min(limit, (int)ceil((end + window - start) / rate)) : limit;
+      MelodyTones tones(e, !chord && lane.mono != 0, length, firstTick, lastTick, legacyArp);
+      MelodyTone tone;
+      while (count < capacity && tones.next(tone)) {
         double on, off;
-        melodyTiming(p, e, tick, length, on, off);
+        melodyTiming(p, e, tone.start, tone.end - e.start, on, off);
         on = Min(start + on, Max(start, finish - 1.0 / spb));
         off = Max(on + 1.0 / spb, start + off);
-        if (on >= end || (reps == 1 ? on < beat0 - 1e-8 : off < beat0)) continue;
+        if (on >= end || off <= beat0 || (!resume && reps == 1 && on < beat0 - 1e-8)) continue;
         const double interval = (off - on) / reps;
-        const int pitch = Clamp(int(e.pitch) + (chord ? int(e.intervals[tone]) : 0), 0, 127);
+        const int pitch = tone.pitch;
         for (int repeat = 0; repeat < reps && count < capacity; ++repeat) {
-          const double offset = (on + repeat * interval - beat0) * spb + 1e-4;
+          const double pulse = on + repeat * interval;
+          const bool pickup = resume && pulse < beat0 && pulse + interval > beat0;
+          const double offset = pickup ? 0 : (pulse - beat0) * spb + 1e-4;
           if (offset < 0 || offset >= n) continue;
           // A note squeezed into a single sample at the loop edge still starts once.
           if (repeat && offset < (on + (repeat - 1) * interval - beat0) * spb + 1.0001) continue;
@@ -677,7 +683,7 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
           hit = {};
           hit.offset = base + (int)offset;
           hit.pad = pad;
-          hit.vel = Clamp(int(e.velocity) + (chord ? int(e.dynamics[tone]) : 0), 1, 127);
+          hit.vel = tone.velocity;
           hit.melodicPitch = pitch;
           FillMelodyEdits(e, hit.mods);
           hit.mods.melodic = true;
@@ -686,8 +692,8 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
           hit.mods.pitch += pitch - lane.root;
           hit.mods.repeatRamp = reps > 1 ? 1.f - float(repeat) / (reps - 1) : 0.f;
           hit.melodicEnd = on + (repeat + 1) * interval;
-          hit.gate = Max(1, (int)lround(interval * spb));
-          hit.melodicMono = lane.mono == 2 && repeat > 0 ? 1 : (u8)lane.mono;
+          hit.gate = Max(1, (int)lround((pickup ? hit.melodicEnd - beat0 : interval) * spb));
+          hit.melodicMono = chord ? 0 : lane.mono == 2 && repeat > 0 ? 1 : (u8)lane.mono;
           hit.glideMs = (u16)lane.glideMs;
         }
       }

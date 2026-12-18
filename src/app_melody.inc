@@ -11,14 +11,35 @@ void App::melodyToggleSelection(u32 id) {
   if (melodySelectionCount < kMelodyEvents) melodySelected[melodySelectionCount++] = id;
 }
 
-void App::drawMelodyButton() {
-  if (btn(HashId("pattern.melody"), Rect(RX + 4, HEAD_Y, 65, GRID_Y - HEAD_Y),
-          "Melody", false, true, "Open the Melody and Chord editors", FONT_CAP)) {
-    p->S().editorView = melodyView = 1;
-    melodyFocus = true;
-    firstFrame = true;
+void App::pasteMelody(Pattern& pattern, int at) {
+  auto& lane = pattern.melody;
+  const bool unbound = !lane.count && !lane.seed && !lane.root && !lane.source && !lane.nextId;
+  const int source = Clamp(unbound ? p->selPad : lane.source, 0, Pattern::kRows - 1);
+  if (pattern.trackLocked(source) || lane.count >= kMelodyEvents) return;
+  const int end = (int)lround(pattern.length * StepBeats(pattern.res) * kMelodyPPQ);
+  int first = melodyClipboard[0].start;
+  for (int i = 1; i < melodyClipboardCount; ++i) first = Min(first, melodyClipboard[i].start);
+  at = Clamp(at, 0, end - 1);
+  if (unbound) {
+    lane.source = source;
+    lane.root = Clamp(p->E().pads[source].p.note, 0, 127);
+    lane.key = SpreadPitchClass(lane.root);
   }
+  melodySelectionCount = 0;
+  for (int i = 0; i < melodyClipboardCount; ++i) {
+    auto note = melodyClipboard[i];
+    note.start = at + note.start - first;
+    note.id = 0;
+    note.locked = 0;
+    note.hasExpandedNotes = note.expandedNote = false;
+    if (note.start < end && lane.add(note)) melodyToggleSelection(lane.events[lane.count - 1].id);
+  }
+  p->S().editorView = melodyView = melodyClipboardView;
+  melodyFocus = true;
+  melodyVoicingSelection = 0;
+  firstFrame = true;
 }
+
 
 // A browser import resets one engine. The regular undo state already owns
 // samples, pads, patterns and arrangement. Keep the extra engine mixer,
@@ -97,10 +118,10 @@ void App::restoreEngineReset(int index, const UndoEngineReset& state) {
   p->publishMelodies();
 }
 
-bool App::importMelodicInstrument(const char* path, int scale, int layerIndex) {
-  if (scale < 0 || scale >= kSpreadScaleCount || layerIndex < 0 || layerIndex >= Pad::kLayers) return false;
+bool App::importMelodicInstrument(const char* path, int layerIndex) {
+  if (layerIndex < 0 || layerIndex >= Pad::kLayers) return false;
   const int index = p->cur;
-  constexpr int anchor = 32;  // Bank C, first pad
+  constexpr int anchor = kMelodicImportPad;
   auto& engine = p->E();
   auto& seq = p->S();
   auto& pattern = seq.pats[seq.current];
@@ -119,12 +140,13 @@ bool App::importMelodicInstrument(const char* path, int scale, int layerIndex) {
   const int suggestion = detected.suggested();
   const int sampleRoot = suggestion >= 0 ? suggestion : detected.filenameClass >= 0 ? 60 + detected.filenameClass : 60;
   auto& lane = pattern.melody;
+  const int keyboardPitch = AtomicLoad(&seq.keyboardPitch);
   bool keepRoot = false;
-  if (lane.source == anchor) {
+  if (keyboardPitch || lane.source == anchor) {
     for (int layer = 0; layer < Pad::kLayers; ++layer)
       keepRoot |= layer != layerIndex && source.layerSample(layer) != nullptr;
   }
-  const int root = keepRoot ? lane.root : sampleRoot;
+  const int root = keepRoot ? (keyboardPitch ? abs(keyboardPitch) - 1 : lane.root) : sampleRoot;
   if (abs(root - sampleRoot) > 60) {
     delete sample;
     p->setStatus("The detected sample root is outside the tuning range of the layered pad.");
@@ -138,7 +160,7 @@ bool App::importMelodicInstrument(const char* path, int scale, int layerIndex) {
     auto& dest = engine.pads[pad];
     auto& layer = dest.layerP(layerIndex);
     if (dest.p.dlock || layer.llock) continue;
-    const int offset = SpreadInterval(kSpreadScales[scale], pad - anchor);
+    const int offset = pad - anchor;
     const int pitch = root + offset;
     const int semitones = pitch - sampleRoot;
     if (pitch < 0 || pitch > 127 || abs(semitones) > 60) continue;
@@ -163,8 +185,9 @@ bool App::importMelodicInstrument(const char* path, int scale, int layerIndex) {
   lane.source = anchor;
   lane.root = root;
   lane.key = root % 12;
-  lane.scale = scale;
+  p->setKeyboardPitch(index, root + 1);
   seq.editorView = melodyView = 1;
+  applyAllPads = true;
   p->selPad = anchor;
   p->bank = 2;
   p->padMode = 0;
@@ -175,9 +198,9 @@ bool App::importMelodicInstrument(const char* path, int scale, int layerIndex) {
   melodyOctave = Clamp(root + 10, 0, 127);
   const char* rootSource = detected.audio >= 0 ? "audio" : detected.filename >= 0 ? "filename"
                       : detected.filenameClass >= 0 ? "check octave" : "check root";
-  p->setStatus(Str::fmt("Engine %d layer %d: %s%d (%s), %s, %d gated pads",
+  p->setStatus(Str::fmt("Engine %d layer %d: %s%d (%s), %d chromatic pads",
                          index + 1, layerIndex + 1, kNoteNames[sampleRoot % 12], sampleRoot / 12 + gOctBase, rootSource,
-                         kSpreadScales[scale].name, count).c());
+                         count).c());
   loadWhat = Str::fmt("Imported melodic sample into engine %d layer %d", index + 1, layerIndex + 1);
   ++p->loadSerial;
   p->publishMelodies();
@@ -197,8 +220,27 @@ void App::drawMelody() {
     melodySerial = p->stateSerial;
     melodySelectionCount = melodyDrag = melodyPage = 0;
     melodyVoicingSelection = 0;
+    melodyVoicing = lane.chordKeyVoicing;
     melodyCustomIntervals.active = false;
     melodyOctave = lane.root ? Clamp(lane.root + 12, 12, 127) : 71;
+  }
+  // Step mode has its own established toolbar and grid layout. Do not paint
+  // the melodic source/arp/key controls over it.
+  if (!melodyView) {
+    static const char* const views[] = {"Step", "Melody", "Chord"};
+    int tx = RX + 5;
+    for (int i = 0; i < 3; ++i) {
+      const int tw = i == 1 ? 60 : 48;
+      if (btn(HashId("melody.view", i), Rect(tx, PATTERN_CONTROLS_Y, tw, 18), views[i], i == 0, true, nullptr, FONT_CAP)) {
+        sq.editorView = melodyView = i;
+        melodyDrag = melodySelectionCount = 0;
+        melodyFocus = i != 0;
+        firstFrame = true;
+        return;
+      }
+      tx += tw + 4;
+    }
+    return;
   }
   const int baseSource = lane.count || lane.seed || lane.root || lane.source || lane.nextId ? lane.source : p->selPad;
   const Pad& source = p->E().pads[Clamp(baseSource, 0, Pattern::kRows - 1)];
@@ -230,27 +272,22 @@ void App::drawMelody() {
       if (!included(note)) continue;
       const int pitch = scaleDegree ? lane.transposeDegree(note.pitch, amount) : note.pitch + amount;
       if (pitch < 0 || pitch > 127) return;
-      for (int j = 0; j < note.tones; ++j)
+      for (int j = 0; !note.scaleDegrees && j < note.tones; ++j)
         if (pitch + note.intervals[j] < 0 || pitch + note.intervals[j] > 127) return;
       pitches[i] = pitch;
     }
-    for (int i = 0; i < lane.count; ++i)
-      if (included(lane.events[i])) lane.events[i].pitch = (u8)pitches[i];
+    for (int i = 0; i < lane.count; ++i) if (included(lane.events[i])) {
+      auto& note = lane.events[i];
+      note.pitch = (u8)pitches[i];
+      if (note.tones && note.scaleDegrees) VoiceMelodyChord(lane, note, ReadMelodyVoicing(note));
+    }
   };
   if (melodyView == 2) {
     auto* chord = chosen();
     if (chord && chord->id != melodyVoicingSelection) {
       melodyVoicingSelection = chord->id;
-      melodyVoicing.quality = chord->quality;
-      melodyVoicing.inversion = chord->inversion;
-      melodyVoicing.spread = chord->spread;
-      melodyVoicing.voices = chord->voiceCount;
-      melodyVoicing.dynamics = chord->velocitySpread;
-      melodyVoicing.strum = chord->strum;
-      melodyVoicing.lead = chord->voiceLead != 0;
+      melodyVoicing = ReadMelodyVoicing(*chord);
       if (chord->customCount) {
-        melodyVoicing.customCount = chord->customCount;
-        memcpy(melodyVoicing.custom, chord->custom, sizeof chord->custom);
         Str intervals;
         for (int i = 0; i < chord->customCount; ++i)
           intervals += Str::fmt(i ? ",%d" : "%d", chord->custom[i]).c();
@@ -258,14 +295,15 @@ void App::drawMelody() {
       }
     }
   }
-  const int top = HEAD_Y;
+  const int top = PATTERN_CONTROLS_Y;
   const int available = RR - RX;
   const int bottom = Max(top + 61, NAV_Y - 1);
-  cv.fill(Rect(RX, top, available, bottom - top), Col.panel);
+  cv.fill(Rect(RX, top, available, melodyView ? bottom - top : HEAD_Y - top), Col.panel);
+  for (int line : {151, 169, 187, 205, 224}) cv.fill(Rect(RX, line, available, 1), Col.frame);
   int x = RX + 5, y = top + 2;
   const int controlsW = RR - 3;
   auto slot = [&](int width) {
-    if (x + width > controlsW) { x = RX + 5; y += 21; }
+    if (x + width > controlsW) { x = RX + 5; y += 18; }
     Rect r(x, y, width, 18);
     x += width + 4;
     return r;
@@ -287,146 +325,220 @@ void App::drawMelody() {
   static const char* const views[] = {"Step", "Melody", "Chord"};
   for (int i = 0; i < 3; ++i) if (btn(HashId("melody.view", i), slot(i == 1 ? 60 : 48), views[i], melodyView == i, true, nullptr, FONT_CAP)) {
     sq.editorView = melodyView = i;
+    // Chord mode starts in its explicit single-key input mode. Keep the
+    // setting once the user has changed it, rather than silently forcing it
+    // back on every frame.
+    if (i == 2 && !lane.chordKeys) lane.chordKeys = true;
     melodyDrag = melodySelectionCount = 0;
     melodyFocus = i != 0;
     firstFrame = true;
     return;
   }
-  char padLabel[12];
-  PadLabel(baseSource, padLabel);
-  if (button("melody.source", Str::fmt("Pad %s", padLabel).c(), 65, false,
-             canEdit && !pattern.trackLocked(Clamp(p->selPad, 0, Pattern::kRows - 1)),
-             "Use all sample layers and the enabled synth of the selected pad")) {
-    bind();
-    lane.source = Clamp(p->selPad, 0, Pattern::kRows - 1);
-    lane.root = Clamp(p->E().pads[lane.source].p.note, 0, 127);
-    p->setStatus("Melody source set. Root is the source sample's sounding pitch.");
+  // Keep the shared source controls left-aligned and use the open right side
+  // of the header for the connected arpeggiator control.
+  x = Max(RX + 5, controlsW - 214); y = 153;
+  auto engineArp = sq.keyboardArp;
+  static const char* const arpDirections[] = {"Up", "Down", "Up/Down", "Down/Up", "Random", "Outside In", "Inside Out"};
+  static const char* const arpRates[] = {"1/16", "1/8", "1/8T", "1/16T", "1/32", "1/32T", "1/64"};
+  Rect arpPower = slot(65);
+  Rect arpSettings(arpPower.r(), arpPower.y, 145, arpPower.h);
+  x = arpSettings.r() + 8;
+  cv.frame(Rect(arpPower.x - 1, arpPower.y - 1, 212, 20), Col.frame);
+  if (btn(HashId("melody.arpPower"), arpPower, engineArp.enabled ? "Arp On" : "Arp Off",
+          engineArp.enabled, true, "Arpeggiator for pattern and incoming MIDI")) {
+    engineArp.enabled = !engineArp.enabled;
+    p->setKeyboardArp(p->cur, engineArp);
   }
+  const int direction = Clamp(int(engineArp.settings.mode) - 1, 0, ARP_MODES - 2);
+  if (btn(HashId("melody.arpPanel"), arpSettings,
+          Str::fmt("%s %s  v", arpDirections[direction], arpRates[engineArp.settings.rate]).c(),
+          melodyArpPanel, true, "Open arpeggiator settings")) melodyArpPanel = !melodyArpPanel;
+  if (melodyArpPanel) {
+    auto arp = sq.keyboardArp;
+    auto& settings = arp.settings;
+    int selected = menu("arp.dir", arpDirections[direction], arpDirections, ARP_MODES - 1, 90);
+    if (selected >= 0) settings.mode = selected + 1;
+    selected = menu("arp.rate", arpRates[settings.rate], arpRates, kArpRates, 56);
+    if (selected >= 0) settings.rate = selected;
+    settings.octaves = number("arp.oct", "Arp octave range", settings.octaves, 1, 4, 54, "%.0f oct");
+    settings.gate = number("arp.gate", "Arp gate", settings.gate, 1, 100, 64, "%.0f%% gate");
+    p->setKeyboardArp(p->cur, arp);
+  }
+  x = RX + 5; y = 153;
   const int root = rebinding ? Clamp(source.p.note, 0, 127) : lane.root;
-  const int newRoot = number("melody.root", "Sample root MIDI note. Match the pitch at which the source sounds.", root, 0, 127, 62, "%.0f root");
-  if (newRoot != root && canEdit) { bind(); lane.root = newRoot; }
-  int scale = Clamp(lane.scale, 0, kSpreadScaleCount - 1);
-  const char* scaleNames[kSpreadScaleCount];
-  for (int i = 0; i < kSpreadScaleCount; ++i) scaleNames[i] = kSpreadScales[i].name;
-  int picked = menu("melody.key", kNoteNames[lane.key], kNoteNames, 12, 48, canEdit);
-  if (picked >= 0) { bind(); lane.key = picked; }
-  picked = menu("melody.scale", scaleNames[scale], scaleNames, kSpreadScaleCount, 118, canEdit);
-  if (picked >= 0) { bind(); lane.scale = picked; }
-  if (button("melody.fold", "Fold", 44, scale && lane.fold, canEdit && scale,
-             scale ? "Hide unused pitches outside the selected scale" : "Choose a scale other than Chromatic to fold")) {
-    bind(); lane.fold = !lane.fold;
-  }
-  if (button("melody.lock", "Scale Lock", 72, lane.scaleLock != 0, canEdit, "Constrain new notes and pitch edits to the scale")) {
-    bind(); lane.scaleLock = !lane.scaleLock;
-  }
+  const int keyboardPitch = AtomicLoad(&sq.keyboardPitch);
   static const char* const snapNames[] = {"1/4", "1/4.", "1/4T", "1/8", "1/16", "1/8.", "1/8T", "1/16.", "1/16T", "1/32", "1/32.", "1/32T", "1/64", "1/64.", "1/64T", "Off"};
   static const int snapTicks[] = {960,1440,640,480,240,720,320,360,160,120,180,80,60,90,40,1};
-  picked = menu("melody.snap", snapNames[melodySnap], snapNames, int(sizeof snapTicks / sizeof *snapTicks), 63);
-  if (picked >= 0) melodySnap = picked;
   const int snap = snapTicks[melodySnap];
-  if (melodyView == 1) {
-    static const char* const voiceModes[] = {"Poly", "Mono", "Legato"};
-    picked = menu("melody.voice", voiceModes[lane.mono], voiceModes, 3, 68, canEdit);
-    if (picked >= 0) { bind(); lane.mono = picked; }
-    if (lane.mono) {
-      const int glide = number("melody.glide", "Portamento time in milliseconds", lane.glideMs, 0, 1000);
-      if (glide != lane.glideMs && canEdit) lane.glideMs = glide;
+  if (button("melody.keyboard", "MIDI Keys", 70, keyboardPitch > 0, true,
+             "Chromatic keyboard input for this source")) {
+    bind();
+    p->setKeyboardPitch(p->cur, keyboardPitch > 0 ? -keyboardPitch : root + 1);
+  }
+  if (melodyView == 2) {
+    if (button("chord.singleKey", "Single Key", 78, lane.chordKeys, canEdit,
+               "One MIDI key plays or records the selected chord voicing")) {
+      lane.chordKeys = !lane.chordKeys;
+      p->publishMelodies();
     }
-    if (button("melody.generator", "Generate", 68, melodyGenerator)) melodyGenerator = !melodyGenerator;
   } else {
-    const char* names[kMelodyChordCount];
-    for (int i = 0; i < kMelodyChordCount; ++i) names[i] = kMelodyChords[i].name;
-    picked = menu("melody.quality", names[melodyVoicing.quality], names, kMelodyChordCount, 108);
+    static const char* const voiceModes[] = {"Poly", "Mono", "Legato"};
+    int voice = menu("melody.voice", voiceModes[Clamp(lane.mono, 0, 2)], voiceModes, 3, 68, canEdit);
+    if (voice >= 0) { bind(); lane.mono = voice; }
+  }
+  int picked = menu("melody.snap", Str::fmt("Snap %s", snapNames[melodySnap]).c(), snapNames,
+                    int(sizeof snapTicks / sizeof *snapTicks), 76);
+  if (picked >= 0) melodySnap = picked;
+  MelodyEvent* selected = chosen();
+  static const char* const selectionNames[] = {"Select All", "Invert Selection", "Select None"};
+  picked = menu("melody.select", "Select", selectionNames, 3, 72, lane.count != 0);
+  if (picked >= 0) {
+    bool was[kMelodyEvents] = {};
+    for (int i = 0; i < lane.count; ++i) was[i] = edited(lane.events[i]);
+    melodySelectionCount = 0;
+    for (int i = 0; i < lane.count; ++i)
+      if (matching(lane.events[i]) && (picked == 0 || (picked == 1 && !was[i])))
+        melodyToggleSelection(lane.events[i].id);
+    selected = chosen();
+    melodyFocus = true;
+  }
+  for (int amount : {-1, 1, -12, 12}) {
+    if (amount == -1 || amount == -12) {
+      Rect caption = slot(amount == -1 ? 51 : 42);
+      cv.textBox(FONT_CAP, caption, amount == -1 ? "Semitone" : "Octave", Col.panelInk);
+    }
+    const char* id = amount == -1 ? "melody.semiDown" : amount == 1 ? "melody.semiUp" :
+                     amount == -12 ? "melody.octDown" : "melody.octUp";
+    Rect arrow = slot(20);
+    if (btn(HashId(id), arrow, "", false, canEdit && selected, "Transpose selected notes")) {
+      transpose(amount, false); melodyFocus = true;
+    }
+    const float cx = arrow.x + arrow.w * .5f, cy = arrow.y + arrow.h * .5f;
+    const float dir = amount < 0 ? 1.f : -1.f;
+    const u32 ink = canEdit && selected ? Col.text : Col.textDim;
+    cv.line(cx, cy - dir * 4, cx, cy + dir * 4, 1.4f, ink);
+    cv.line(cx, cy + dir * 4, cx - 3, cy + dir, 1.4f, ink);
+    cv.line(cx, cy + dir * 4, cx + 3, cy + dir, 1.4f, ink);
+  }
+  const int oldZoom = melodyZoom;
+  int requestedZoom = melodyZoom;
+  x = RX + 5; y = 171;
+  int scale = Clamp(lane.scale, 0, kSpreadScaleCount - 1);
+  const bool chordMode = melodyView == 2;
+  auto followScale = [&] {
+    for (int i = 0; i < lane.count; ++i) {
+      auto& chord = lane.events[i];
+      if (chord.tones && chord.scaleDegrees && !chord.locked) VoiceMelodyChord(lane, chord, ReadMelodyVoicing(chord));
+    }
+  };
+  if (chordMode) {
+    static const char* const modes[] = {"Free Chord", "Scale Degree"};
+    picked = menu("chord.mode", modes[melodyVoicing.scaleDegrees], modes, 2, 102, canEdit);
     if (picked >= 0) {
-      melodyVoicing.quality = picked;
+      bind();
+      melodyVoicing.scaleDegrees = picked == 1;
+      melodyVoicing.quality = picked ? kMelodyChordCount - 2 : 0;
+      if (picked && !scale) lane.scale = scale = 1;
       forSelected([&](MelodyEvent& note) { if (!note.locked) VoiceMelodyChord(lane, note, melodyVoicing); });
     }
   }
-  auto duplicate = [&] {
-    const int count = lane.count;
-    u32 copies[kMelodyEvents];
-    int copied = 0;
-    int first = end, last = 0;
-    for (int i = 0; i < count; ++i) if (edited(lane.events[i])) {
-      first = Min(first, lane.events[i].start);
-      last = Max(last, lane.events[i].start + lane.events[i].length);
-    }
-    for (int i = 0; i < count; ++i) if (edited(lane.events[i])) {
-      auto n = lane.events[i];
-      n.start += last - first; n.id = 0; n.locked = 0;
-      if (n.start < end && lane.add(n)) copies[copied++] = lane.events[lane.count - 1].id;
-    }
-    if (copied) { memcpy(melodySelected, copies, sizeof(u32) * copied); melodySelectionCount = copied; }
-  };
-  const int oldZoom = melodyZoom;
-  melodyZoom = number("melody.zoom", "Horizontal zoom. Shift-scroll or swipe sideways to pan.", melodyZoom, 1, 16, 36, "%.0fx");
-  if (oldZoom != melodyZoom) melodyPage = 0;
-  MelodyEvent* selected = chosen();
-  static const char* const transposeNames[] = {"Selection: octave down", "Selection: semitone down",
-                                               "Selection: semitone up", "Selection: octave up",
-                                               "Pattern: octave down", "Pattern: semitone down",
-                                               "Pattern: semitone up", "Pattern: octave up"};
-  static constexpr int transposeSteps[] = {-12, -1, 1, 12};
-  picked = menu("melody.transpose", "Transpose", selected ? transposeNames : transposeNames + 4,
-                selected ? 8 : 4, 102, canEdit && lane.count);
-  if (picked >= 0) {
-    transpose(transposeSteps[picked % 4], !selected || picked >= 4);
-    melodyFocus = true;
+  if (!chordMode || melodyVoicing.scaleDegrees) {
+    const char* scaleNames[kSpreadScaleCount];
+    for (int i = 0; i < kSpreadScaleCount; ++i) scaleNames[i] = kSpreadScales[i].name;
+    picked = menu("melody.key", kNoteNames[lane.key], kNoteNames, 12, 48, canEdit);
+    if (picked >= 0) { bind(); lane.key = picked; followScale(); }
+    const int first = chordMode ? 1 : 0;
+    picked = menu("melody.scale", scaleNames[scale], scaleNames + first, kSpreadScaleCount - first, 118, canEdit);
+    if (picked >= 0) { bind(); lane.scale = scale = picked + first; followScale(); }
   }
-  // Keep the main gestures on the roll. Secondary parameters use one compact
-  // inspector whose selector changes the value displayed next to it.
-  x = RX + 5;
-  y += 21;
-  const bool toggleDragEdit = button("melody.dragEdit", "Drag Edit", 72, melodyDragEdit, true,
-                                    "Drag notes up or down to edit the selected Drag Edits parameter. Edges resize notes.");
-  if (toggleDragEdit) melodyDragEdit = !melodyDragEdit;
-  const int editLane = melodyDragTarget;
-  if (melodyView == 1 && melodyGenerator) {
-    MelodyGeneration cfg = lane.generationSaved ? lane.generation : MelodyGeneration();
-    auto pitchBound = [&](const char* id, const char* label, int pitch) {
-      const Rect name = slot(62);
-      cv.textBox(FONT_CAP, name, Str::fmt("%s %s%d", label, kNoteNames[pitch % 12], pitch / 12 + gOctBase).c(),
-                 Col.panelInk);
-      return number(id, label, pitch, 0, 127, 43);
-    };
-    const int low = pitchBound("melody.gen.low", "Low", cfg.low);
-    const int high = pitchBound("melody.gen.high", "High", cfg.high);
-    if (canEdit && (low != cfg.low || high != cfg.high)) {
-      if (low != cfg.low) { cfg.low = low; cfg.high = Max(low, high); }
-      else { cfg.high = high; cfg.low = Min(low, high); }
-      bind();
-      lane.generationSaved = 1;
-      lane.generation = cfg;
+  if (chordMode && melodyVoicing.scaleDegrees) {
+    static const char* const degrees[] = {"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"};
+    const int count = kSpreadScales[scale].count;
+    picked = menu("chord.degree", degrees[Clamp(lane.chordDegree, 0, count - 1)], degrees, count, 56, canEdit);
+    if (picked >= 0) {
+      lane.chordDegree = picked;
+      const int pc = SpreadPitchClass(lane.key + SpreadInterval(kSpreadScales[scale], picked));
+      forSelected([&](MelodyEvent& note) {
+        if (!note.locked) { note.pitch = NearestPitchClass(note.pitch, pc); VoiceMelodyChord(lane, note, melodyVoicing); }
+      });
     }
-    if (button("melody.make", "Generate", 64, false, canEdit)) {
-      bind();
-      if (!lane.seed) lane.seed = 1;
-      GenerateMelody(lane, cfg, end, snap == 1 ? 240 : snap, barTicks);
-      melodySelectionCount = 0;
-    }
-    if (button("melody.roll", "Regenerate", 75, false, canEdit)) {
-      bind();
-      if (++lane.seed == 0) lane.seed = 1;
-      GenerateMelody(lane, cfg, end, snap == 1 ? 240 : snap, barTicks);
-      melodySelectionCount = 0;
-    }
-  } else if (melodyView == 2) {
-    static const char* const params[] = {"Inversion", "Octave spread", "Voices (0 = auto)", "Strum ticks", "Tone dynamics"};
-    picked = menu("chord.param", params[melodyChordParam], params, 5, 120);
-    if (picked >= 0) melodyChordParam = picked;
-    int* values[] = {&melodyVoicing.inversion,&melodyVoicing.spread,&melodyVoicing.voices,&melodyVoicing.strum,&melodyVoicing.dynamics};
-    static const int low[] = {0,0,0,-240,0}, high[] = {7,2,8,240,40};
-    int& value = *values[melodyChordParam];
-    const int next = number("chord.value", params[melodyChordParam], value, low[melodyChordParam], high[melodyChordParam]);
-    if (next != value) {
-      value = next;
+  }
+  if (chordMode && !melodyVoicing.scaleDegrees) {
+    const char* names[kMelodyChordCount - 1];
+    for (int i = 0; i < kMelodyChordCount - 2; ++i) names[i] = kMelodyChords[i].name;
+    names[kMelodyChordCount - 2] = "Custom";
+    int quality = melodyVoicing.quality == kMelodyChordCount - 1 ? kMelodyChordCount - 2 : Clamp(melodyVoicing.quality, 0, kMelodyChordCount - 3);
+    picked = menu("melody.quality", names[quality], names, kMelodyChordCount - 1, 108, canEdit);
+    if (picked >= 0) {
+      melodyVoicing.quality = picked == kMelodyChordCount - 2 ? kMelodyChordCount - 1 : picked;
       forSelected([&](MelodyEvent& e) { if (!e.locked) VoiceMelodyChord(lane, e, melodyVoicing); });
     }
-    if (button("chord.lead", "Voice Lead", 70, melodyVoicing.lead)) {
-      melodyVoicing.lead = !melodyVoicing.lead;
-      if (melodyVoicing.lead) forSelected([&](MelodyEvent& e) { if (!e.locked) VoiceMelodyChord(lane, e, melodyVoicing); });
+  }
+  if (!chordMode) {
+    bool hasSelection = false;
+    for (int i = 0; i < lane.count; ++i) hasSelection |= edited(lane.events[i]) && !lane.events[i].locked;
+    static const char* const normalTargets[] = {"Selected notes", "Entire pattern"};
+    static const char* const noSelectionTargets[] = {"!Selected notes", "Entire pattern"};
+    const auto* targets = hasSelection ? normalTargets : noSelectionTargets;
+    picked = menu("melody.scaleQuantize", "Scale Quantize", targets, 2, 98, canEdit && lane.count && scale != 0);
+    if (ui.menu.open && ui.menu.owner == HashId("melody.scaleQuantize") && !hasSelection) ui.menu.checked = 1;
+    if (picked == 0 && !hasSelection) p->setStatus("Select notes to quantize");
+    else if (picked >= 0) {
+      for (int i = 0; i < lane.count; ++i)
+        if (!lane.events[i].locked && (picked == 1 || edited(lane.events[i]))) QuantizeMelodyEvent(lane, lane.events[i]);
+      p->publishMelodies();
     }
-    if (melodyVoicing.quality == kMelodyChordCount - 1) {
+  }
+  if (chordMode && button("chord.advanced", "Voicing...", 75, melodyVoicingPanel)) {
+    melodyVoicingPanel = !melodyVoicingPanel;
+    voicingAnchorX = x - 79;
+  }
+  if (!chordMode) melodyVoicingPanel = false;
+  // The shared voicing panel is drawn after the header.
+  if (!chordMode && lane.mono) {
+    int glide = number("melody.glide", "Portamento time in milliseconds", lane.glideMs, 0, 1000, 64, "%.0f ms");
+    if (glide != lane.glideMs && canEdit) lane.glideMs = glide;
+  }
+  char padLabel[12]; PadLabel(baseSource, padLabel);
+  if (button("melody.source", Str::fmt("Source %s", padLabel).c(), 80, false,
+             canEdit && !pattern.trackLocked(Clamp(p->selPad, 0, Pattern::kRows - 1)),
+             "Use the selected pad as the melodic source")) {
+    bind(); lane.source = Clamp(p->selPad, 0, Pattern::kRows - 1);
+    lane.root = Clamp(p->E().pads[lane.source].p.note, 0, 127);
+    if (keyboardPitch) p->setKeyboardPitch(p->cur, keyboardPitch > 0 ? lane.root + 1 : -(lane.root + 1));
+  }
+  int newRoot = number("melody.root", "Source root pitch", root, 0, 127, 60, "%.0f root");
+  if (newRoot != root && canEdit) {
+    bind(); lane.root = newRoot;
+    if (keyboardPitch) p->setKeyboardPitch(p->cur, keyboardPitch > 0 ? newRoot + 1 : -(newRoot + 1));
+  }
+  if (chordMode && melodyVoicing.quality == kMelodyChordCount - 1 && !melodyVoicing.scaleDegrees) {
+    if (melodyCustomIntervals.text.empty()) melodyCustomIntervals.setText("0,4,7");
+    Rect r = slot(100); cv.rrect(r, 2, Col.raised);
+    if (textField(HashId("chord.custom"), melodyCustomIntervals, r, FONT_SMALL, Col.text, 40) == TEXT_ENTER) {
+      const char* text = melodyCustomIntervals.text.c(); int n = 0;
+      while (*text && n < kMelodyTones) {
+        char* next; long value = strtol(text, &next, 10); if (next == text) break;
+        melodyVoicing.custom[n++] = (signed char)Clamp(value, -36L, 48L);
+        text = next; while (*text == ' ' || *text == ',') ++text;
+      }
+      if (n) { melodyVoicing.customCount = n; forSelected([&](MelodyEvent& e) { if (!e.locked) VoiceMelodyChord(lane, e, melodyVoicing); }); }
+    }
+  }
+  if (melodyView == 2) {
+    bool expanded = false;
+    for (int i = 0; i < lane.count; ++i) expanded |= lane.events[i].hasExpandedNotes;
+    if (expanded && button("chord.rebuild", "Rebuild Chords", 105, false, canEdit,
+                           "Restore original chords and remove their expanded notes")) {
+      for (int i = lane.count - 1; i >= 0; --i) {
+        if (lane.events[i].expandedNote) lane.erase(i);
+        else lane.events[i].hasExpandedNotes = false;
+      }
+      melodySelectionCount = 0;
+      return;
+    }
+  }
+    if (melodyView == 2 && melodyVoicing.quality == kMelodyChordCount - 1) {
       if (melodyCustomIntervals.text.empty()) melodyCustomIntervals.setText("0,4,7");
       const Rect intervals = slot(110);
       cv.rrect(intervals, 2, Col.raised);
@@ -448,15 +560,25 @@ void App::drawMelody() {
         }
       }
     }
-    if (button("chord.expand", "Expand to Notes", 104, false, selected && canEdit)) {
-      for (int i = lane.count - 1; i >= 0; --i) if (edited(lane.events[i]) && !lane.events[i].locked)
-        ExpandMelodyChord(lane, i, end);
-      sq.editorView = melodyView = 1;
-      melodySelectionCount = 0;
-      firstFrame = true;
-      return;
+  auto duplicate = [&] {
+    const int count = lane.count;
+    u32 copies[kMelodyEvents];
+    int copied = 0;
+    int first = end, last = 0;
+    for (int i = 0; i < count; ++i) if (edited(lane.events[i])) {
+      first = Min(first, lane.events[i].start);
+      last = Max(last, lane.events[i].start + lane.events[i].length);
     }
-  }
+    for (int i = 0; i < count; ++i) if (edited(lane.events[i])) {
+      auto n = lane.events[i];
+      n.start += last - first; n.id = 0; n.locked = 0;
+      if (n.start < end && lane.add(n)) copies[copied++] = lane.events[lane.count - 1].id;
+    }
+    if (copied) { memcpy(melodySelected, copies, sizeof(u32) * copied); melodySelectionCount = copied; }
+  };
+  x = RX + 5; y = 189;
+  const bool toggleDragEdit = false;
+  const int editLane = melodyDragTarget;
   if (selected) {
     static const char* const properties[] = {"Velocity", "Gate %", "Probability %"};
     picked = menu("note.property", properties[melodyInspector], properties, 3, 103);
@@ -470,6 +592,23 @@ void App::drawMelody() {
       forSelected([&](MelodyEvent& note) { note.locked = !lock; });
     if (melodyView == 1 && button("note.tie", "Tie", 42, tied, canEdit, "Tie into the next adjacent note of the same pitch"))
       forSelected([&](MelodyEvent& note) { if (!note.locked) note.tied = !tied; });
+    if (button("note.legato", "Legato", 56, false, canEdit,
+               "Extend each selected note to the start of the next note")) {
+      bind();
+      // Legato is deliberately a one-shot edit: each selected event reaches
+      // the next chronological event without changing its start or gate.
+      for (int i = 0; i < lane.count; ++i) {
+        MelodyEvent& note = lane.events[i];
+        if (!edited(note) || note.locked) continue;
+        int next = INT_MAX;
+        for (int j = 0; j < lane.count; ++j) {
+          if (j == i || lane.events[j].locked || lane.events[j].start <= note.start) continue;
+          next = Min(next, lane.events[j].start);
+        }
+        if (next != INT_MAX)
+          note.length = Clamp(Max(note.length, next - note.start), 1, kMelodyMaxTicks);
+      }
+    }
     if (button("note.duplicate", "Duplicate", 69, false, canEdit)) duplicate();
     if (button("note.delete", "Delete", 58, false, canEdit)) {
       for (int i = lane.count - 1; i >= 0; --i) if (edited(lane.events[i]) && !lane.events[i].locked) lane.erase(i);
@@ -477,29 +616,197 @@ void App::drawMelody() {
     }
   }
 
-  const Rect roll(RX + 48, y + 34, Max(20, RR - RX - 53), Max(0, bottom - y - 34));
+  if (melodyView == 2 && canEdit) {
+    auto voicing = melodyVoicing;
+    voicing.arpBass = 0;
+    voicing.arp = {};
+    lane.chordKeyVoicing = voicing;
+  }
+
+  y = MELODY_GRID_Y - 34;
+  const int fullHeight = Max(0, bottom - y - 34);
+  const int navHeight = fullHeight >= 45 ? 17 : 0;
+  const int graphHeight = fullHeight >= 115 ? (melodyGraphVisible ? 76 : 20) : 0;
+  const Rect roll(RX + 48, y + 34, Max(20, RR - RX - 53), fullHeight - navHeight - graphHeight);
   const Rect keys(RX + 4, roll.y, 43, roll.h);
   if (roll.h < 10) return;
   if (in.pressed[0] && (in.my >= HEAD_Y || in.mx < RX))
-    melodyFocus = roll.contains(in.mx, in.my) || keys.contains(in.mx, in.my);
+    melodyFocus = Rect(keys.x, roll.y, RR - keys.x, roll.h + navHeight).contains(in.mx, in.my);
   if (toggleDragEdit) melodyFocus = true;
-  const int window = Max(1, (end + melodyZoom - 1) / melodyZoom);
+  auto visibleTicks = [&](int zoom) { return Max(1, (end + zoom - 1) / zoom); };
+  double anchor = .5;
+  if (navHeight && roll.w > 150) {
+    auto nav = [&](const char* id, const char* label, int x, int w, bool enabled, const char* tip) {
+      return btn(HashId(id), Rect(x, roll.b() + 1, w, 15), label, false, enabled, tip, FONT_CAP);
+    };
+    if (nav("melody.pitchLess", "P-", keys.x, 20, melodyPitchZoom > -3, "Zoom out on pitch")) --melodyPitchZoom;
+    if (nav("melody.pitchMore", "P+", keys.x + 21, 20, melodyPitchZoom < 3, "Zoom in on pitch")) ++melodyPitchZoom;
+    if (nav("melody.timeLess", "-", roll.r() - 70, 18, melodyZoom > 1, "Zoom out on time")) requestedZoom = melodyZoom - 1;
+    if (nav("melody.timeMore", "+", roll.r() - 50, 18, melodyZoom < 16, "Zoom in on time")) requestedZoom = melodyZoom + 1;
+    if (nav("melody.fit", "Fit", roll.r() - 30, 30, melodyZoom > 1 || melodyPitchZoom != 0, "Fit pattern width and reset pitch zoom")) {
+      requestedZoom = 1;
+      melodyPitchZoom = 0;
+    }
+  }
+  if (graphHeight && IsMelodyEditLane(editLane)) {
+    const int graphWindow = visibleTicks(melodyZoom);
+    const Rect header(keys.x, roll.b() + navHeight, roll.r() - keys.x, 20);
+    const Rect graph(roll.x, header.b(), roll.w, graphHeight - 20);
+    const auto& info = kLanes[editLane];
+    cv.fill(header, Col.labBg);
+    if (btn(HashId("melody.graph.collapse"), Rect(header.x, header.y, 19, 19),
+            melodyGraphVisible ? "v" : ">", false, true, "Expand or collapse the graph lane", FONT_CAP))
+      melodyGraphVisible = !melodyGraphVisible;
+    BuildGraphMenu(&p->E(), p->selPad, nullptr, true, false, true);
+    const int graphPick = GraphMenuPick(dropdown(HashId("melody.graph.type"),
+        Rect(header.x + 43, header.y, 130, 19), LaneTitle(p->E(), p->selPad, editLane), kGraphMenu, gGraphMenuCount));
+    if (IsMelodyEditLane(graphPick)) melodyDragTarget = graphPick;
+    if (btn(HashId("melody.graph.paint"), Rect(header.x + 177, header.y, 48, 19),
+            "Paint", melodyGraphPaint, canEdit, "Paint graph values across notes", FONT_CAP))
+      melodyGraphPaint = !melodyGraphPaint;
+    const u32 shapeMenu = HashId("melody.graph.shapes");
+    const Rect gear(header.x + 21, header.y, 20, 19);
+    if (iconBtn(HashId("melody.graph.gear"), gear, ICON_GEAR, false, canEdit, "Graph shapes"))
+      ui.openMenu(shapeMenu, gear.x, gear.b(), kShapeItems, 15);
+    const int shape = ui.menuResult(shapeMenu);
+    if (shape >= 0 && shape < 15 && canEdit) {
+      u32 seed = (u32)(NowSeconds() * 1000) | 1u;
+      const auto& li = kLanes[editLane];
+      for (int i = 0; i < lane.count; ++i) {
+        auto& n = lane.events[i];
+        if (!matching(n) || n.locked || (melodySelectionCount && !edited(n))) continue;
+        const float v = GearShape(shape, n.start, end, seed);
+        n.setEditValue(editLane, (int)lround(li.mn + v * (li.mx - li.mn)));
+      }
+    }
+    if (melodyGraphVisible) {
+    cv.fill(graph, Col.gDark);
+    const int span = Max(1, info.mx - info.mn);
+    const u32 gid = HashId("melody.graph.drag");
+    const u32 paintId = HashId("melody.graph.paintStroke");
+    auto graphX = [&](const MelodyEvent& n) {
+      return graph.x + (n.start - melodyPage) * graph.w / graphWindow;
+    };
+    cv.pushClip(graph);
+    for (int i = 0; i < lane.count; ++i) {
+      const auto& n = lane.events[i];
+      if (!matching(n) || n.start < melodyPage || n.start >= melodyPage + graphWindow) continue;
+      const int gx = graphX(n);
+      const int gy = graph.b() - 3 - (graph.h - 6) * (n.editValue(editLane) - info.mn) / span;
+      const u32 barInk = edited(n) ? Col.accentHi : Col.accent;
+      cv.fill(Rect(gx, gy, 7, Max(1, graph.b() - 2 - gy)), barInk);
+      cv.fill(Rect(gx, gy, 7, 2), MixColor(barInk, Col.text, .35f));
+      if (!melodyGraphPaint && canEdit && !n.locked && ui.mouseIn(Rect(gx - 3, graph.y, 10, graph.h))) {
+        hint = "Drag to edit this note's graph value";
+        if (in.pressed[0] && !ui.active) {
+          ui.active = gid; melodyGraphIndex = i;
+          ui.dragY0 = (float)in.my;
+          if (!edited(n)) { melodySelectionCount = 0; melodyToggleSelection(n.id); }
+          melodyDragBase = lane;
+        }
+      }
+    }
+    cv.popClip();
+    if (melodyGraphPaint && canEdit && !ui.active && ui.mouseIn(graph) && in.pressed[0]) {
+      ui.active = paintId;
+      melodyGraphPaintX = in.mx;
+      melodyGraphPaintY = in.my;
+    }
+    if (ui.active == paintId) {
+      if (melodyGraphPaint && canEdit && (in.down[0] || in.released[0])) {
+        const int x0 = melodyGraphPaintX, y0 = melodyGraphPaintY;
+        const int x1 = Clamp(in.mx, graph.x, graph.r() - 1);
+        const int y1 = Clamp(in.my, graph.y, graph.b() - 1);
+        const int left = Min(x0, x1), right = Max(x0, x1);
+        for (int i = 0; i < lane.count; ++i) {
+          auto& n = lane.events[i];
+          if (!matching(n) || n.locked || n.start < melodyPage || n.start >= melodyPage + graphWindow) continue;
+          const int gx = graphX(n);
+          if (gx + 6 < left || gx > right) continue;
+          const int at = Clamp(gx, left, right);
+          const double fraction = x1 == x0 ? 1.0 : (at - x0) / double(x1 - x0);
+          const double y = y0 + (y1 - y0) * fraction;
+          const double level = Clamp((graph.b() - 3 - y) / Max(1, graph.h - 6), 0.0, 1.0);
+          n.setEditValue(editLane, (int)lround(info.mn + level * span));
+        }
+        melodyGraphPaintX = x1;
+        melodyGraphPaintY = y1;
+      } else ui.active = 0;
+    }
+    if (ui.active == gid) {
+      if (in.down[0] && canEdit) {
+        const int delta = (int)lround((ui.dragY0 - in.my) * span / Max(1, graph.h - 6));
+        for (int i = 0; i < lane.count && i < melodyDragBase.count; ++i)
+          if (edited(lane.events[i]) && !lane.events[i].locked && lane.events[i].id == melodyDragBase.events[i].id)
+            lane.events[i].setEditValue(editLane, melodyDragBase.events[i].editValue(editLane) + delta);
+      } else { ui.active = 0; melodyGraphIndex = -1; }
+    }
+    }
+  }
+  const bool overRoll = ui.mouseIn(roll), overKeys = ui.mouseIn(keys);
+  const bool canNavigate = !melodyDrag && !ui.menu.open && !ui.active;
+  if (overRoll && canNavigate && in.ctrl && in.wheel) {
+    anchor = Clamp((in.mx - roll.x) / (double)roll.w, 0.0, 1.0);
+    requestedZoom = Clamp(melodyZoom + (in.scrollY() > 0 ? 1 : -1), 1, 16);
+  }
+  melodyZoom = requestedZoom;
+  const int window = visibleTicks(melodyZoom);
+  if (oldZoom != melodyZoom)
+    melodyPage += (int)lround(anchor * (visibleTicks(oldZoom) - window));
+  auto panBar = [&](const char* id, Rect track, bool vertical, int content, int span, int position, const char* tip) {
+    const int maximum = Max(0, content - span);
+    position = Clamp(position, 0, maximum);
+    const int size = vertical ? track.h : track.w;
+    if (size < 16) return position;
+    const int extent = Clamp((int)lround(size * (double)span / Max(1, content)), 12, size);
+    const int travel = size - extent;
+    auto thumb = [&] { return maximum ? (int)lround(position * (double)travel / maximum) : 0; };
+    const u32 barId = HashId(id);
+    const bool hot = ui.mouseIn(track);
+    const int at = vertical ? in.my - track.y : in.mx - track.x;
+    if (hot && travel && canNavigate && in.pressed[0]) {
+      if (at < thumb() || at >= thumb() + extent)
+        position = Clamp((int)lround((at - extent * .5) * maximum / travel), 0, maximum);
+      ui.active = barId;
+      ui.dragY0 = (float)at;
+      ui.dragV0 = (float)position;
+    }
+    if (ui.active == barId) {
+      if (in.down[0] && travel)
+        position = Clamp((int)lround(ui.dragV0 + (at - ui.dragY0) * maximum / travel), 0, maximum);
+      else ui.active = 0;
+    }
+    cv.rrect(track, 2, MixColor(Col.panel, Col.navThumb, .25f));
+    if (maximum) {
+      const Rect hand = vertical ? Rect(track.x, track.y + thumb(), track.w, extent)
+                                 : Rect(track.x + thumb(), track.y, extent, track.h);
+      cv.rrect(hand, 2, hot || ui.active == barId ? Col.accent : Col.navThumb);
+      if (hot || ui.active == barId) hint = tip;
+    }
+    return position;
+  };
   int visible[128];
   const int count = MelodyPitchRows(lane, melodyView == 2, end, visible);
-  const int row = Clamp(roll.h / 12, 10, 17);
+  if (!count) return;
+  const int row = Max(5, Clamp(fullHeight / 12, 10, 17) + melodyPitchZoom * 3);
   const int wanted = Min(count, roll.h / row + 1);
   int topPitch = wanted - 1;
   for (int i = wanted; i < count && visible[i] <= melodyOctave; ++i) topPitch = i;
-  if (ui.mouseIn(roll) || ui.mouseIn(keys)) {
+  if ((overRoll || overKeys) && canNavigate && !(overRoll && in.ctrl && in.wheel)) {
     if ((in.shift && in.wheel) || in.hwheel) {
       const double wheel = in.hwheel ? in.scrollX() : -in.scrollY();
       melodyPage += (int)lround(wheel * window / 7.0);
     } else if (in.wheel) {
       topPitch = Clamp(topPitch + (int)lround(in.scrollY() * 3), wanted - 1, count - 1);
-      melodyOctave = visible[topPitch];
     }
   }
   melodyPage = Clamp(melodyPage, 0, Max(0, end - window));
+  if (navHeight && roll.w > 150)
+    melodyPage = panBar("melody.timePan", Rect(roll.x, roll.b() + 4, roll.w - 76, 10), false,
+                        end, window, melodyPage, "Drag to pan across the pattern");
+  topPitch = count - 1 - panBar("melody.pitchPan", Rect(roll.r(), roll.y, 5, roll.h), true,
+                               count, wanted, count - 1 - topPitch, "Drag to pan across pitches");
+  melodyOctave = visible[topPitch];
   int pitches[128], rows = 0;
   for (int i = topPitch; i >= 0 && rows < wanted; --i) pitches[rows++] = visible[i];
   if (!rows) return;
@@ -510,18 +817,24 @@ void App::drawMelody() {
   auto audition = [&](const MelodyEvent& e) {
     if (p->songBeat >= 0) return;
     const bool chord = e.tones && !lane.mono;
-    for (int i = 0; i < (chord ? e.tones : 1); ++i) {
-      const int pitch = e.pitch + (chord ? e.intervals[i] : 0);
+    auto play = [&](int pitch, int velocity) {
       p->E().post(MSG_MELODY_AUDITION, baseSource,
-                  Clamp(int(e.velocity) + (chord ? e.dynamics[i] : 0), 1, 127) + 256 * (Clamp(pitch - root, -127, 127) + 128) +
+                  Clamp(velocity, 1, 127) + 256 * (Clamp(pitch - root, -127, 127) + 128) +
                   65536 * lane.mono + (Clamp(pitch, 0, 127) + 1) * 262144, &e);
+    };
+    for (int i = 0; i < (chord ? e.tones : 1); ++i) {
+      play(e.pitch + (chord ? e.intervals[i] : 0), e.velocity + (chord ? e.dynamics[i] : 0));
     }
+    if (chord && MelodyBassPitch(e) >= 0) play(MelodyBassPitch(e), e.velocity);
   };
-  if (ui.mouseIn(keys) && in.pressed[0] && !ui.menu.open) {
-    MelodyEvent preview = {};
-    preview.pitch = (u8)pitchAt(in.my);
-    preview.velocity = 100;
-    audition(preview);
+  if (!ui.menu.open && ui.mouseIn(keys) && (in.pressed[0] || (in.down[0] && melodyPreviewEngine == p->cur))) {
+    const int pitch = pitchAt(in.my);
+    if (p->songBeat < 0 && (melodyPreviewPitch != pitch || melodyPreviewEngine != p->cur)) {
+      if (melodyPreviewEngine >= 0) p->engs[melodyPreviewEngine].post(MSG_MELODY_KEY, 0, -1);
+      p->E().post(MSG_MELODY_KEY, baseSource, pitch);
+      melodyPreviewPitch = pitch;
+      melodyPreviewEngine = p->cur;
+    }
   }
   auto rectangle = [&](const MelodyEvent& e) {
     int r = 0;
@@ -543,10 +856,21 @@ void App::drawMelody() {
     cv.fill(laneRect, color);
     const char* name = kNoteNames[pitch % 12];
     const bool accidental = name[1] == '#';
-    const u32 keyFace = rootRow ? MixColor(Col.raised, Col.accent, 0.30f) : accidental ? Col.raised : Col.panel;
-    Rect keyRect(keys.x, laneRect.y, keys.w - (accidental ? 6 : 1), laneRect.h);
+    const bool held = AtomicLoad(&p->inputNotes[p->cur][pitch]) != 0;
+    const bool previewing = melodyPreviewEngine == p->cur && melodyPreviewPitch == pitch;
+    const u32 whiteKey = Col.synthwave ? MixColor(Col.raised, Col.tertiaryInk, .23f) : MixColor(Col.panel, 0xFFFFFFFF, .76f);
+    const u32 blackKey = MixColor(Col.panel, 0xFF000000, .82f);
+    const u32 keyFace = held || previewing ? (rootRow ? Col.accent : Col.accentHi) : rootRow ? MixColor(whiteKey, Col.accent, .46f)
+                        : accidental ? blackKey : whiteKey;
+    Rect keyBed(keys.x, laneRect.y, keys.w - 1, laneRect.h);
+    cv.fill(keyBed, MixColor(whiteKey, blackKey, .22f));
+    Rect keyRect(keys.x, laneRect.y, keys.w - (accidental ? 10 : 1), laneRect.h);
     cv.fill(keyRect, keyFace);
-    cv.textBox(FONT_CAP, keyRect.inset(3, 0), Str::fmt("%s%d", name, pitch / 12 + gOctBase).c(), InkOnShown(keyFace));
+    cv.fill(Rect(keyRect.x, keyRect.b() - 1, keyRect.w, 1), MixColor(keyFace, blackKey, .35f));
+    if (held || previewing) cv.fill(Rect(keys.x, laneRect.y, 3, laneRect.h), Col.accent);
+    if (row >= 8)
+      cv.textBox(FONT_CAP, keyRect.inset(3, 0), Str::fmt("%s%d", name, pitch / 12 + gOctBase).c(), InkOnShown(keyFace));
+
   }
   cv.popClip();
   const int guide = Max(1, snap == 1 ? 240 : snap);
@@ -554,7 +878,7 @@ void App::drawMelody() {
   cv.pushClip(roll);
   for (int i = 0; i < lane.rangeCount; ++i) {
     const auto& range = lane.protectedRanges[i];
-    cv.fill(Rect(xp(range.start), roll.y, Max(1, xp(range.end) - xp(range.start)), roll.h), WithA(Col.accent, 0.16f));
+    cv.fill(Rect(xp(range.start), roll.y, Max(1, xp(range.end) - xp(range.start)), roll.h), WithA(Col.accent, 41));
   }
   for (int t = melodyPage / spacing * spacing; t < melodyPage + window; t += spacing)
     cv.fill(Rect(xp(t), roll.y, 1, roll.h), Col.rulerLine);
@@ -563,20 +887,57 @@ void App::drawMelody() {
   }
   if (sq.playStep >= 0 && sq.playPattern == current) {
     const int play = AtomicLoad(&sq.playMelodyTick);
-    cv.fill(Rect(xp(play), roll.y, 2, roll.h), Col.accent);
+    cv.fill(Rect(xp(play), roll.y, 2, roll.h), Col.synthwave ? Col.playheadInk : Col.accent);
   }
   if (melodyView == 2) {
     for (int i = 0; i < lane.count; ++i) {
       const auto& chord = lane.events[i];
-      for (int tone = 0; tone < chord.tones; ++tone) {
-        if (!chord.intervals[tone]) continue;
+      if (!chord.tones) continue;
+      MelodyTones tones(chord, false, MelodyGateTicks(chord), 0, Min(end, melodyPage + window), false);
+      MelodyTone tone;
+      while (tones.next(tone)) {
+        if (tone.pitch == chord.pitch) continue;
         MelodyEvent preview = {};
-        preview.pitch = (u8)(chord.pitch + chord.intervals[tone]);
-        preview.start = MelodyToneStart(chord, tone);
-        preview.length = Min(end, chord.start + MelodyGateTicks(chord)) - preview.start;
+        preview.pitch = (u8)tone.pitch;
+        preview.start = tone.start;
+        preview.length = Min(end, tone.end) - tone.start;
         if (preview.length < 1) continue;
         const Rect r = rectangle(preview);
-        if (r.w) cv.rrect(Rect(r.x, r.y + r.h / 2, r.w, 2), 1, WithA(Col.accent, 0.65f));
+        if (r.w) cv.rrect(Rect(r.x, r.y + r.h / 2, r.w, 2), 1, WithA(Col.accent, 166));
+      }
+    }
+  } else {
+    for (int i = 0; i < lane.count; ++i) {
+      const auto& chord = lane.events[i];
+      if (!chord.tones || chord.hasExpandedNotes) continue;
+      MelodyTones tones(chord, false, MelodyGateTicks(chord), 0, end, false);
+      MelodyTone tone;
+      while (tones.next(tone)) {
+        MelodyEvent preview = {};
+        preview.pitch = tone.pitch;
+        preview.start = tone.start;
+        preview.length = Min(end, tone.end) - tone.start;
+        const Rect r = rectangle(preview);
+        if (!r.w) continue;
+        cv.rrect(r, 2, MixColor(Col.laneEmpty, Col.accent, .30f));
+        cv.frame(r, MixColor(Col.laneEmpty, Col.accent, .70f));
+        if (ui.mouseIn(roll) && r.contains(in.mx, in.my)) {
+          hint = "Double-click to expand this chord and edit its tones";
+          if (in.dbl && canEdit && !chord.locked) {
+            const int first = lane.count;
+            if (ForkMelodyChords(lane, end, i)) {
+              melodySelectionCount = 0;
+              for (int j = first; j < lane.count; ++j)
+                if (lane.events[j].pitch == tone.pitch && lane.events[j].start == tone.start) {
+                  melodyToggleSelection(lane.events[j].id); break;
+                }
+              in.pressed[0] = false;
+              return;
+            }
+            p->setStatus("There isn't room for the chord tones in this pattern");
+          }
+          if (in.pressed[0]) in.pressed[0] = false;
+        }
       }
     }
   }
@@ -587,13 +948,13 @@ void App::drawMelody() {
     const Rect r = rectangle(e);
     if (!r.w) continue;
     const bool on = edited(e);
-    const u32 color = e.locked ? MixColor(Col.accent, Col.raised, 0.62f) : on ? Col.accent : MixColor(Col.accent, Col.raised, 0.28f);
+    const u32 color = Col.synthwave && on ? Col.selectionInk : e.locked ? MixColor(Col.accent, Col.raised, 0.62f) : on ? Col.accent : MixColor(Col.accent, Col.raised, 0.28f);
     cv.rrect(r, 2, color);
     if (on) cv.frame(r, InkOnShown(color));
     if (melodyDragEdit && r.w > 10) {
       const auto& graph = kLanes[editLane];
       const int y = r.b() - 3 - (r.h - 5) * (e.editValue(editLane) - graph.mn) / (graph.mx - graph.mn);
-      cv.fill(Rect(r.x + 2, y, Min(8, r.w - 8), 2), InkOnShown(color));
+      cv.fill(Rect(r.x + 2, y, Min(12, r.w - 8), 3), InkOnShown(color));
     }
     if (r.w > 8) cv.fill(Rect(r.r() - 3, r.y + 2, 1, Max(1, r.h - 4)), InkOnShown(color));
     if (r.w > 32 && (e.tones || e.tied))
@@ -602,7 +963,7 @@ void App::drawMelody() {
   }
   if (melodyDrag == 3 && in.down[0]) {
     const Rect r(Min(melodyDragX,in.mx), Min(melodyDragY,in.my), abs(in.mx-melodyDragX)+1, abs(in.my-melodyDragY)+1);
-    cv.fill(r, WithA(Col.accent, 0.2f));
+    cv.fill(r, WithA(Col.accent, 51));
     cv.frame(r, Col.accent);
   }
   cv.popClip();
@@ -658,7 +1019,16 @@ void App::drawMelody() {
           e.pitch = (u8)(lane.scaleLock ? lane.nearestPitch(pitchAt(in.my)) : pitchAt(in.my));
           e.velocity = 100;
           e.gate = e.probability = 100;
-          if (melodyView == 2) VoiceMelodyChord(lane, e, melodyVoicing);
+          if (melodyView == 2) {
+            // Preserve the pitch row (including its octave) that was clicked.
+            // Scale Degree voicing derives its degree from that pitch; the
+            // degree selector is for editing selected chords, not for forcing
+            // every newly drawn chord onto one row.
+            if (!melodyVoicing.scaleDegrees && lane.chordRoot)
+              e.pitch = NearestPitchClass(e.pitch, lane.chordRoot - 1);
+            VoiceMelodyChord(lane, e, melodyVoicing);
+            e.bass = melodyVoicing.bass;
+          }
           if (lane.add(e)) {
             audition(e);
             melodySelectionCount = 0;
@@ -704,9 +1074,10 @@ void App::drawMelody() {
         e.start = was.start + dt;
         e.length = was.length;
         int low = 0, high = 127;
-        for (int j = 0; j < e.tones; ++j) { low = Max(low, -int(e.intervals[j])); high = Min(high, 127 - int(e.intervals[j])); }
+        for (int j = 0; !e.scaleDegrees && j < e.tones; ++j) { low = Max(low, -int(e.intervals[j])); high = Min(high, 127 - int(e.intervals[j])); }
         const int pitch = Clamp(was.pitch + dp, low, high);
         e.pitch = (u8)Clamp(lane.scaleLock && dp ? lane.nearestPitch(pitch) : pitch, low, high);
+        if (e.tones && e.scaleDegrees) VoiceMelodyChord(lane, e, ReadMelodyVoicing(e));
       }
     }
   }
@@ -731,20 +1102,12 @@ void App::drawMelody() {
     } else if (key == KEY_COPY || key == KEY_CUT) {
       melodyClipboardCount = 0;
       for (int i = 0; i < lane.count; ++i) if (edited(lane.events[i])) melodyClipboard[melodyClipboardCount++] = lane.events[i];
+      if (melodyClipboardCount) melodyClipboardView = melodyView;
       if (key == KEY_CUT && canEdit) for (int i = lane.count - 1; i >= 0; --i)
         if (edited(lane.events[i]) && !lane.events[i].locked) lane.erase(i);
-    } else if (key == KEY_PASTE && canEdit && melodyClipboardCount) {
-      bind();
-      int first = end;
-      for (int i = 0; i < melodyClipboardCount; ++i) first = Min(first, melodyClipboard[i].start);
+    } else if (key == KEY_PASTE && canEdit && melodyClipboardCount && melodyClipboardView) {
       const int at = ui.mouseIn(roll) ? Clamp(snapped(tick(in.mx)), 0, end - 1) : melodyPage;
-      melodySelectionCount = 0;
-      for (int i = 0; i < melodyClipboardCount; ++i) {
-        auto n = melodyClipboard[i];
-        if (!matching(n)) continue;
-        n.start = at + n.start - first; n.id = 0; n.locked = 0;
-        if (n.start < end && lane.add(n)) melodyToggleSelection(lane.events[lane.count - 1].id);
-      }
+      pasteMelody(pattern, at);
     } else if ((key == KEY_DELETE || key == KEY_BACKSPACE) && canEdit) {
       for (int i = lane.count - 1; i >= 0; --i) if (edited(lane.events[i]) && !lane.events[i].locked) lane.erase(i);
       melodySelectionCount = 0;

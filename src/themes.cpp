@@ -335,9 +335,121 @@ static const SoftPal kHertz = {
   0x363233, 0xF8F1EA, 0x393334, 0xF8F1EA, 0x2B2525, 0x353031
 };
 
+// Studio console surfaces, with a warm chassis and recessed graphite displays.
+static const SoftPal kStudio = {
+  0x665348, 0xB49B82, 0xD5BCA0, 0x92745E, 0xBDA58A, 0x30231D, 0x30231D, 0x705543, 0x45362D, 0xF5E5D2,
+  0x85283F, 0x602035, 0x40342D, 0x352C27, 0x58473B, 0x816956, 0x75604F, 0xF4E3CF,
+  0xC65369, 0x302722, 0xE2B989, 0xAE967D, 0x79614E, 0xF4E5D2, 0x574438, 0xF4E5D2,
+  0x4A382D, 0xD7BDA0, 0x30231D, 0x846953
+};
+static const SoftPal kSpectrum = {
+  0x171A20, 0x20242C, 0x282D36, 0x292E37, 0x22262E, 0xE4E9EF, 0xE0E6ED, 0x343B46, 0x222730, 0xDFE5ED,
+  0x55BCE5, 0x287EA9, 0x20252D, 0x1C2129, 0x353C48, 0x555F6C, 0x303641, 0xE2E8EF,
+  0x63C6ED, 0x171C23, 0x5FB8D7, 0x252A33, 0x353C47, 0xE3E9EF, 0x282E38, 0xE2E8EF,
+  0x46505D, 0x282E38, 0xE2E8EF, 0x343C49
+};
+
+// Brushed aluminium chassis, graphite displays and amber indicators.
+namespace HiFi {
+static constexpr u32 walnut = 0x493024, chassis = 0xB5ADA1, silver = 0xD0C8BA,
+    edge = 0x71685D, graphite = 0x242522, recess = 0x151816, amber = 0xF5A438,
+    light = 0xF5EBDD, ink = 0x29251F, teal = 0x508F88;
+static const SoftPal base = {
+  walnut, chassis, silver, edge, chassis, ink, ink, silver, recess, light,
+  amber, 0x80521C, 0x292B28, recess, 0x3C3E39, 0x56574E, 0xBDB6A9, light,
+  silver, recess, teal, chassis, graphite, light, graphite, light, graphite, 0xA6A39A, light, graphite
+};
+}
+static void HiFiTouches(Theme& t) {
+  using namespace HiFi;
+  t.readGuard = 1; t.inkDark = C(ink); t.inkLight = C(light);
+  t.textDim = C(0x51483E); t.textFaint = C(0x786E62);
+  t.line = C(edge); t.lineHi = C(silver); t.menuBg = C(silver); t.menuEdge = C(edge);
+  t.menuInk = C(ink); t.menuInkHover = C(0x70400D); t.treeHoverInk = C(0x70400D);
+  t.accentText = t.onAccent = t.listSelText = C(ink);
+  t.tabTextActive = C(light); t.tabActive = C(graphite); t.tabText = C(ink);
+  t.caption = C(ink); t.headerText = C(light); t.sectionHeadText = C(light);
+  t.engineText = C(light); t.engineRing = C(edge); t.engineBg = C(graphite);
+  t.listBg = C(0xBDB6AA); t.listText = t.treeText = t.iconDim = t.iconFolder = C(ink);
+  t.listSel = C(0x67302B); t.listSelText = C(light); t.listHover = C(silver);
+  t.knobBody = C(0x99978F); t.knobBodyHi = C(0xE2DFD5); t.knobTrack = C(0x666259);
+  t.knobValue = C(0x945410); t.knobArcAlways = 1;
+  t.waveBg = C(recess); t.waveFg = C(0xD9B77D); t.waveOut = C(0x575B50);
+  t.note = C(amber); t.noteLo = C(0x916124); t.noteTick = C(0xFBD08B);
+  t.gLight = C(0x292C29); t.gDark = C(0x1F2220); t.gLineL = C(0x41443D); t.gLineD = C(0x343730);
+  t.gVLineL = C(0x41443D); t.gVLineD = C(0x343730); t.gMajor = C(0x666456);
+  t.gridBackdrop = t.cell = C(graphite); t.cellEdge = C(0x41443D); t.cellNow = C(0x624625);
+  t.gridSel = t.selRow = C(0x665036); t.playTint = C(0x986226);
+  t.rowLabel = t.labBg = C(graphite); t.rowText = t.labText = C(light);
+  t.rowLabelSel = C(0x665036); t.rowLabelHover = C(0x484338);
+  t.padBg = C(graphite); t.padHover = C(0x414039); t.padSel = C(0x80521C); t.padSelText = C(light);
+  t.padText = C(light); t.meterBg = C(recess); t.marker = C(amber); t.good = C(teal); t.warn = C(amber);
+  t.sliderFill = C(graphite); t.sliderFillActive = C(amber); t.navThumb = C(edge);
+}
+
+// Synthwave hardware palette. All special display inks live with the base colours.
+namespace Synthwave {
+static constexpr u32 bg = 0x100C1C, surface = 0x19132B, raised = 0x241B38,
+    recess = 0x0B0814, border = 0x3D2B58, pink = 0xFF3898, cyan = 0x24DDEB,
+    violet = 0xA875FF, amber = 0xFFAA55, text = 0xF1E9FF, dim = 0xA49ABF, inactive = 0x40354F;
+static const SoftPal base = {
+  bg, surface, raised, surface, raised, text, text, inactive, surface, text,
+  pink, 0x75234F, 0x19132B, 0x120E21, 0x302444, 0x654781, surface, dim,
+  pink, recess, cyan, surface, raised, text, surface, dim, raised, surface, text, raised
+};
+}
+static void SynthwaveTouches(Theme& t) {
+  using namespace Synthwave;
+  t.readGuard = 1;
+  t.inkDark = C(recess); t.inkLight = C(text);
+  t.textDim = C(dim); t.textFaint = C(0x827594);
+  t.line = C(border); t.lineHi = C(0x614679);
+  t.menuBg = C(surface); t.menuEdge = C(border);
+  t.menuInk = C(text); t.menuInkHover = C(cyan); t.treeHoverInk = C(cyan);
+  t.accentText = t.onAccent = t.listSelText = C(recess);
+  t.tabTextActive = C(text);
+  t.accentHi = C(0xFF79B8); t.selectionInk = C(cyan);
+  t.playheadInk = C(amber); t.tertiaryInk = C(violet);
+  t.knobBody = C(surface); t.knobBodyHi = C(inactive); t.knobTrack = C(recess);
+  t.knobValue = C(cyan); t.knobArcAlways = 1;
+  t.sliderFill = C(inactive); t.sliderFillActive = C(cyan); t.meterBg = C(recess);
+  t.topBg = C(bg); t.infoBg = C(surface); t.tabBg = C(surface); t.tabActive = C(raised);
+  t.tabText = C(dim); t.tabTextActive = C(text); t.toolbarBg = C(surface);
+  t.caption = t.headerText = t.sectionHeadText = C(text);
+  t.sectionBg = C(surface); t.sectionHead = C(raised); t.headerBg = C(surface);
+  t.modBg = C(bg); t.modBtn = C(raised);
+  t.engineBg = C(raised); t.engineRing = C(border); t.engineText = C(text);
+  t.playOn = C(0x156775); t.recBtn = C(pink);
+  t.listBg = C(surface); t.listSel = C(cyan); t.listHover = C(raised); t.listText = t.treeText = C(text);
+  t.iconDim = C(dim); t.iconFolder = C(violet);
+  t.padBg = C(surface); t.padHover = C(raised); t.padText = C(text);
+  t.padSel = C(0x73234F); t.padSelText = C(text);
+  t.layerDot = C(inactive); t.layerDotOn = C(cyan);
+  t.waveBg = C(recess); t.waveFg = C(cyan); t.waveOut = C(0x467687);
+  t.rulerBg = C(surface); t.rulerText = C(dim);
+  t.gLight = C(surface); t.gDark = C(bg); t.gLineL = C(border); t.gLineD = C(0x30223F);
+  t.gVLineL = C(0x39294E); t.gVLineD = C(0x291D3A); t.gMajor = C(0x745494);
+  t.gEdge = C(border); t.labBg = C(surface); t.labLine = C(border); t.labText = C(text);
+  t.selRow = C(0x392044); t.gridSel = C(0x392044); t.playTint = C(amber);
+  t.note = C(pink); t.noteLo = C(0xA52B68); t.noteTick = C(violet);
+  t.gRulerBg = C(surface); t.gRulerText = C(text); t.rulerLine = C(border); t.laneEmpty = C(bg);
+  t.gridBackdrop = C(recess); t.cell = C(surface); t.cellEdge = C(border); t.cellNow = C(0x684730);
+  t.hitLow = C(0xA52B68); t.hitHigh = C(pink); t.hitNow = C(cyan);
+  t.rowLabel = C(surface); t.rowLabelHover = C(raised); t.rowLabelSel = C(0x392044); t.rowText = C(text);
+  t.velBar = C(pink); t.velBarTop = C(0xFF79B8); t.velText = C(text);
+  t.navBg = C(surface); t.navBtn = C(raised); t.navThumb = C(inactive); t.marker = C(pink); t.frame = C(bg);
+  t.tipBg = C(raised); t.tipEdge = C(border); t.tipText = C(text);
+  t.good = C(cyan); t.warn = C(amber); t.bad = C(pink);
+  t.icon = C(text);
+}
+
 void SetTheme(int i) {
   i = Clamp(i, 0, THEME_COUNT - 1);
-  Col.hertz = i == THEME_HERTZ;
+  Col.studio = i == THEME_STUDIO;
+  Col.spectrum = i == THEME_SPECTRUM;
+  Col.synthwave = i == THEME_SYNTHWAVE;
+  Col.hifi = i == THEME_HIFI;
+  Col.hertz = i == THEME_HERTZ || Col.studio || Col.spectrum || Col.synthwave || Col.hifi;
   Col.flatControls = i == THEME_INDUSTRIAL || Col.hertz;
   Col.rowTint = 0;
   Col.gridSel = 0;
@@ -354,7 +466,7 @@ void SetTheme(int i) {
   Col.onAccent = 0xFF24282B;
   if (i >= THEME_BRICKS) {
     const bool bricks = i == THEME_BRICKS;
-    SoftSkin(Col, Col.hertz ? kHertz : i == THEME_INDUSTRIAL ? kIndustrial : i == THEME_BRICKS ? kBricks : i == THEME_ARCADE ? kArcadeDark : i == THEME_BLUE_MATRIX ? kBlueMatrix : kHeat);
+    SoftSkin(Col, Col.hifi ? HiFi::base : Col.synthwave ? Synthwave::base : Col.studio ? kStudio : Col.spectrum ? kSpectrum : Col.hertz ? kHertz : i == THEME_INDUSTRIAL ? kIndustrial : i == THEME_BRICKS ? kBricks : i == THEME_ARCADE ? kArcadeDark : i == THEME_BLUE_MATRIX ? kBlueMatrix : kHeat);
     if (bricks) BricksTouches(Col, false);
     if (i == THEME_HEAT) HeatTouches(Col);
     if (i == THEME_ARCADE) ArcadeTouches(Col, true);
@@ -387,6 +499,41 @@ void SetTheme(int i) {
     Col.gridSel = C(0x6E3D47);
     Col.meterBg = C(0x332D2E);
   }
+  if (Col.studio) {
+    Col.accentText = Col.onAccent = Col.listSelText = C(0xF9E8D4);
+    Col.tabTextActive = Col.caption;
+    Col.inkDark = C(0x30231D); Col.inkLight = C(0xF5E5D2);
+    Col.menuInk = Col.caption; Col.menuInkHover = C(0x602035);
+    Col.knobArcAlways = 1;
+    Col.menuBg = C(0xD7BDA0); Col.menuEdge = C(0x725440);
+    Col.line = C(0x795E49); Col.lineHi = C(0xD5B897);
+    Col.knobBody = C(0x423127); Col.knobBodyHi = C(0x8B7058);
+    Col.knobTrack = C(0x49372A); Col.knobValue = C(0x85283F);
+    Col.playTint = C(0xA96A72); Col.gridSel = C(0x65444A);
+    Col.note = C(0xD36679); Col.noteLo = C(0x844351); Col.noteTick = C(0xF0B47D);
+    Col.waveFg = C(0xE2B989); Col.waveOut = C(0x856B56); Col.waveBg = C(0x302722);
+    Col.engineText = C(0xF4E5D2); Col.sectionHeadText = C(0xF4E5D2);
+    Col.padSel = C(0x85283F); Col.padSelText = C(0xF9E8D4);
+    Col.padText = C(0xF4E5D2); Col.padBg = C(0x574438);
+    Col.padHover = C(0x705543); Col.meterBg = C(0x352C27);
+    Col.navThumb = C(0x846953);
+  }
+  if (Col.spectrum) {
+    Col.accentText = Col.onAccent = Col.tabTextActive = Col.listSelText = C(0x101A22);
+    Col.inkDark = C(0x151A21); Col.inkLight = C(0xF0F5FA); Col.readGuard = 1;
+    Col.menuBg = C(0x303741); Col.menuEdge = Col.lineHi = C(0x566270);
+    Col.menuInk = C(0xDCE5EF); Col.menuInkHover = C(0x7FD6FA);
+    Col.engineText = C(0xE4E9EF); Col.sectionHeadText = C(0xDDE6F0);
+    Col.playTint = C(0x337A98); Col.gridSel = C(0x304C5B);
+    Col.knobBody = C(0x38414E); Col.knobBodyHi = C(0x596573);
+    Col.knobArcAlways = 1; Col.meterBg = C(0x151A20);
+    const u32 spectrum[] = {C(0x62C8EF), C(0x80D4B5), C(0xB1A0EF), C(0xE4A96C),
+                            C(0xEF839E), C(0x81ACEE), C(0xC4C778), C(0x8CCFD2)};
+    for (int k = 0; k < 8; ++k) Col.rowPal[k] = spectrum[k];
+    Col.rowTint = 2;
+  }
+  if (Col.synthwave) SynthwaveTouches(Col);
+  if (Col.hifi) HiFiTouches(Col);
   Col.bigKnobText = Col.text;
   Col.boxBg = i == THEME_BLUE_MATRIX ? 0xFF353534 : Col.menuBg;
   // 9.61: text written straight on a panel / box picks dark or light ink by how light that colour is (the HEIST themes'
@@ -397,6 +544,8 @@ void SetTheme(int i) {
   Col.panelInk = lum(Col.panel) > 0.45f ? darkInk : lightInk;
   Col.boxInk = lum(Col.boxBg) > 0.45f ? darkInk : lightInk;
   Col.btnInk = fabsf(lum(Col.text) - lum(Col.raised)) >= 0.35f ? Col.text : (lum(Col.raised) > 0.45f ? darkInk : lightInk);
+  if (Col.studio) Col.bigKnobText = Col.caption;
+  if (Col.hifi) { Col.bigKnobText = Col.caption; Col.panelInk = C(HiFi::ink); Col.btnInk = C(HiFi::ink); }
   if (i == THEME_BRICKS) BricksLast(Col, false);
   if (i == THEME_ARCADE) ArcadeLast(Col, true);
   if (i == THEME_HEAT) HeatLast(Col);

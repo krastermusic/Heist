@@ -64,9 +64,15 @@ const PercParam kPercParams[] = {
   {"Sample / Synth balance", -1, 1, 0, ""},
   {"Pad amp envelope", 0, 1, 0, "", false, true},
   {"Pad attack", 0, 10, .002f, " s", true},
-  {"Pad hold", 0, 5, .012f, " s", true},
+  {"Pad hold", 0, 60, .012f, " s", true},
   {"Pad decay", .0001f, 10, .24f, " s", true},
   {"Pad decay curve", 0, 1, .6f, ""},
+  {"Pad sustain", 0, 1, 1, ""},
+  {"Pad release", 0, 15, .1f, " s", true},
+  {"Pad attack curve", -1, 1, 0, ""},
+  {"Pad decay shape", -1, 1, 0, ""},
+  {"Pad release curve", -1, 1, 0, ""},
+  {"Pad envelope format", 0, 1, 1, "", false, true},
 
 };
 static_assert(__atomic_always_lock_free(sizeof(float), nullptr));
@@ -390,6 +396,7 @@ static float Lfo(float p, int wave) {
     default: return sinf(2 * pi * p);
   }
 }
+float PercLfoShape(float phase, int wave) { return Lfo(Wrap(phase), wave); }
 float PercClockRate(float v, bool sync, float bpm) {
   if (!sync) return v;
   constexpr float divisions[] = {.0625f, .125f, .25f, .333333f, .5f, .666667f, 1, 1.5f, 2, 3, 4, 6, 8, 12, 16, 24, 32};
@@ -666,7 +673,7 @@ void PercPreset(PercPatch& p, int i) {
   next.set(PS_PAN, p.get(PS_PAN));
   next.set(PS_SAMPLE_LEVEL, p.get(PS_SAMPLE_LEVEL));
   next.set(PS_SAMPLE_PAN, p.get(PS_SAMPLE_PAN));
-  for (int parameter = PS_BALANCE; parameter <= PS_PAD_CURVE; ++parameter) next.set(parameter, p.get(parameter));
+  for (int parameter = PS_BALANCE; parameter < PS_COUNT; ++parameter) next.set(parameter, p.get(parameter));
   next.set(PS_PITCH, v.pitch); next.set(PS_SHAPE, v.shape);
   next.set(PS_PEAK_PART, v.peak); next.set(PS_ROLL, v.roll); next.set(PS_SPACE, v.space); next.set(PS_DAMP, v.damp);
   next.set(PS_CLOUD, v.cloud); next.set(PS_NOISE, v.noise); next.set(PS_SUB, v.sub);

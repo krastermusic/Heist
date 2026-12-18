@@ -11,7 +11,7 @@
 #define PLUG_VENDOR "Heist"
 #define HEIST_VER_MAJOR 11
 #define HEIST_VER_MINOR 28
-#define HEIST_MAC_BUILD 23
+#define HEIST_MAC_BUILD 52
 #define HEIST_STRINGIFY_DETAIL(x) #x
 #define HEIST_STRINGIFY(x) HEIST_STRINGIFY_DETAIL(x)
 #define HEIST_BASE_VERSION HEIST_STRINGIFY(HEIST_VER_MAJOR) "." HEIST_STRINGIFY(HEIST_VER_MINOR)
@@ -68,6 +68,8 @@ struct Plugin {
   Engine& E() { return engs[cur]; }
   Sequencer& S() { return seqs[cur]; }
   void selectEngine(int e);
+  void setKeyboardPitch(int engine, int pitch);
+  void setKeyboardArp(int engine, const KeyboardArp& settings);
   void setContext(int e) { e = Clamp(e, 0, kEngines - 1); ce = &engs[e]; cs = &seqs[e]; }
   char engName[kEngines][32] = {};   // "" = "Engine N"
   char macroName[4][24] = {};        // "" = "Macro N"
@@ -113,6 +115,13 @@ struct Plugin {
   double songBeat = -1;      // playhead in beats (-1 stopped), for the GUI
   // recording (the classic transport): Record, Retro record, Quantize incoming MIDI, Metronome
   bool recOn = false, recQuant = false, metronome = false;
+  int recDivision = 4;
+  static constexpr int kRecordGrids = 9;
+  static constexpr int recordTicks[kRecordGrids] = {960, 640, 480, 320, 240, 160, 120, 80, 60};
+  double quantizeInput(double beats, double ratio) const {
+    const double grid = recordTicks[Clamp(recDivision, 0, kRecordGrids - 1)] / (double)kMelodyPPQ / ratio;
+    return recQuant ? round(beats / grid) * grid : beats;
+  }
   bool autoCC = true;
   // 9.24: graphs recorded in real time: a graph (engine, track, type) learns a MIDI CC; while recording, the
   // controller's moves are written into the graph at the steps being played
@@ -152,6 +161,10 @@ struct Plugin {
   const Sample* clickS = nullptr;
   double clickPos = 1e9;
   bool counting = false, lastInternal = false;   // the pre-roll (count-in)
+  double hostRecordReady = -1;
+  double hostCountRemaining = -1;
+  bool wasRecording = false;
+  bool captureReady = false;
   int hostPlayOff = 0;          // 9.97 (as designed): Play switched off while the DAW plays - Heist's patterns stop, the DAW runs on
   bool countedIn = false;       // 9.97: Heist's own transport has just counted in (no Wait for MIDI input after a pre-roll)
   int panicFx = 0;              // 9.97: Panic: every effect's tail is cleared too (the audio thread takes it)
@@ -269,9 +282,45 @@ struct Plugin {
   int liveOffKey[kEngines][128], liveOffDelay[kEngines][128], liveOffGate[kEngines][128];
   static const int kLiveTok0 = 1024;   // (above the MIDI notes and the channel-10 keys, 512 + note)
   int liveTok = kLiveTok0;           // the next such key
+  // Raw incoming MIDI keys, published by the audio thread for the piano roll.
+  u8 inputNotes[kEngines][128] = {};
   int liveResetReq = 0;              // a load (another thread): the audio thread clears the held CCs and queued hits at its next block
   void liveRelease(int e, int n, long long when);
   void liveClear();                  // (audio thread)
+  u8 keyboardAliasEngine[2][128] = {};  // engine + 1 for held keyboard notes on channels 9 and 16
+  struct KeyboardArpRun {
+    u8 held[128] = {};
+    struct PatternTone {
+      double end = 0;
+      SeqHit hit = {};
+      MelodyEvent edits = {};
+    } pattern[128];
+    int step = 0;
+    double next = -1;
+  } keyboardArpRun[kEngines];
+  bool keyboardWasActive[kEngines] = {};
+  bool arpPowerChanged[kEngines] = {};
+  struct PitchedTake {
+    int engine = 0, pattern = -1, source = 0, root = 60;
+    int state = 0;
+    double beat = 0, ticksPerBeat = kMelodyPPQ, position = 0;
+    int quantizeTicks = 0;
+    MelodyEvent event = {};
+  };
+  PitchedTake heldTakes[kEngines][128];
+  static constexpr int kPitchedTakes = 1024;
+  PitchedTake pitchedTakes[kPitchedTakes];
+  int pitchedWrite = 0, pitchedRead = 0;
+  u32 recordedId = 0;
+  int stagedTakePosition[kEngines][Sequencer::kPatterns] = {};
+  int inputKeyboardRoot(int engine) const;
+  int inputKeyboardPad(int engine) const;
+  static bool appendPitchedTake(Melody& lane, const PitchedTake& take);
+  void finishPitchedTake(PitchedTake& take, double beat);
+  void recordPitchedInput(int engine, int note, int velocity, double beat, bool recording);
+  bool drainPitchedTakes();
+  int keyboardChordPitches(int engine, int note, int (&pitches)[kMelodyTones + 1]) const;
+  void triggerKeyboard(int engine, int root, int pitch, int velocity, int key, int gate = -1);
   bool liveNote(int e, int note, int vel, long long at, double spb);
   int lastMapHit = -1;       // audio thread -> GUI: the mapping a controller just moved
   struct OutNote {
@@ -434,6 +483,7 @@ struct Plugin {
   // File > Open / Save others: one pad, one pattern, an engine's patterns, the MIDI mappings
   enum { PART_PAD = 4, PART_PATTERN = 5, PART_PATBANK = 6, PART_MAPS = 7 };
   Str savePart(int kind, int e, int idx);
+  Str saveInstrument(int e, int pad);
   bool loadPart(int kind, int e, int idx, const char* text);
   // Save Pattern As MIDI / Open Pattern From MIDI (standard MIDI files, the pads' notes)
   void patternToMidi(int e, int pat, Vec<u8>& out);

@@ -2,7 +2,7 @@
 #pragma once
 #include "base.h"
 #include "fontdata.h"
-static inline const FontInfo& Fnt(int f) { return kFonts[f]; }
+const FontInfo& Fnt(int f);
 // 10.62 (Windows, editor_win.cpp): the faces drawn with the system's Tahoma (Direct2D / DirectWrite, grey edges), for one
 // UI size: px sizes, bold or not, the bundled ascent (glyphs are placed on its baseline) for each face; nGlyphs code points.
 // Fills out[nFaces][nGlyphs] and a glyph sheet (8-bit coverage, width *sheetW); false: keep the bundled faces.
@@ -131,6 +131,7 @@ struct Canvas {
     d = (r << 16) | (g << 8) | b;
   }
   void fill(Rect r, u32 c);
+  void metal(Rect r, u32 c);  // HiFi brushed aluminium surface, plain fill in other skins
   void hline(int x0, int x1, int y, u32 c) { fill(Rect(x0, y, x1 - x0, 1), c); }
   void vline(int x, int y0, int y1, u32 c) { fill(Rect(x, y0, 1, y1 - y0), c); }
   void frame(Rect r, u32 c);   // 1 px outline
@@ -253,7 +254,8 @@ struct Theme {
   int decor;         // 9.91: DECOR_* - the playful skins' own extra drawing (studs, outlines ...); 0 in every other skin
   int decorDark;     // 10.21: the dark one of a playful skin's pair (Bricks Dark, 10.22: Arcade Dark)
   bool flatControls;
-  bool hertz;
+  bool hertz, studio, spectrum, synthwave, hifi;
+  u32 selectionInk, playheadInk, tertiaryInk;  // optional display accents for Synthwave
   int readGuard;     // 10.23: text too close to what is behind it is drawn readable (Bricks, Arcade - Canvas::text)
   u32 inkDark, inkLight;   // 10.23: the skin's own dark and light ink (the guard's, and InkOn's)
 };

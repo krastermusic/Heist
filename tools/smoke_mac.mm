@@ -62,7 +62,7 @@ static void capture(NSView* parent, NSString* name) {
   assert(v.bounds.size.width > 500 && v.bounds.size.height > 300);
   // Check the actual AppKit cursor on grid entry, during hover and on exit.
   for (int x : {550, 750, 350}) {
-    NSPoint pos = [v convertPoint:NSMakePoint(x, 200) toView:nil];
+    NSPoint pos = [v convertPoint:NSMakePoint(x, 330) toView:nil];
     NSEvent* move = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:pos modifierFlags:0
                                     timestamp:0 windowNumber:v.window.windowNumber context:nil
                                     eventNumber:0 clickCount:0 pressure:0];
@@ -88,7 +88,7 @@ static void capture(NSView* parent, NSString* name) {
 // starts only the transport, with no MIDI trigger and no drum step.
 static void placePitchedNote(NSView* parent) {
   NSView* v = parent.subviews.firstObject;
-  for (NSPoint point : {NSMakePoint(350, 139), NSMakePoint(365, 224)}) {
+  for (NSPoint point : {NSMakePoint(400, 144), NSMakePoint(365, 292)}) {
     NSPoint pos = [v convertPoint:point toView:nil];
     for (NSEventType type : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
       auto event = [NSEvent mouseEventWithType:type location:pos modifierFlags:0 timestamp:0
