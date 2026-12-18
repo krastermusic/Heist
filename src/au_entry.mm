@@ -50,6 +50,7 @@ struct AuState : HostIf {
   bool cached = false;
   Float64 cachedSampleTime = 0;
   UInt32 cachedFrames = 0;
+  UInt32 renderedBuses = 0;
   UInt32 maxFrames = 4096;
   AURenderCallback renderNotify = nullptr;
   void* renderNotifyUser = nullptr;
@@ -280,10 +281,13 @@ static OSStatus AURender(void* self, AudioUnitRenderActionFlags* flags, const Au
   }
   AudioUnitRenderActionFlags notifyFlags = (flags ? *flags : 0) | kAudioUnitRenderAction_PreRender;
   if (a->renderNotify) a->renderNotify(a->renderNotifyUser, &notifyFlags, ts, bus, frames, io);
-  // The host pulls each bus separately. Every bus at the same sample time
-  // must use the same render, including its MIDI and sequencer advancement.
+  // Different buses pulled for the same block share one engine render.
+  // A second pull of the same bus may reuse a stopped host timestamp.
+  // Process it again so MIDI, preview and transport requests are serviced.
   const bool timed = ts->mFlags & kAudioTimeStampSampleTimeValid;
-  if (!timed || !a->cached || a->cachedSampleTime != ts->mSampleTime || a->cachedFrames != frames) {
+  const UInt32 busBit = UInt32(1) << bus;
+  if (!timed || !a->cached || a->cachedSampleTime != ts->mSampleTime ||
+      a->cachedFrames != frames || (a->renderedBuses & busBit)) {
     float* input[2]{};
     const auto inputStatus = AUPullSidechain(*a, *ts, frames, input);
     if (inputStatus) return inputStatus;
@@ -298,7 +302,9 @@ static OSStatus AURender(void* self, AudioUnitRenderActionFlags* flags, const Au
     a->cachedSampleTime = ts->mSampleTime;
     a->cachedFrames = frames;
     a->cached = timed;
+    a->renderedBuses = 0;
   }
+  a->renderedBuses |= busBit;
   auto* left = a->channel(bus * 2);
   auto* right = a->channel(bus * 2 + 1);
   if (interleaved) {

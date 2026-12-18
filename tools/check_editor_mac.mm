@@ -2875,9 +2875,12 @@ int main(int argc, char** argv) {
     const float crossfade = loopParams.xfade;
     assert(!overlayFrame(780, 509, true, true) && loopParams.xfade == crossfade);
     a.in.down[0] = a.in.pressed[0] = false;
+    loopParams.sampleMono = 1;
     const Str loopState = p->save();
     loopParams.xfade = 0;
+    loopParams.sampleMono = 0;
     assert(p->load(loopState.c()) && fabsf(loopParams.xfade - crossfade) < .001f);
+    assert(loopParams.sampleMono == 1);
     a.settings.theme = THEME_HERTZ;
     SetTheme(THEME_HERTZ);
     a.showLoopCrossfade = true;

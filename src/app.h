@@ -1216,7 +1216,7 @@ struct App {
   float slicerLevel(int a, int b);
   Str slicerFullNote();
   int slicerPlan(int* pad, int* layer, bool* audio, int* layersOn);
-  void slicerExtract(bool audio, bool pattern);
+  void slicerExtract(bool audio, bool pattern, bool rebuild = false);
 
   void drawSlicer();
   bool numBox(u32 id, Rect r, double* v, double step, double mn, double mx, const char* fmt, int font = FONT_SMALL);

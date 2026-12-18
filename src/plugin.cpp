@@ -293,6 +293,7 @@ static const ParamField kFields[] = {
     // 9.25: loop markers, Length Bound envelope, vertical locks, layer lock, pad colour
     PF("lms", 0, lmS, -1, 1), PF("lme", 0, lmE, -1, 1), PF("lba", 0, lbA, 0, 0.5f), PF("lbh", 0, lbH, 0, 1), PF("lbr", 0, lbR, 0, 0.5f),
     PF("hauto", 1, holdAuto, 0, 1), PF("fhauto", 1, feHoldAuto, 0, 1), PF("vld", 1, vlockD, 0, 1), PF("vlh", 1, vlockH, 0, 1), PF("llock", 1, llock, 0, 1), PF("pcol", 1, pcol, 0, 127),
+    PF("smono", 1, sampleMono, 0, 1),
 };
 #undef PFA
 #undef PF

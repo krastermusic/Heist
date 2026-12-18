@@ -12864,6 +12864,16 @@ void App::drawGrid() {
       pressY = in.my;
       bool menuClick = in.pressed[1] && (in.alt != settings.rightClickMenu);   // 9.27: the preference swaps the two
       bool hit = P.vel[pad][mouseStep] != 0;
+      // Selection follows explicit clicks only, never the sequencer playhead.
+      if (in.pressed[0] && !in.pressed[1] && hit) {
+        const int event = OnEvent(P, pad, mouseStep, L);
+        p->selPad = pad;
+        p->bank = pad / 16;
+        if (event >= 0) {
+          const int force = P.gv(LANE_FORCE, pad, event);
+          if (force > 0) selLayer[pad] = Clamp(force - 1, 0, Pad::kLayers - 1);
+        }
+      }
       if (menuClick) {   // the event context menu (9.74, as designed: the event clicked is selected after)
         eventMenu(pad, mouseStep, in.mx, in.my);
         int on = OnEvent(P, pad, mouseStep, L);
@@ -15539,6 +15549,11 @@ void App::drawSections() {
   learnIntBtn(gr(Rect(439, G(752), 88, 18)), &pp.envTrack, "Envelope Mode");   // 9.79: as designed
   if (btn(HashId("se.trk"), gr(Rect(439, G(752), 88, 18)), "Track Pitch", pp.envTrack != 0)) pp.envTrack = !pp.envTrack;
   caption(437, 533, G(773), "Env Mode");
+  const Rect monoButton(439, G(794), 88, 18);
+  learnIntBtn(gr(monoButton), &pp.sampleMono, "Sample Mono");
+  if (btn(HashId("se.mono"), gr(monoButton), pp.sampleMono ? "Mono" : "Stereo", pp.sampleMono != 0))
+    pp.sampleMono = !pp.sampleMono;
+  if (ui.mouseIn(monoButton)) hint = "Sample channel mode: mono sums left and right during playback";
   if (p->learnOn && Col.hstyle) {   // 9.79 (as designed): in Learn mode the sample's markers get buttons of their own
     static const char* const kMk[4][2] = {{"SP", "Play Start"}, {"EP", "Play End"}, {"LS", "Loop Start"}, {"LE", "Loop End"}};
     float* mv[4] = {&pp.start, &pp.end, &pp.lmS, &pp.lmE};   // (the markers, 0..1 of the file)
@@ -16422,11 +16437,19 @@ int App::slicerPlan(int* pad, int* layer, bool* audio, int* layersOn) {
 // Audio: slices to pads 1.. (more than 64 go to further layers with Use layers); Pattern: the hits into the current pattern.
 // 9.30: locked pads, layers, patterns and tracks are left alone; pads still holding slices of this loop from an
 // earlier extraction (fewer slices now) are emptied
-void App::slicerExtract(bool audio, bool pattern) {
+void App::slicerExtract(bool audio, bool pattern, bool rebuild) {
   Engine& e = p->E();
   int n = sl.marks.n + 1;
   double last = Max(1, sl.s->frames - 1);
   auto padFree = [&](int pad, int layer) { Pad& pd = e.pads[pad]; return !pd.p.dlock && !pd.layerP(layer).llock; };
+  // Reslice can reopen the same file as a different Sample object.
+  auto ownsSlice = [&](Sample* sample) {
+    return sample && (sample == sl.s || (!sample->path.empty() && !strcmp(sample->path.c(), sl.path.c())));
+  };
+  auto canWrite = [&](int pad, int layer) {
+    Sample* existing = e.pads[pad].layerSample(layer);
+    return padFree(pad, layer) && (!rebuild || !existing || ownsSlice(existing));
+  };
   // 10.33: Classify (the classic slicer's): the slices by drum type (slicerPlan)
   const bool cls = sl.classify && sl.transient;
   static int cPad[512], cLayer[512], cOn[Engine::kPads];
@@ -16497,7 +16520,7 @@ void App::slicerExtract(bool audio, bool pattern) {
     // (as without Classify: every other unlocked layer is emptied, other settings stay)
     for (int pad = 0; pad < Engine::kPads; pad++)
       for (int l = 0; l < Pad::kLayers; l++)
-        if (!got[pad][l] && padFree(pad, l)) { e.setLayerSample(pad, l, nullptr); e.pads[pad].layerMissing(l) = ""; }
+        if (!got[pad][l] && padFree(pad, l) && (!rebuild || ownsSlice(e.pads[pad].layerSample(l)))) { e.setLayerSample(pad, l, nullptr); e.pads[pad].layerMissing(l) = ""; }
     for (int pad = 0; pad < Engine::kPads; pad++) if (cOn[pad] > 1 && !e.pads[pad].p.dlock) e.pads[pad].p.layerMode = LAYERS_RR_RESET;
   }
   if (audio && !cls) {
@@ -16506,10 +16529,10 @@ void App::slicerExtract(bool audio, bool pattern) {
       if (layer > 0 && !sl.useLayers) break;
       if (layer >= Pad::kLayers) break;
       Pad& pd = e.pads[pad];
-      if (pd.p.dlock) continue;   // a locked pad keeps what it has
+      if (!canWrite(pad, layer)) continue;   // preserve locked and unrelated destinations
       if (layer == 0)
         for (int l = 0; l < Pad::kLayers; l++)
-          if (!pd.layerP(l).llock) { e.setLayerSample(pad, l, nullptr); pd.layerMissing(l) = ""; }   // other settings stay
+          if (!pd.layerP(l).llock && (!rebuild || ownsSlice(pd.layerSample(l)))) { e.setLayerSample(pad, l, nullptr); pd.layerMissing(l) = ""; }   // other settings stay
       if (pd.layerP(layer).llock) continue;
       int a, b;
       sliceAt(k, &a, &b);
@@ -16528,7 +16551,7 @@ void App::slicerExtract(bool audio, bool pattern) {
     //      ones that held this loop
     for (int pad = 0; pad < Engine::kPads; pad++)
       for (int l = 0; l < Pad::kLayers; l++)
-        if (l * Engine::kPads + pad >= used && (l > 0 || pad >= used || !sl.useLayers) && padFree(pad, l) && (pad >= Min(used, Engine::kPads) || e.pads[pad].layerSample(l) == sl.s)) {
+        if (l * Engine::kPads + pad >= used && (l > 0 || pad >= used || !sl.useLayers) && padFree(pad, l) && (!rebuild || ownsSlice(e.pads[pad].layerSample(l))) && (rebuild || pad >= Min(used, Engine::kPads) || e.pads[pad].layerSample(l) == sl.s)) {
           e.setLayerSample(pad, l, nullptr);
           e.pads[pad].layerMissing(l) = "";
         }
@@ -16537,7 +16560,10 @@ void App::slicerExtract(bool audio, bool pattern) {
   }
   if (pattern && P.locked) p->setStatus("The current pattern is locked: the slicer leaves it alone");
   else if (pattern) {
-    if (P.lockLo || P.lockHi) {   // (locked tracks keep their events)
+    if (rebuild) {
+      for (int r = 0; r < Pattern::kRows; r++)
+        if (!P.trackLocked(r) && !e.pads[r].p.dlock) P.clearRow(r);
+    } else if (P.lockLo || P.lockHi) {   // (locked tracks keep their events)
       for (int r = 0; r < Pattern::kRows; r++) if (!P.trackLocked(r)) P.clearRow(r);
     } else P.clearDrumSteps();
     P.length = pLen;
@@ -16562,7 +16588,8 @@ void App::slicerExtract(bool audio, bool pattern) {
       int pad = cPad[k];
       if (pad < 0) continue;
       int step = qStep[k];
-      if (step < 0 || step >= P.length || pad >= Pattern::kRows || P.trackLocked(pad) || e.pads[pad].p.dlock) continue;
+      if (step < 0 || step >= P.length || pad >= Pattern::kRows || P.trackLocked(pad) || e.pads[pad].p.dlock ||
+          (rebuild && !canWrite(pad, cLayer[k]))) continue;
       if (P.vel[pad][step]) {   // (10.76: two hits of one pad on one step - a flam: the louder one stays)
         int w = who[pad][step];
         if (w < 0 || !(cLvl[k] > cLvl[w])) continue;
@@ -16576,7 +16603,8 @@ void App::slicerExtract(bool audio, bool pattern) {
     for (int k = 0; k < nn; k++) {
       int step = qStep[k];
       int pad = k % Engine::kPads;
-      if (step < 0 || step >= P.length || P.vel[pad][step] || P.trackLocked(pad) || e.pads[pad].p.dlock) continue;
+      if (step < 0 || step >= P.length || P.vel[pad][step] || P.trackLocked(pad) || e.pads[pad].p.dlock ||
+          (rebuild && !canWrite(pad, k / Engine::kPads))) continue;
       P.vel[pad][step] = 127;
       if (qShift[k]) P.set(LANE_SHIFT, pad, step, qShift[k]);   // 9.27: Quantize loops on load (no Shift)
       if (layered) P.set(LANE_FORCE, pad, step, k / Engine::kPads + 1);
@@ -17329,17 +17357,26 @@ void App::drawSlicer() {
   const int slR = SL_X + SL_W + 3;   // (Cancel / Done stay where they were)
   const int currentPattern = Clamp(p->S().current, 0, Sequencer::kPatterns - 1);
   Pattern& current = p->S().pats[currentPattern];
+  if (!sl.transient) {
+    const Rect resetGrid(SL_X + 122, 789 + slDy, 87, 18);
+    if (btn(HashId("sl.resetGrid"), resetGrid, "Reset Grid")) {
+      sl.marks.clear();
+      slicerDetect();
+      sl.patDirty = true;
+      p->setStatus("Grid restored from the current divisions");
+    }
+    if (ui.mouseIn(resetGrid)) hint = "Restore equal divisions across the current region, replacing all slice markers";
+  }
   const Rect rebuild(SL_X, 789 + slDy, 116, 18);
   if (btn(HashId("sl.rebuildPattern"), rebuild, "Rebuild Pattern", false, !current.locked)) {
     undoCheck();
-    current.clear();
-    slicerExtract(false, true);
+    slicerExtract(true, true, true);
     undoCheck();
     p->setStatus("Current pattern rebuilt from slice markers");
   }
   if (ui.mouseIn(rebuild))
     hint = current.locked ? "Unlock the current pattern before rebuilding it" :
-      "Clear the current pattern and rebuild it from the current slices. Audio and slice markers stay intact.";
+      "Rebuild the current pattern and its pad slices. Locked and unrelated pads stay intact.";
   Str help;
   for (const char* q = !p->status.empty() && ui.now - p->statusTime < 6 ? p->status.c() : hint.c(); *q; q++) {
     if (*q == '\n') help.append(",  ");   // 10.33: (a two-line tip on one line)

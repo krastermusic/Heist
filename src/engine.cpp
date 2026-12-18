@@ -275,6 +275,7 @@ void Engine::startVoice(Voice& v, int pad, int layer, Sample* s, float vel01, in
     v.vf.reset();
   }
   v.vintage = p.vintage != 0;
+  v.sampleMono = p.sampleMono != 0;
   v.hitSemis = mods->pitch;
   v.hitCut = mods->cutoff;
   v.hitRes = mods->reso;
@@ -1565,6 +1566,10 @@ void Engine::render(MixBus& bus, int off, int n) {
           if (v.loopAlt) { v.pos = 2 * v.loopA - v.pos; v.dir = 1; }
           else while (v.pos <= v.loopA - 1.0) v.pos += L;
         }
+      }
+      if (v.sampleMono) {
+        const float mono = (l + r) * 0.5f;
+        l = r = mono;
       }
       if (v.vintage) {   // 26.04 kHz sample-and-hold at 12 bits, then a soft clip
         v.vPh += 26040.0 / sr;

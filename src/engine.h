@@ -104,6 +104,7 @@ struct PadParams {
   float level = 0;       // dB, -60..+12
   float pan = 0;         // -1..+1
   int vintage = 0;       // Vintage mode (26 kHz / 12-bit / soft clip)
+  int sampleMono = 0;     // Sum the sample channels during playback
   int reverse = 0;
   int phase = 0;         // phase invert
   // TUNING
@@ -344,7 +345,7 @@ struct Voice {
   double pitchIncPrev = -1;
   bool gFirst = false;   // the first grain starts at full level so the attack isn't faded in
   // vintage: 26.04 kHz sample-and-hold, 12-bit
-  bool vintage = false;
+  bool vintage = false, sampleMono = false;
   double vPh = 1;
   float vL = 0, vR = 0;
 };

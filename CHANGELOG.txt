@@ -1,3 +1,10 @@
+11.28.53 (macOS)
+- Rebuild Pattern refreshes the current slice boundaries and pattern, preserving locked and unrelated pad assignments.
+- Clicking a step-pattern hit selects its pad and bank. Playback leaves the selection unchanged.
+- Add Reset Grid to restore the current equal divisions after removing slice markers.
+- Add a per-layer Stereo/Mono switch in Sound Edit. Mono sums left and right during playback and is saved with the instrument.
+- Fix AU render caching when a host repeatedly pulls the same timestamp, allowing new playback and audition requests to be processed.
+
 11.28.52 (macOS)
 - Add 50–90% UI scaling options in Preferences for smaller plugin windows.
 
