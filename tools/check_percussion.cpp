@@ -197,6 +197,17 @@ static void checkRate(int sr) {
   printf("Percussion DSP at %d Hz passed\n", sr);
 }
 int main() {
+  {
+    const char* cats[] = {"Kicks", "Snares", "Hats", "Toms", "Cymbals", "Shakers", "Claps and percussion", "Bass and textures"};
+    const int expected[] = {41, 38, 38, 37, 39, 36, 35, 32};
+    for (int c = 0; c < 8; ++c) {
+      int count = 0;
+      for (int i = 0; i < kPercPresetCount; ++i) if (!strcmp(PercPresetCategory(i), cats[c])) ++count;
+      assert(count == expected[c]);
+    }
+    for (int i = 0; i < kPercPresetCount; ++i)
+      for (int j = 0; j < i; ++j) assert(strcmp(kPercPresets[i], kPercPresets[j]));
+  }
   checkSpectrum();
   {
     PercPatch patch;

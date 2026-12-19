@@ -596,6 +596,7 @@ Str Plugin::save() {
   drainPitchedTakes();
   Str s(Str::fmt("HEIST 2 %d\n", PLUG_VERSION).c());   // (11.4: the version follows - older builds read "HEIST 2" alone)
   s += Str::fmt("master2 %.9g\n", params[PARAM_MASTER]).c();
+  s += Str::fmt("masterlim %d\n", AtomicLoad(&mix.limiterOn)).c();
   for (int m = 0; m < 4; m++) s += Str::fmt("macro %d %.6g %s\n", m, params[PARAM_MACRO1 + m], macroName[m]).c();
   for (int k = 0; k < 16; k++) if (slotName[k][0]) s += Str::fmt("slotname %d %s\n", k, slotName[k]).c();
   {
@@ -606,6 +607,7 @@ Str Plugin::save() {
   }
   for (int k = 0; k < ModBank::kSlots; k++) if (modBank.s[k].type != MT_NONE) s += SlotLine(k, modBank.s[k]).c();   // 9.29: global slots
   s += Str::fmt("midiout %d %d %d %d\n", midiOutNote, midiOutCC, mapLock, mapAuto).c();
+  s += Str::fmt("midiinput %d\n", AtomicLoad(&midiSelectedEngine)).c();
   if (presetLabel[0]) s += Str::fmt("presetname %s\n", presetLabel).c();
   for (int e = 0; e < kEngines; e++) if (kitLabel[e][0]) s += Str::fmt("kitname %d %s\n", e, kitLabel[e]).c();
   for (int e = 0; e < kEngines; e++)
@@ -758,6 +760,7 @@ Str Plugin::save() {
       const bool chordSettings = ml.chordKeys || keys.scaleDegrees || keys.quality || keys.inversion || keys.spread ||
                                  keys.voices || keys.dynamics || keys.bass || keys.lead || keys.strum || ml.chordDegree || ml.chordRoot;
       const bool melodic = ml.count || ml.source || ml.root || ml.key || ml.scale || ml.fold || ml.scaleLock ||
+                           ml.rhythm[0].initialized || ml.rhythm[1].initialized ||
                            ml.mono || ml.glideMs || ml.seed || ml.nextId || ml.generationSaved || ml.chordIdeas.initialized || ml.rangeCount || chordSettings;
       if (plain && P.empty() && !melodic) continue;
       s += Str::fmt("pat %d len=%d res=%d gated=%d restart=%d remix=%d mute=%u,%u solo=%u,%u lock=%d tlock=%u,%u\n", i, P.length, P.res,
@@ -787,6 +790,15 @@ Str Plugin::save() {
                         g.rangeVariation, g.densityVariation, g.lengthLonger, g.movementVariation, g.detailed, g.lengthShorter).c();
       }
       const auto& ci = ml.chordIdeas;
+      for (int kind = 0; kind < 2; ++kind) {
+        const auto& rhythm = ml.rhythm[kind];
+        if (!rhythm.initialized && !rhythm.enabled) continue;
+        s += Str::fmt("mrhy %d %d %d %d %d %d\n", i, kind, rhythm.enabled, rhythm.mode, rhythm.rate, rhythm.count).c();
+        for (int j = 0; j < Clamp(rhythm.count, 1, kRhythmSteps); ++j) {
+          const auto& step = rhythm.steps[j];
+          s += Str::fmt("mrstep %d %d %d %d %d %d\n", i, kind, j, step.enabled, step.length, step.tie).c();
+        }
+      }
       if (ci.initialized) {
         s += Str::fmt("mci %d %d %d %d %d %u\n", i, ci.rate, ci.movement, ci.movementVariation, ci.restAmount, ci.seed).c();
         s += Str::fmt("mcix %d %d %d\n", i, ci.chordCount, ci.voicingVariation).c();
@@ -1149,6 +1161,7 @@ bool Plugin::load(const char* text, int mode) {
     for (int a = 0; a < kAuxes; a++) keptAOut[a] = mix.aux[a].out;
   }
   // reset to defaults, then apply what the text says
+  if (mode != LOAD_PRESET) AtomicStore(&midiSelectedEngine, 0);  // older sessions use channel routing
   cur = bank = selPad = 0;
   for (auto& view : enginePadView) view = PadView();
   for (int e = 0; e < kEngines; e++) {
@@ -1187,6 +1200,7 @@ bool Plugin::load(const char* text, int mode) {
   for (int m = 0; m < 4; m++) { params[PARAM_MACRO1 + m] = 0; macroName[m][0] = 0; }
   for (int k = 0; k < 16; k++) slotName[k][0] = 0;
   memset(auxName, 0, sizeof auxName);
+  AtomicStore(&mix.limiterOn, 0); // older states have no master limiter
   for (int k = 0; k < kXRoutes; k++) gxr[k] = XRoute();
   memset(srcBip, 0, sizeof(srcBip));
   presetLabel[0] = 0;
@@ -1309,7 +1323,9 @@ bool Plugin::load(const char* text, int mode) {
 
 // one line of a project / engine / kit text (in the context engine)
 void Plugin::loadLine(const char* c, LoadCtx& x) {
-  if (!strncmp(c, "master2 ", 8)) {
+  if (!strncmp(c, "masterlim ", 10)) {
+    AtomicStore(&mix.limiterOn, atoi(c + 10) != 0 ? 1 : 0);
+  } else if (!strncmp(c, "master2 ", 8)) {
     params[PARAM_MASTER] = Clamp((float)atof(c + 8), 0.f, 1.f);
   } else if (!strncmp(c, "gmix ", 5)) {
     char k = c[5];
@@ -1384,6 +1400,8 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
     int a = 0, b = 0, l = 0, au = 1;
     sscanf(c + 8, "%d %d %d %d", &a, &b, &l, &au);
     midiOutNote = a != 0; midiOutCC = b != 0; mapLock = l != 0; mapAuto = au != 0;
+  } else if (!strncmp(c, "midiinput ", 10)) {
+    AtomicStore(&midiSelectedEngine, atoi(c + 10) != 0 ? 1 : 0);
   } else if (!strncmp(c, "map ", 4)) {
     MidiMap m;
     int got = sscanf(c + 4, "%d %d %d %d %f %f %f %f %f %d %d %d", &m.ch, &m.cc, &m.target, &m.type, &m.mn, &m.mx, &m.lo, &m.hi, &m.curve, &m.focus,
@@ -1645,6 +1663,20 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
       ml.seed = seed;
       ml.nextId = lastId;
     }
+  } else if (!strncmp(c, "mrhy ", 5)) {
+    int i, kind, enabled, mode, rate, count;
+    if (sscanf(c + 5, "%d %d %d %d %d %d", &i, &kind, &enabled, &mode, &rate, &count) == 6 &&
+        i >= 0 && i < Sequencer::kPatterns && kind >= 0 && kind < 2) {
+      auto& rhythm = seq.pats[i].melody.rhythm[kind];
+      rhythm = {};
+      rhythm.initialized = 1; rhythm.enabled = !!enabled; rhythm.mode = !!mode;
+      rhythm.rate = Clamp(rate, 1, kMelodyMaxTicks); rhythm.count = Clamp(count, 1, kRhythmSteps);
+    }
+  } else if (!strncmp(c, "mrstep ", 7)) {
+    int i, kind, j, enabled, length, tie;
+    if (sscanf(c + 7, "%d %d %d %d %d %d", &i, &kind, &j, &enabled, &length, &tie) == 6 &&
+        i >= 0 && i < Sequencer::kPatterns && kind >= 0 && kind < 2 && j >= 0 && j < kRhythmSteps)
+      seq.pats[i].melody.rhythm[kind].steps[j] = {(u8)!!enabled, (u8)Clamp(length, 1, 100), (u8)!!tie};
   } else if (!strncmp(c, "mchord ", 7)) {
     MelodyVoicing voicing;
     int i, enabled, degrees, bass, used = 0;
@@ -2120,7 +2152,7 @@ bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
   if (!StateHeader(text)) return false;
   loadSerial++;   // 9.27: an undo step in the editor (was: a new history)
   static const char* global[] = {"master", "gmix ", "auxname ", "gxr ", "ui ", "ename ", "scenecfg ", "scene ", "scenename ", "scenestart ", "song ", "clip ", "folder ", "lanes", "edit", "drag ", "engine "};
-  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "p ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord "};
+  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "p ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord ", "mrhy ", "mrstep "};
   int keep = cur;
   // 10.16 (as designed): an engine file brings the engine's name, kit name and Global Mixer channel (reset first, then
   // the file's), while the engine's current pattern and Pattern power stay as they are
@@ -2213,7 +2245,7 @@ bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
 
 // ---- parts: which lines belong to a pad / pattern, and where their index sits
 static const char* const kPadKeys[] = {"psyn ", "psmod ", "pad ", "file ", "layer ", "lfile ", "chain l ", "chain p ", "fx l ", "fx p ", "padname ", "layername ", "lmark "};
-static const char* const kPatKeys[] = {"pat ", "pname ", "row ", "lane ", "var ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mchord "};
+static const char* const kPatKeys[] = {"pat ", "pname ", "row ", "lane ", "var ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mchord ", "mrhy ", "mrstep "};
 // the index token of a part line: [*a, *b); -1 when the line isn't one
 static int PartIndex(const char* c, bool pad, int* a, int* b) {
   const char* const* keys = pad ? kPadKeys : kPatKeys;
@@ -2916,7 +2948,7 @@ Str Plugin::saveEngineText(int e, bool kitOnly) {
   char mark[16];
   sprintf(mark, "engine %d", e);
   bool in = false;
-  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord "};
+  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord ", "mrhy ", "mrstep "};
   while (*t) {
     const char* eol = strchr(t, '\n');
     int len = eol ? (int)(eol - t) : (int)strlen(t);
@@ -3094,9 +3126,36 @@ void Plugin::publishMelodies() {
   while (!__atomic_compare_exchange_n(&melodyExchange, &available, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
     available = 0;
   for (int e = 0; e < kEngines; ++e) for (int pat = 0; pat < Sequencer::kPatterns; ++pat) {
-    const auto& src = seqs[e].pats[pat].melody;
+    const auto& pattern = seqs[e].pats[pat];
+    const auto& src = pattern.melody;
     auto& dst = melodyStaged[e][pat];
     const size_t size = offsetof(Melody, events) + sizeof(MelodyEvent) * src.count;
+    if (src.rhythm[0].enabled || src.rhythm[1].enabled) {
+      // The editor retains the phrase. Only the staged playback snapshot is articulated.
+      unsigned long long hash = 1469598103934665603ull;
+      const auto* bytes = reinterpret_cast<const unsigned char*>(&src);
+      for (size_t j = 0; j < size; ++j) hash = (hash ^ bytes[j]) * 1099511628211ull;
+      hash = (hash ^ (unsigned)pattern.length) * 1099511628211ull;
+      hash = (hash ^ (unsigned)pattern.res) * 1099511628211ull;
+      if (hash == melodyRhythmHash[e][pat]) continue;
+      melodyRhythmHash[e][pat] = hash;
+      Melody rendered = src;
+      const int end = (int)lround(Clamp(pattern.length, 1, Pattern::kMaxSteps) * StepBeats(pattern.res) * kMelodyPPQ);
+      if (!ApplyMelodyRhythm(rendered, 0, end) || !ApplyMelodyRhythm(rendered, 1, end)) rendered = src;
+      memcpy(&dst, &rendered, offsetof(Melody, events) + sizeof(MelodyEvent) * rendered.count);
+      stagedTakePosition[e][pat] = AtomicLoad(&pitchedRead);
+      melodyPending[e][pat] = true;
+      AtomicStore(&melodyPublished, 1);
+      continue;
+    }
+    if (melodyRhythmHash[e][pat]) {
+      melodyRhythmHash[e][pat] = 0;
+      memcpy(&dst, &src, size);
+      stagedTakePosition[e][pat] = AtomicLoad(&pitchedRead);
+      melodyPending[e][pat] = true;
+      AtomicStore(&melodyPublished, 1);
+      continue;
+    }
     if (memcmp(&src, &dst, size) != 0) {
       memcpy(&dst, &src, size);
       stagedTakePosition[e][pat] = AtomicLoad(&pitchedRead);
@@ -3138,6 +3197,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
     for (auto& arp : keyboardArpRun) arp = {};
     for (auto& engine : inputNotes) for (auto& note : engine) AtomicStore(&note, u8(0));
     memset(keyboardAliasEngine, 0, sizeof keyboardAliasEngine);
+    memset(selectedInputOwner, 0, sizeof selectedInputOwner);
     AtomicStore(&liveResetReq, 0);
   }
   const long long clkBlock = clockSamples;   // (10.39: the later hits of host notes count from here)
@@ -3339,6 +3399,22 @@ void Plugin::processBlock(float** in, float** out, int n) {
         for (int i = 0; i < count; ++i)
           triggerKeyboard(e, keyboardPitch[e] - 1, pitches[i], run.held[note], Engine::kKeyboardKey + note);
       }
+    }
+  }
+  // Selected Engine routes notes from every input channel to the selected engine.
+  // Remember the destination at note-on so switching tabs while holding a key releases the right voice.
+  const bool selectedInput = AtomicLoad(&midiSelectedEngine) != 0;
+  for (int i = 0; i < nev; ++i) {
+    Ev& ev = evs[i];
+    const int ch = ev.st & 15, type = ev.st & 0xF0;
+    if (type != 0x90 && type != 0x80) continue;
+    u8& owner = selectedInputOwner[ch][ev.d1];
+    if (type == 0x90 && ev.d2 && selectedInput) {
+      owner = (u8)(Clamp(cur, 0, kEngines - 1) + 1);
+      ev.st = (u8)(type | (owner - 1));
+    } else if ((type == 0x80 || !ev.d2) && owner) {
+      ev.st = (u8)(type | (owner - 1));
+      owner = 0;
     }
   }
   // ---- 9.23: MIDI channel 9 and 16 play the selected engine (16: except the scene notes 52 - 63)
@@ -5587,6 +5663,7 @@ void Plugin::destroy() {
 void Plugin::setRate(double rate) {
   AudioPause pause(this);
   sr = rate > 0 ? rate : 44100;
+  mix.limiterRelease = expf(-1.f / (0.080f * (float)sr));
   for (int e = 0; e < kEngines; e++) engs[e].setRate(sr);
   rebuildFx();
 }

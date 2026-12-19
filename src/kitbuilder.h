@@ -35,3 +35,13 @@ static int KitRank(int slot, int type, const char* path) {
   }
   return 0;
 }
+
+// Prefer the requested role, then compatible general categories.
+static int KitCandidateRank(int slot, int type, const char* path) {
+  int rank = KitRank(slot, type, path);
+  if (rank) return 10 + rank;
+  if ((slot == 2 || slot == 3) && type == ST_HAT) return 2;
+  if ((slot == 4 || slot == 5) && type == ST_TOM) return 1;
+  if ((slot == 6 || slot == 7) && type == ST_CYMBAL) return 2;
+  return 0;
+}

@@ -324,6 +324,7 @@ void App::drawMelody() {
   };
   static const char* const views[] = {"Step", "Melody", "Chord"};
   for (int i = 0; i < 3; ++i) if (btn(HashId("melody.view", i), slot(i == 1 ? 60 : 48), views[i], melodyView == i, true, nullptr, FONT_CAP)) {
+    if (melodyUtility && (i == 0 || (melodyUtility == 2 && i != 2))) { melodyUtility = 0; genOpen = false; }
     sq.editorView = melodyView = i;
     // Chord mode starts in its explicit single-key input mode. Keep the
     // setting once the user has changed it, rather than silently forcing it
@@ -492,6 +493,19 @@ void App::drawMelody() {
   if (chordMode && button("chord.advanced", "Voicing...", 75, melodyVoicingPanel)) {
     melodyVoicingPanel = !melodyVoicingPanel;
     voicingAnchorX = x - 79;
+  }
+  if (button("melody.rhythm", "Rhythm...", 72, genOpen && melodyUtility == 1, canEdit,
+             "Edit the rhythm overlay for this pattern")) {
+    if (genOpen && melodyUtility == 1) { genOpen = false; melodyUtility = 0; }
+    else { melodyUtility = 1; genOpen = true; rhythmPage = 0; rhythmSource = p->cur; }
+  }
+  if (chordMode && button("chord.extractBass", "Extract Bass...", 99, genOpen && melodyUtility == 2, canEdit,
+                          "Send a bassline from this chord pattern to another engine")) {
+    if (genOpen && melodyUtility == 2) { genOpen = false; melodyUtility = 0; }
+    else {
+      melodyUtility = 2; genOpen = true; bassTarget = (p->cur + 1) % Plugin::kEngines;
+      bassPad = p->enginePadView[bassTarget].pad;
+    }
   }
   if (!chordMode) melodyVoicingPanel = false;
   // The shared voicing panel is drawn after the header.

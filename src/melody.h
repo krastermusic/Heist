@@ -5,6 +5,14 @@
 constexpr int kMelodyPPQ = 960;
 constexpr int kMelodicImportPad = 32;  // Bank C, Pad 1
 constexpr int kMelodyEvents = 256;
+constexpr int kRhythmSteps = 128;
+struct RhythmStep {
+  u8 enabled = 0, length = 75, tie = 0;
+};
+struct MelodyRhythm {
+  int initialized = 0, enabled = 0, mode = 1, rate = 240, count = 16;
+  RhythmStep steps[kRhythmSteps];
+};
 constexpr int kMelodyTones = 8;
 constexpr int kMelodyMaxTicks = 128 * 4 * kMelodyPPQ;
 struct SpreadScale { const char* name; int count; const int semitones[12]; };
@@ -108,6 +116,7 @@ struct Melody {
   int chordDegree = 0, chordRoot = 0;
   MelodyVoicing chordKeyVoicing;
   ChordIdeas chordIdeas;
+  MelodyRhythm rhythm[2];  // melody and chord articulation, independently enabled
   MelodyEvent events[kMelodyEvents];
   bool add(MelodyEvent event);
   void erase(int index);
@@ -115,6 +124,9 @@ struct Melody {
   int nearestPitch(int pitch) const;
   int transposeDegree(int pitch, int degrees) const;
 };
+// Builds a playback/render copy. Returns false if the result exceeds the event limit.
+bool ApplyMelodyRhythm(Melody& lane, int kind, int end);
+int ExtractBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest, int octaves, int end);
 struct MelodyChord {
   const char* name;
   int count;

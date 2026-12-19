@@ -106,7 +106,28 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
   master.fx.process(L, R, n, tempo, scratch, &b.followPrevious, triggers, 0, b.fxBeat);
   if (b.duckCapture) b.triggers.advance(n);
   b.followPrevious = b.followNow;
+  const float prevL = master.run.meter[0], prevR = master.run.meter[1];
   Gain(L, R, n, master.run, g, g);
+  if (AtomicLoad(&limiterOn)) {
+    // Stereo-linked sample-peak limiter, after the master fader. Instant attack,
+    // smooth release, no lookahead or added latency.
+    constexpr float ceiling = 0.89125094f; // -1 dBFS
+    float gl = limiterGain, ml = prevL, mr = prevR, minGain = gl;
+    for (int i = 0; i < n; ++i) {
+      const float peak = Max(fabsf(L[i]), fabsf(R[i]));
+      const float target = peak > ceiling ? ceiling / peak : 1.f;
+      gl = Min(target, 1.f - (1.f - gl) * limiterRelease);
+      minGain = Min(minGain, gl);
+      L[i] *= gl; R[i] *= gl;
+      ml = Max(ml, fabsf(L[i])); mr = Max(mr, fabsf(R[i]));
+    }
+    limiterGain = gl;
+    master.run.meter[0] = ml; master.run.meter[1] = mr;
+    AtomicStore(&limiterReduction, (int)lroundf(-2000.f * log10f(Max(minGain, 0.000001f))));
+  } else {
+    limiterGain = 1.f;
+    AtomicStore(&limiterReduction, 0);
+  }
   if (nOut > 0 && out[0]) memcpy(out[0] + off, L, n * sizeof(float));
   if (nOut > 1 && out[1]) memcpy(out[1] + off, R, n * sizeof(float));
   // sub outputs (the VST2 plug-in has 31 sub pairs, like classic; S 32 has nowhere to go)

@@ -632,12 +632,17 @@ struct AftershockPreset {
   const char* category;
   int base;
   float pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack;
+  int variant;
 };
 static constexpr AftershockPreset kAftershockPresets[] = {
 #define AS_PRESET(name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack) \
-  {name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack},
+  {name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack, -1},
 #include "aftershock_presets.inc"
 #undef AS_PRESET
+#define AS_VARIANT(name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack, variant) \
+  {name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack, variant},
+#include "aftershock_expansion.inc"
+#undef AS_VARIANT
 };
 static constexpr int kOriginalPercPresets = 20;
 const char* const kPercPresets[] = {
@@ -648,6 +653,9 @@ const char* const kPercPresets[] = {
 #define AS_PRESET(name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack) name,
 #include "aftershock_presets.inc"
 #undef AS_PRESET
+#define AS_VARIANT(name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack, variant) name,
+#include "aftershock_expansion.inc"
+#undef AS_VARIANT
 };
 const int kPercPresetCount = sizeof kPercPresets / sizeof *kPercPresets;
 const char* PercPresetCategory(int i) {
@@ -667,6 +675,32 @@ void PercPreset(PercPatch& p, int i) {
     p.set(PS_CUTOFF, v.cutoff); p.set(PS_NOISE, v.noise); p.set(PS_CLOUD, v.cloud);
     p.set(PS_SUB, v.sub); p.set(PS_PRE, v.drive);
     p.setRoute(PS_SRC_FAST, PS_PITCH, v.sweep / 144.f);
+    if (v.variant >= 0) {
+      // Vary the excitation and resonances as well as the main envelope.
+      static constexpr float width[] = {.50f, .38f, .61f, .44f, .70f, .32f};
+      static constexpr float shape[] = {1.f, .91f, .76f, .98f, .84f, .68f};
+      static constexpr float space[] = {.50f, .39f, .65f, .56f, .72f, .32f};
+      static constexpr float damp[] = {.45f, .57f, .34f, .63f, .40f, .72f};
+      static constexpr float curve[] = {.78f, .88f, .65f, .82f, .59f, .94f};
+      const int j = Clamp(v.variant, 0, 5);
+      p.set(PS_SHAPE, shape[j]);
+      p.set(PS_WIDTH, width[j]);
+      p.set(PS_SPACE, space[j]);
+      p.set(PS_DAMP, damp[j]);
+      p.set(PS_AMP_C, curve[j]);
+      if (!strcmp(v.category, "Hats") || !strcmp(v.category, "Cymbals") || !strcmp(v.category, "Shakers")) {
+        p.set(PS_SPECTRUM, (float)PS_CLUSTER);
+        p.set(PS_NOISE_TONE, Min(20000.f, v.cutoff * (.81f + .035f * j)));
+        p.set(PS_NOISE_BW, .45f + .09f * j);
+        p.set(PS_STEREO, .25f + .10f * j);
+      } else if (!strcmp(v.category, "Bass and textures")) {
+        p.set(PS_LFO2_RATE, .4f + .65f * j);
+        if (v.base == 19) p.setRoute(PS_SRC_LFO2, PS_SPACE, .12f + .04f * j);
+      } else {
+        p.set(PS_RESO, .06f + .035f * j);
+        p.set(PS_FAST_D, .018f + .006f * j);
+      }
+    }
     return;
   }
   struct Sound { float pitch, shape, peak, roll, space, damp, cloud, noise, sub, decay, sweep, tone, cutoff, drive;

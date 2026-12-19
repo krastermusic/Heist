@@ -12,7 +12,7 @@ struct WaveCache {
   float mn[2048], mx[2048];
 };
 
-struct SlMark { int pos; bool locked; signed char type = -1; };   // 10.33 type: the slice starting here, set by hand (-1: as heard)
+struct SlMark { int pos; bool locked; signed char type = -1; int timingAnchor = -1; };   // timingAnchor stays fixed when the slice boundary moves
 struct SlicerLayout {
   int a = 0, b = 0;                 // start / end markers (frames)
   Vec<SlMark> marks;                // slice points after the start, ascending
@@ -47,7 +47,7 @@ struct SlicerState : SlicerLayout {
   bool loopPreview = false;
   double viewA = 0, viewB = 1;
   int dragMark = -1, dragSlice = -1;
-  bool patDirty = false, changed = false;
+  bool patDirty = false, audioDirty = false, changed = false;
   Str snapshot;                     // project before slicing (Cancel restores it)
   Str savedPath0, savedEngine[8], savedKit[8];   // 10.17: File > Save's files then (Cancel puts them back with the project)
   int session = -1;                 // 10.17: the project the snapshot is (a save of another one doesn't change those)
@@ -275,6 +275,9 @@ struct App {
   //   Varied / Mixed, what a click changes (patterns, sounds, swing), where the sounds come from; each track's Ptn / Snd
   //   locks (the track's own lock and its pad's lock) keep what they lock
   bool genOpen = false;
+  int melodyUtility = 0, rhythmPage = 0, rhythmSource = 0;
+  int bassTarget = -1, bassOctaves = 1, bassPad = 0;
+  bool bassLowest = false;
   Rect genBtn;                 // the button, in window coordinates (the panel hangs from it)
   Rect genGear;                // the pattern toolbar's gear (when the button is in its menu)
   bool genPress = false;       // a mouse press started on the panel (it keeps the mouse till it's let go)
@@ -284,6 +287,7 @@ struct App {
   void generateButton(int x, int y, int w, int h);
   void drawGenerate();
   void drawMelodicGenerate();
+  void drawMelodyUtility();
   Rect voicingRect() const;
   void drawVoicingPanel();
   int generate();              // tracks changed
@@ -396,6 +400,8 @@ struct App {
   bool engMuteAny(int e) const;
   bool engSoloAny(int e) const;
   float engLvl[8] = {};             // 9.29: the Engine Select buttons as level meters (0..1, falling)
+  float engPeak[8] = {};
+  double engPeakUntil[8] = {};
   int mixSeenPad = -1;
   bool pageFull = false, pageExtOn = false;
   int pageExtDelta = 0;
@@ -523,6 +529,8 @@ struct App {
   static constexpr u32 idEnvDrag = 0x456E7644u;
   double viewA = 0, viewB = 1;        // waveform view (0..1 of the file)
   int autoZoom = 0, waveSerial = -1;
+  bool waveFollowPending = false;  // explicit pad selection, never playback
+  void syncWavePad(Sample* sample, const PadParams& params);
   bool rulerBeats = false;   // 9.25: the waveform ruler in bars and beats
   bool zoomNow = false;
   double envExt = 1, viewMaxPrev = 1;   // 9.68: the whole view reaches the end of a long envelope (as designed)

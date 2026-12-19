@@ -1,2 +1,4 @@
 build/
 *.fdis*.json
+
+.DS_Store

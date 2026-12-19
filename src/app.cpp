@@ -53,6 +53,12 @@ static int RR = 1394;
 static int gUtilW = 300, gMainDx = 0, gExtW = 0;
 // 10.59: the Generate panel's own controls (a press on one of them keeps the mouse with the panel)
 static bool IsGenId(u32 id) {
+  static const char* const utility[] = {"rh.close", "rh.power", "rh.mode", "rh.rate", "rh.count",
+    "rh.prev", "rh.next", "rh.source", "rh.copy", "rh.render", "rh.clear", "rh.play",
+    "bass.close", "bass.lowest", "bass.octave", "bass.target", "bass.pad", "bass.send", "bass.copy"};
+  for (auto name : utility) if (id == HashId(name)) return true;
+  for (int i = 0; i < kRhythmSteps; ++i)
+    if (id == HashId("rh.slider", i) || id == HashId("rh.enable", i) || id == HashId("rh.tie", i)) return true;
   if (id == HashId("idea.mono") || id == HashId("idea.melodyKey") || id == HashId("idea.melodyScale") ||
       id == HashId("idea.longer") || id == HashId("idea.shorter")) return true;
   static const char* const names[] = {"gen.genre", "gen.root", "gen.close", "gen.go",
@@ -3517,51 +3523,6 @@ static Str FmtBytes(double b) {
 void App::drawTopLeftMain() {
   if (!Col.hertz) globeMark();
   Shift header(*this, Col.hertz ? -50 : 0);
-  // master level: a slim track with a ring handle; the output level lights the track below the handle
-  static const u32 idMaster = HashId("master");
-  float m = p->params[PARAM_MASTER];
-  bool was = ui.active == idMaster;
-  const float m0 = FaderDbToPos(0.f, 2.f), span = 31.f / m0;   // 0 dB sits where classic puts it
-  Rect ms(63, 9, 12, 50);
-  bool mh = ui.mouseIn(ms);
-  if (mh) {
-    double mdb = GainToDb(powf(m, 3.f) * 2.f) < -90 ? -144.0 : (double)GainToDb(powf(m, 3.f) * 2.f);
-    if (fabs(mdb) < 0.005) mdb = 0;   // no "-0.00"
-    hint = Str::fmt("Master Level: %.2f dB", mdb).c();
-  }
-  refLearn("Gain", "G");   // 9.79: the design's name
-  learnSpot(ms, Plugin::MAPT_MASTER, "Master Level");
-  if (mh && in.dbl) { m = m0; p->automate(PARAM_MASTER, m); }
-  else if (mh && in.pressed[0]) { ui.dragStart(idMaster, (float)in.my, m); p->beginEdit(PARAM_MASTER); }
-  if (ui.active == idMaster) {
-    if (in.down[0]) {
-      float nv = ui.dragN(m, (float)in.my, span, true);   // 9.81: the DAW model
-      if (nv != m) { m = nv; p->automate(PARAM_MASTER, m); }
-    } else ui.active = 0;
-  }
-  if (mh && in.wheel != 0) { m = Clamp(m + in.wheel * 0.02f, 0.f, 1.f); p->automate(PARAM_MASTER, m); }
-  if (was && ui.active != idMaster) p->endEdit(PARAM_MASTER);
-  float hy = Clamp(52.5f - m * span, 15.f, 52.5f);
-  if (Col.hertz) {
-    cv.vline(69, 15, 54, Col.textDim);
-    for (int db : {-36, -18, -6, 0, 6}) {
-      const int y = (int)lroundf(Clamp(52.5f - FaderDbToPos((float)db, 2.f) * span, 15.f, 52.5f));
-      HertzFaderTick(cv, 69, y, db == 0 ? 9 : 5, Col.textDim);
-    }
-  } else {
-    cv.fill(Rect(67, 9, 4, 50), Col.flatControls ? Col.lineHi : Col.raised);
-  }
-  float lv = Clamp((GainToDb(Max(meter[0], meter[1])) + 48.f) / 54.f, 0.f, 1.f);
-  if (lv > 0) {
-    int top = 58 - (int)(lv * 49);
-    cv.fill(Rect(Col.hertz ? 60 : 67, top, Col.hertz ? 2 : 4, 59 - top), GainToDb(Max(meter[0], meter[1])) > -0.1f ? Col.bad : MixColor(Col.raised, Col.accent, 0.55f));
-  }
-  if (Col.hertz) {
-    HertzFaderThumb(cv, 69, (int)lroundf(hy), 13, 9, true, ui.active == idMaster || mh);
-  } else {
-    cv.circle(69.f, hy, 6.f, Col.flatControls || ui.active == idMaster || mh ? Col.text : StyleTag(Col.panel, 2));
-    cv.circle(69.f, hy, 4.f, Col.topBg);
-  }
   // menus: File, Tools (themes live here), Help
   static const u32 idThemeMenu = HashId("menu.theme"), idHelp = HashId("menu.help"), idFile = HashId("menu.file");
   struct M { const char* n; int x, tx; } menus[3] = {{"File", 82, 103}, {"Tools", 124, 155}, {"Help", 176, 204}};
@@ -3912,6 +3873,14 @@ void App::drawTransportMain() {
       items[n++] = mo[k];
     }
     items[n++] = "<";                                                         // 48
+    static char routeChannel[48], routeSelected[48];
+    const bool selectedRoute = AtomicLoad(&p->midiSelectedEngine) != 0;
+    snprintf(routeChannel, sizeof routeChannel, "%sChannel Assigned", selectedRoute ? "" : "\x02");
+    snprintf(routeSelected, sizeof routeSelected, "%sSelected Engine", selectedRoute ? "\x02" : "");
+    items[n++] = ">MIDI input routing";                                      // 49
+    items[n++] = routeChannel;                                               // 50
+    items[n++] = routeSelected;                                              // 51
+    items[n++] = "<";                                                        // 52
     ui.openMenu(idGear, gear.r() - 240, gear.b() + 1, items, n);
     ui.menu.fixedW = 240;
     ui.menu.slider = settings.metroVol;
@@ -3931,6 +3900,10 @@ void App::drawTransportMain() {
   else if (gr == 10) { settings.metroRecOnly = !settings.metroRecOnly; settings.save(); }
   else if (gr == 11) { settings.waitMidi = !settings.waitMidi; settings.save(); }
   else if (gr >= 16 && gr < 48) { settings.metroOut = gr - 16; p->prefs.metroOut = settings.metroOut; settings.save(); }
+  else if (gr == 50 || gr == 51) {
+    AtomicStore(&p->midiSelectedEngine, gr == 51 ? 1 : 0);
+    p->setStatus(gr == 51 ? "MIDI input: selected engine" : "MIDI input: channel assigned");
+  }
   static const char* const divisions[] = {"1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64"};
   const int quantX = oneRow ? 1067 : 1183;
   const int quantY = oneRow ? y1 : y2;
@@ -4001,6 +3974,16 @@ void App::drawTransportMain() {
   }
 }
 
+// Fill the lower part of a selector without painting beyond its circular face.
+static void EngineLevelDisc(Canvas& cv, int cx, int cy, int radius, float level, u32 color) {
+  int top = cy + radius - (int)lroundf(2.f * radius * Clamp(level, 0.f, 1.f));
+  for (int y = Max(cy - radius, top); y < cy + radius; ++y) {
+    float dy = y + .5f - cy;
+    int half = (int)floorf(sqrtf(Max(0.f, radius * (float)radius - dy * dy)));
+    if (half > 0) cv.fill(Rect(cx - half, y, 2 * half, 1), color);
+  }
+}
+
 void App::drawTop() {
   cv.metal(Rect(0, 0, W, TOP_H), Col.topBg);
   if (Col.decor == DECOR_ARCADE || Col.decor == DECOR_HEAT) ArcadeTopBar(cv, Rect(0, 0, W, TOP_H));
@@ -4009,29 +3992,6 @@ void App::drawTop() {
   else {
   // mark
   HeistMark(cv, Col.accent, MixColor(Col.topBg, Col.accent, 0.22f), WithA(0xFFFFFFFF, 0xA8));
-  // master level: the slim slider next to the mark
-  static const u32 idMaster = HashId("master");
-  float m = p->params[PARAM_MASTER];
-  bool was = ui.active == idMaster;
-  Rect ms(65, 10, 7, 48);
-  bool mh = ui.mouseIn(Rect(ms.x - 4, ms.y - 4, ms.w + 8, ms.h + 8));
-  if (mh) hint = "Master level (double-click = 0 dB)";
-  refLearn("Gain", "G");   // 9.79: the design's name
-  learnSpot(ms, Plugin::MAPT_MASTER, "Master Level");
-  if (mh && in.dbl) { m = FaderDbToPos(0.f, 2.f); p->automate(PARAM_MASTER, m); }
-  else if (mh && in.pressed[0]) { ui.dragStart(idMaster, (float)in.my, m); p->beginEdit(PARAM_MASTER); }
-  if (ui.active == idMaster) {
-    if (in.down[0]) {
-      float nv = ui.dragN(m, (float)in.my, (float)ms.h, true);   // 9.81: the DAW model
-      if (nv != m) { m = nv; p->automate(PARAM_MASTER, m); }
-    } else ui.active = 0;
-  }
-  if (mh && in.wheel != 0) { m = Clamp(m + in.wheel * 0.02f, 0.f, 1.f); p->automate(PARAM_MASTER, m); }
-  if (was && ui.active != idMaster) p->endEdit(PARAM_MASTER);
-  cv.rrect(ms, 3, Col.meterBg);
-  int my = ms.b() - (int)(m * ms.h);
-  cv.circle(ms.x + 3.5f, (float)my, 6.f, Col.text);
-  cv.circle(ms.x + 3.5f, (float)my, 3.f, Col.topBg);
   // menus
   static const u32 idThemeMenu = HashId("menu.theme"), idHelp = HashId("menu.help"), idFile = HashId("menu.file");
   Rect fm(82, 7, 40, 16);
@@ -4113,14 +4073,27 @@ void App::drawTop() {
       float db = pk > 1e-5f ? 20.f * log10f(pk) : -100.f;
       float t = Clamp((db + 48.f) / 48.f, 0.f, 1.f);
       engLvl[i] = t > engLvl[i] ? t : Max(t, engLvl[i] - 0.04f);
+      double now = NowSeconds();
+      if (t > 0 && t >= engPeak[i]) { engPeak[i] = t; engPeakUntil[i] = now + .6; }
+      else if (now > engPeakUntil[i]) engPeak[i] = Max(engLvl[i], engPeak[i] - .025f);
+      if (engPeak[i] > 0) meterMovingNext = true;
       if (engLvl[i] > 0) meterMovingNext = true;   // (keep drawing while it falls - 9.97: at the animation rate, not on every tick)
     }
     float lv = engLvl[i];
+    const u32 engineInk = Col.rowPal[i % 8];
     char nb[40];
     const char* nm = p->engName[i][0] ? p->engName[i] : (sprintf(nb, "%d", i + 1), nb);
     if (panelSkin) {
       const u32 base = on ? Col.accent : eh ? Col.raisedHi : Col.engineBg;
       GBox(cv, er, base, Col.topBg);
+      if (lv > 0) {
+        int h = (int)lroundf((er.h - 6) * lv);
+        if (h > 0) cv.fill(Rect(er.x + 3, er.b() - 3 - h, er.w - 6, h), MixColor(base, engineInk, .65f));
+      }
+      if (engPeak[i] > 0) {
+        int y = er.b() - 4 - (int)lroundf((er.h - 7) * engPeak[i]);
+        cv.fill(Rect(er.x + 4, y, er.w - 8, 1), engineInk);
+      }
       const u32 label = on ? Col.accentText : Col.engineText;
       cv.textBox(FONT_BIG, Rect(er.x + 1, er.y + 3, er.w - 2, er.h - 10), nm, label, ALIGN_CENTER);
       const int meterW = (int)lroundf((er.w - 8) * Clamp(lv, 0.f, 1.f));
@@ -4138,6 +4111,9 @@ void App::drawTop() {
       if (fl > 0) { disc = MixColor(disc, 0xFFEDF1F2, Min(1.f, fl)); }
       if (Col.flatControls) {
         cv.rrect(er, 2.f, disc);
+        int h = (int)lroundf((er.h - 4) * lv);
+        if (h > 0) cv.fill(Rect(er.x + 2, er.b() - 2 - h, er.w - 4, h), MixColor(disc, engineInk, .65f));
+        if (engPeak[i] > 0) cv.fill(Rect(er.x + 3, er.b() - 3 - (int)((er.h - 5) * engPeak[i]), er.w - 6, 1), engineInk);
         cv.fill(Rect(er.x, er.b() - 3, er.w, 3), ringC);
         if (Col.hertz && !p->engName[i][0])
           HertzHeading(cv, er.x + er.w / 2, er.y + (er.h - 14) / 2, nm, Col.engineText);
@@ -4145,16 +4121,29 @@ void App::drawTop() {
           cv.textBox(p->engName[i][0] ? FONT_SMALL : FONT_NORMAL, er, nm, Col.engineText, ALIGN_CENTER);
       } else {
         cv.circle(gx, gy, 20.f, disc);   // smooth edges (classic on Windows; Wine draws it without anti-aliasing)
+        if (lv > 0) EngineLevelDisc(cv, (int)gx, (int)gy, 19, lv, MixColor(disc, engineInk, .55f));
         cv.ring(gx, gy, 23.f, 2.f, ringC);
+        if (lv > 0) cv.arc(gx, gy, 22.f, 3.f, -kPi, -kPi + 2.f * kPi * lv, engineInk);
+        if (engPeak[i] > 0) {
+          float a = -kPi + 2.f * kPi * engPeak[i];
+          cv.circle(gx + sinf(a) * 22.f, gy - cosf(a) * 22.f, 1.8f, Col.text);
+        }
         cv.textBox(p->engName[i][0] ? FONT_SMALL : FONT_BOLD, Rect((int)gx - 19, 25, 38, 16), nm, on && Col.decor ? Col.onAccent : Col.decor && !p->seqs[i].power ? (Col.decor == DECOR_BRICKS ? 0xFF9AA2B5 : 0xFF6A6E7C) : MixColor(Col.text, Col.onAccent, Min(1.f, fl)), ALIGN_CENTER);
       }
     } else {
     cv.circle(cx, cy, (float)ENG_R + 2, MixColor(Col.engineRing, Col.accentHi, Max(playing ? 0.4f : 0.f, lv)));
     cv.circle(cx, cy, (float)ENG_R, on ? Col.accent : (eh ? MixColor(Col.engineBg, Col.accent, 0.3f) : Col.engineBg));
+    if (lv > 0) EngineLevelDisc(cv, (int)cx, (int)cy, ENG_R - 3, lv, MixColor(on ? Col.accent : Col.engineBg, engineInk, .55f));
     cv.ring(cx, cy, ENG_R - 3.f, 1.f, on ? Col.accentHi : Col.lineHi);
+    if (lv > 0) cv.arc(cx, cy, ENG_R - 1.f, 3.f, -kPi, -kPi + 2.f * kPi * lv, engineInk);
+    if (engPeak[i] > 0) {
+      float a = -kPi + 2.f * kPi * engPeak[i];
+      cv.circle(cx + sinf(a) * (ENG_R - 1.f), cy - cosf(a) * (ENG_R - 1.f), 1.8f, Col.text);
+    }
     cv.textBox(p->engName[i][0] ? FONT_SMALL : FONT_BOLD, Rect((int)cx - ENG_R + 2, (int)cy - 8, ENG_R * 2 - 4, 16), nm,
                on ? Col.accentText : Col.engineText, ALIGN_CENTER);
     }
+    if (gc.run.clip) cv.circle((float)er.r() - 5, (float)er.y + 5, 2.5f, Col.bad);
     if (eh) { hint = Str::fmt("Engine %d selector", i + 1).c(); hint.at.x += 3; hint.at.h -= 2; }
     refLearn(nullptr, "G", MAPTYPE_TRIGGER);
     bool eRemote = btnRemote(HashId("eng.sel", i), er, Str::fmt("Engine %d selector", i + 1).c(), true);   // 9.53: learnable
@@ -4166,6 +4155,28 @@ void App::drawTop() {
     if (eh && drag == DRAG_FILE && dragMoved && p->cur != i) {   // 9.28: a sample dragged over an engine switches to it
       p->selectEngine(i);
       firstFrame = true;
+    }
+    // Compact level fader shares the engine channel's Global Mixer gain.
+    {
+      Rect tr(er.x + 2, 60, er.w - 4, 5);
+      Rect hit(tr.x - 1, 58, tr.w + 2, 9);
+      const u32 fid = HashId("eng.header.level", i);
+      float pos = Clamp(FaderDbToPos(gc.level, 2.f), 0.f, 1.f);
+      bool fh = ui.mouseIn(hit);
+      if (fh) hint = Str::fmt("Engine %d level: %.1f dB (double-click for 0 dB)", i + 1, gc.level).c();
+      learnSpot(hit, Plugin::MAPT_ENGINE1 + i, "Engine Level");
+      if (fh && in.dbl) gc.level = 0.f;
+      else if (fh && in.pressed[0]) { ui.dragStart(fid, (float)in.mx, pos); }
+      if (ui.active == fid) {
+        if (in.down[0]) gc.level = FaderPosToDb(ui.dragN(pos, (float)in.mx, 70.f, false, true), 2.f);
+        else ui.active = 0;
+      }
+      if (fh && in.wheel) gc.level = FaderPosToDb(Clamp(pos + in.wheel * .02f, 0.f, 1.f), 2.f);
+      pos = Clamp(FaderDbToPos(gc.level, 2.f), 0.f, 1.f);
+      cv.fill(tr, Col.meterBg);
+      int w = (int)lroundf(pos * (tr.w - 2));
+      if (w > 0) cv.fill(Rect(tr.x, tr.y + 1, w, 3), engineInk);
+      cv.fill(Rect(tr.x + w, tr.y - 1, 2, 7), fh || ui.active == fid ? Col.text : Col.textDim);
     }
     if (eh && in.pressed[1]) {
       static const char* items[] = {"Rename engine", "-", "Cut", "Copy", "!Paste", "-", "Pattern Power",
@@ -4248,6 +4259,52 @@ void App::drawTop() {
         else if (k == 1) p->seqs[i].power = !p->seqs[i].power;
         else gc.solo = !gc.solo;
       }
+    }
+  }
+  // Master output, immediately right of the engine selectors.
+  {
+    Shift masterRight(*this, 715);
+    GBox(cv, Rect(289, 4, 134, 58), Col.infoBg, Col.topBg);
+    cv.text(FONT_CAP, 294, 6, "MASTER", Col.textDim);
+    float m = p->params[PARAM_MASTER];
+    const u32 gid = HashId("master.knob");
+    Rect kr(380, 8, 39, 39);
+    bool kh = ui.mouseIn(kr), active = ui.active == gid;
+    refLearn("Gain", "G");
+    learnSpot(kr, Plugin::MAPT_MASTER, "Master Level");
+    if (kh) hint = "Master level (drag, double-click for 0 dB)";
+    if (kh && in.dbl) p->automate(PARAM_MASTER, FaderDbToPos(0.f, 2.f));
+    else if (kh && in.pressed[0]) { ui.dragStart(gid, (float)in.my, m); p->beginEdit(PARAM_MASTER); }
+    if (ui.active == gid) {
+      if (in.down[0]) p->automate(PARAM_MASTER, ui.dragN(m, (float)in.my, 140.f, true));
+      else { ui.active = 0; p->endEdit(PARAM_MASTER); }
+    }
+    if (kh && in.wheel) p->automate(PARAM_MASTER, Clamp(m + in.wheel * .02f, 0.f, 1.f));
+    KnobLook(cv, 399, 27, 38, m, 0.f, kh, active, active);
+    float db = FaderPosToDb(m, 2.f);
+    cv.textBox(FONT_SMALL, Rect(375, 48, 47, 13), m <= 0 ? "-inf" : Str::fmt("%+.1f dB", db).c(), Col.text, ALIGN_CENTER);
+    MeterTake(p->mix.master.run);
+    for (int c = 0; c < 2; ++c) {
+      int y = 22 + c * 10;
+      cv.text(FONT_CAP, 294, y - 2, c ? "R" : "L", Col.textDim);
+      Rect tr(304, y, 65, 6);
+      cv.fill(tr, Col.meterBg);
+      float pk = p->mix.master.run.disp[c];
+      float dbp = pk > 1e-5f ? 20.f * log10f(pk) : -100.f;
+      int w = (int)lroundf(tr.w * Clamp((dbp + 48.f) / 54.f, 0.f, 1.f));
+      if (w) cv.fill(Rect(tr.x, tr.y, w, tr.h), dbp >= 0 ? Col.bad : dbp > -6 ? Col.warn : Col.good);
+    }
+    Rect lim(294, 39, 43, 16);
+    bool enabled = AtomicLoad(&p->mix.limiterOn) != 0;
+    GBox(cv, lim, enabled ? Col.accent : Col.raised, Col.topBg);
+    cv.textBox(FONT_CAP, lim, "LIMIT", enabled ? Col.accentText : Col.text, ALIGN_CENTER);
+    if (ui.mouseIn(lim)) {
+      hint = "Master limiter: -1 dBFS sample peak ceiling";
+      if (in.pressed[0]) AtomicStore(&p->mix.limiterOn, enabled ? 0 : 1);
+    }
+    if (enabled) {
+      int gr = AtomicLoad(&p->mix.limiterReduction);
+      cv.textBox(FONT_CAP, Rect(339, 40, 35, 13), Str::fmt("GR %.1f", gr * .01f).c(), Col.textDim, ALIGN_RIGHT);
     }
   }
   int em = ui.menuResult(idEngMenu);
@@ -7445,39 +7502,64 @@ void App::buildLibraryKit() {
     return;
   }
   if (lib.scanning()) { p->setStatus("Kit Builder: wait for the Library scan to finish"); return; }
-  Str picks[9];
+  Str picks[9], current[9], used[9];
+  int usedN = 0, order[9], nOrder = 0;
   for (int slot = 0; slot < 9; ++slot) {
-    if (p->E().pads[slot].p.dlock) continue;
-    int best = 0, count = 0;
-    for (int i = 0; i < lib.items.n; ++i) {
-      const LibItem& it = lib.items[i];
-      if (root == -3) {
-        bool fav = false;
-        for (int f = 0; f < settings.favSounds.n; ++f) if (settings.favSounds[f] == it.path.c()) { fav = true; break; }
-        if (!fav) continue;
-      } else if (!LibViewContains(folder.c(), it)) continue;
-      bool used = false;
-      for (int k = 0; k < slot; ++k) if (!picks[k].empty() && picks[k] == it.path.c()) { used = true; break; }
-      if (used) continue;
-      const int rank = KitRank(slot, it.type, it.path.c() + it.relOff);
-      if (!rank || rank < best) continue;
-      if (rank > best) { best = rank; count = 0; }
-      if (DiceRand(diceRng) % (u32)(++count) == 0) picks[slot] = it.path;
-    }
+    Pad& pad = p->E().pads[slot];
+    if (Sample* sample = pad.layerSample(0)) current[slot] = sample->path;
+    if (pad.p.dlock) {
+      if (!current[slot].empty()) used[usedN++] = current[slot];
+    } else if (current[slot].empty()) order[nOrder++] = slot;
   }
-  int loaded = 0, skipped = 0;
+  // Fill empty pads first so an existing pad cannot claim their only match.
+  for (int slot = 0; slot < 9; ++slot)
+    if (!p->E().pads[slot].p.dlock && !current[slot].empty()) order[nOrder++] = slot;
+  for (int q = 0; q < nOrder; ++q) {
+    const int slot = order[q];
+    // Prefer unique sounds. Reuse a compatible sound only if the view has too few.
+    for (int pass = 0; pass < 2 && picks[slot].empty(); ++pass) {
+      int best = 0, count = 0;
+      for (int i = 0; i < lib.items.n; ++i) {
+        const LibItem& it = lib.items[i];
+        if (root == -3) {
+          bool fav = false;
+          for (int f = 0; f < settings.favSounds.n; ++f) if (settings.favSounds[f] == it.path.c()) { fav = true; break; }
+          if (!fav) continue;
+        } else if (!LibViewContains(folder.c(), it)) continue;
+        if (!current[slot].empty() && current[slot] == it.path.c()) continue;
+        bool taken = false;
+        for (int k = 0; k < usedN; ++k) if (used[k] == it.path.c()) { taken = true; break; }
+        if (!pass && taken) continue;
+        int rank = KitCandidateRank(slot, it.type, it.path.c() + it.relOff);
+        if (!rank || rank < best) continue;
+        if (rank > best) { best = rank; count = 0; }
+        if (DiceRand(diceRng) % (u32)(++count) == 0) picks[slot] = it.path;
+      }
+    }
+    const Str& chosen = picks[slot].empty() ? current[slot] : picks[slot];
+    if (!chosen.empty()) used[usedN++] = chosen;
+  }
+  int loaded = 0;
+  bool loadedSlot[9] = {};
   for (int slot = 0; slot < 9; ++slot) {
-    if (p->E().pads[slot].p.dlock || picks[slot].empty()) { ++skipped; continue; }
-    if (!p->loadPadFile(slot, picks[slot].c(), 0)) { ++skipped; continue; }
+    if (picks[slot].empty() || !p->loadPadFile(slot, picks[slot].c(), 0)) continue;
     AtomicStore(&p->E().pads[slot].percussion.mode, (int)PS_SAMPLE);
+    loadedSlot[slot] = true;
     ++loaded;
+  }
+  // The closed and open hats share an engine-local choke group.
+  for (int slot = 2; slot <= 3; ++slot) {
+    Pad& pad = p->E().pads[slot];
+    int type = padDiceType(slot);
+    bool hat = type == ST_HAT || type == ST_HAT_CLOSED || type == ST_HAT_OPEN;
+    if (!pad.p.dlock && pad.layerSample(0) && (loadedSlot[slot] || hat)) pad.layerP(0).choke = CHOKE_ENGINE1;
   }
   if (loaded) {
     loadWhat = Str::fmt("Build kit from Library (%d pads)", loaded);
     p->E().setPreview(nullptr);
     p->bank = 0;
   }
-  p->setStatus(Str::fmt("Kit Builder: %d pads loaded, %d skipped (locked, missing or unreadable)", loaded, skipped).c());
+  p->setStatus(Str::fmt("Kit Builder: %d pads loaded", loaded).c());
 }
 
 static u32 DiceRand(u32& s) {   // xorshift
@@ -8106,7 +8188,10 @@ void App::genRow(int pad) {
 void App::generateButton(int x, int y, int w, int h) {
   static const u32 id = HashId("tb.gen");
   genBtn = Rect(x + cv.tx, y + cv.ty, w, h);
-  if (btn(id, Rect(x, y, w, h), p->S().editorView ? "Ideas..." : w >= 74 ? "Generate..." : "Gen...", genOpen)) genOpen = !genOpen;
+  if (btn(id, Rect(x, y, w, h), p->S().editorView ? "Ideas..." : w >= 74 ? "Generate..." : "Gen...", genOpen && !melodyUtility)) {
+    genOpen = melodyUtility ? true : !genOpen;
+    melodyUtility = 0;
+  }
   if (ui.mouseIn(Rect(x, y, w, h))) hint = genOpen ? "Close the Generate panel" : "Generate: patterns and sounds from a genre (the Ptn / Snd locks keep a track's pattern / sound)";
   caption(x, x + w - 1, TB_CAP_Y, "Ideas");
 }
@@ -8125,6 +8210,7 @@ Rect App::genRect() const {
 }
 
 void App::drawGenerate() {
+  if (p->S().editorView && melodyUtility) { drawMelodyUtility(); return; }
   if (p->S().editorView) { drawMelodicGenerate(); return; }
   const Rect pr = genRect();
   const int px = pr.x, py = pr.y;
@@ -8227,6 +8313,23 @@ void App::drawGenerate() {
 }
 
 // the dice and back buttons in the pad bank's toolbar (classic: between the eraser and the gear)
+// Keep the pad actions together at every browser-column width.
+struct PadBarLayout {
+  int modeX, modeW, bankX, bankPitch, allW, clearX, diceX, backX, similarX, repeatX, gearX;
+  PadBarLayout(int left, int width) {
+    const bool compact = width < 360;
+    modeX = left + 2; modeW = compact ? 74 : 83;
+    bankX = modeX + modeW + (compact ? 3 : 5);
+    bankPitch = compact ? 14 : 17; allW = compact ? 18 : 20;
+    clearX = bankX + 4 * bankPitch + allW + (compact ? 4 : 14);
+    diceX = clearX + 22;
+    gearX = left + width - 22;
+    backX = diceX + 86 <= gearX ? diceX + 66 : -1;
+    similarX = backX >= 0 && diceX + 108 <= gearX ? diceX + 88 : -1;
+    repeatX = (similarX >= 0 ? similarX + 20 : backX >= 0 ? backX + 20 : diceX + 64) + 10;
+  }
+};
+
 void App::diceButtons(int x, int xBack, int xSim) {
   static const u32 idDice = HashId("pb.dice"), idMenu = HashId("pb.dicemenu");
   Rect dr(x, PB_TOOL_Y, 20, 20), br(xBack, PB_TOOL_Y, 20, 20);
@@ -8246,8 +8349,14 @@ void App::diceButtons(int x, int xBack, int xSim) {
   }
   if (dh && in.pressed[0]) { pressT = (float)NowSeconds(); dice(in.shift); in.pressed[0] = false; }
   if (dh && in.pressed[1]) {
-    static const char* items[10] = {"Dice the unlocked pads", "Dice the selected pad", "-", "Lock every pad", "Unlock every pad", "Dice type of the selected pad...", "-", "Back: undo the last roll", "-", "Build kit from current Library view"};
-    ui.openMenu(idMenu, in.mx, in.my, items, 10);
+    static const char* items[12] = {"Dice the unlocked pads", "Dice the selected pad", "-", "Lock every pad", "Unlock every pad", "Dice type of the selected pad...", "-", "Back: undo the last roll", "-", "Build kit from current Library view", "Similarity", "~"};
+    ui.openMenu(idMenu, in.mx, in.my, items, 12);
+    ui.menu.slider = settings.diceSimilar;
+  }
+  if (ui.menu.open && ui.menu.owner == idMenu && ui.menu.sliderMoved) {
+    settings.diceSimilar = ui.menu.slider;
+    ui.menu.sliderMoved = false;
+    settings.save();
   }
   int m = ui.menuResult(idMenu);
   if (m >= 0) {
@@ -8261,6 +8370,21 @@ void App::diceButtons(int x, int xBack, int xSim) {
     } else if (m == 5) diceTypeMenu(p->selPad, dr.x, dr.b() + 2);
     else if (m == 7) diceBack();
     else if (m == 9) buildLibraryKit();
+  }
+  // The face stays on one so the action is recognizable at a glance.
+  static DieRoll one{ -1, 1, 1 };
+  Rect single(x + 22, PB_TOOL_Y, 20, 20), kit(x + 44, PB_TOOL_Y, 20, 20);
+  if (btn(HashId("pb.diceSingle"), single, "", false, true, "Dice the selected pad")) {
+    dice(true);
+    pressT = (float)NowSeconds();
+  }
+  if (DiePic(cv, Rect(single.x + 1, single.y + 1, 18, 18), kDieBarPx, true, one, 1.f, ui.mouseIn(single), Col.icon)) animNext = true;
+  if (btn(HashId("pb.buildKit"), kit, "", false, true, "Build Kit from the current Library view")) buildLibraryKit();
+  {
+    const u32 c = Col.icon;
+    cv.frame(Rect(kit.x + 4, kit.y + 4, 12, 12), c);
+    for (int yy = 0; yy < 2; ++yy) for (int xx = 0; xx < 2; ++xx)
+      cv.fill(Rect(kit.x + 6 + xx * 5, kit.y + 6 + yy * 5, 3, 3), c);
   }
   if (showBack) {
     // back: a curved arrow
@@ -8336,6 +8460,7 @@ void App::drawPadBank() {
 
 void App::drawPadBankIn() {
   Engine& e = p->E();
+  const PadBarLayout bar(LX, LW);
   cv.fill(Rect(LX, PB_TOOL_Y - 3, LW, PADS_B - PB_TOOL_Y + 3), Col.bg);
   static const char* modes[6] = {"Normal", "Chromatic", "Velocity", "Engine M+S", "Sampler", "x0x"};
   static const char* modeNames[6] = {"Normal", "Chromatic", "Velocity", "Engine M+S", "Sampler", "x0x"};
@@ -8345,14 +8470,11 @@ void App::drawPadBankIn() {
     // 9.52: mode | A B C D All | eraser | Repeat 1/16 | (Full + level when there's room) ... gear
     // 9.58: the dice, its Back and the Similar knob are back beside the eraser, as before 9.52 (Back moves into the gear
     //   menu when it's narrow; the gear menu keeps the dice too)
-    const int GAP = 5, BANK_P = 17;
     const int x0 = LX + 2, avail = LW - 4;
-    const int banksW = 4 * BANK_P + 20;
-    const int modeW = 83;
-    const int diceW = 3 * 22;   // dice, Back, Similar
-    const int needRep = modeW + GAP + banksW + 14 + 20 + diceW + 12 + 42 + 2 + 30 + 6 + 20;
-    const int needFull = needRep + 6 + 34 + 2 + 20;
-    int tier = avail >= needFull ? 3 : avail >= needRep ? 2 : 1;
+    const int modeW = bar.modeW;
+    const int needRep = bar.repeatX + 42 + 2 + 30 + 6 - LX;
+    const int needFull = needRep + 6 + 34 + 2;
+    int tier = LW - 22 >= needFull ? 3 : LW - 22 >= needRep ? 2 : 1;
     static const u32 idMode = HashId("pb.mode");
     Rect mr(x0, PB_TOOL_Y, modeW, 20);
     bool mh = ui.mouseIn(mr);
@@ -8370,9 +8492,9 @@ void App::drawPadBankIn() {
     if (mh && in.pressed[0]) { ui.openMenu(idMode, mr.x, mr.b() + 1, modes, 6); ui.menu.checked = pm; }
     if (pmr < 0) pmr = ui.menuResult(idMode);
     static const char* bk[5] = {"A", "B", "C", "D", "All"};
-    int bx = mr.r() + GAP;
+    int bx = bar.bankX;
     for (int b = 0; b < 5; b++) {
-      Rect r(bx + b * BANK_P, PB_TOOL_Y, b < 4 ? BANK_P - 1 : 20, 20);
+      Rect r(bx + b * bar.bankPitch, PB_TOOL_Y, b < 4 ? bar.bankPitch - 1 : bar.allW, 20);
       bool on = b < 4 ? !padsAll && p->bank == b : padsAll, h = ui.mouseIn(r);
       GBox(cv, r, on ? Col.accent : (h ? MixColor(Col.infoBg, 0xFFFFFFFF, 0.06f) : Col.infoBg), Col.bg);
       cv.textBox(FONT_NORMAL, r, bk[b], on ? Col.onAccent : Col.icon, ALIGN_CENTER);
@@ -8381,7 +8503,7 @@ void App::drawPadBankIn() {
       bool bR = btnRemote(HashId("pb.bankr", b), r, b < 4 ? Str::fmt("Pad bank %s", bk[b]).c() : "Pad bank All", true);   // 9.53
       if (bR || (h && in.pressed[0])) { if (b < 4) { p->bank = b; padsAll = false; } else { padsAll = true; p->bank = p->selPad / 16; } }
     }
-    int tx0 = bx + banksW + 14;
+    int tx0 = bar.clearX;
     static const u32 idClear = HashId("pb.clear");
     Rect cr(tx0, PB_TOOL_Y, 20, 20);
     bool ch = ui.mouseIn(cr);
@@ -8392,11 +8514,10 @@ void App::drawPadBankIn() {
     if (btnRemote(HashId("pb.eraser"), cr, "Erase", true, padErase ? 1 : 0)) padErase = !padErase;
     holdButton(ch, &padErase, &eraseHold);   // 9.31 / 9.70: a click toggles it
     // 9.58: as in 9.37 - dice, Back and Similar whenever they fit before the gear (Back into the gear menu only when not)
-    if (avail >= modeW + GAP + banksW + 14 + 20 + diceW + 20) diceButtons(tx0 + 22, tx0 + 44, tx0 + 66);
-    else diceButtons(tx0 + 22, -1, tx0 + 44);
+    diceButtons(bar.diceX, bar.backX, bar.similarX);
     static const char* const kDivs[14] = {"1", "1T", "1/2", "1/2T", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64", "1/64T"};
     if (tier >= 2) {   // Repeat and its timing out in the open (and Full + its level when there's room)
-      int xx = tx0 + 20 + diceW + 12;
+      int xx = bar.repeatX;
       Rect rb(xx, PB_TOOL_Y, 42, 20);
       bool rh = ui.mouseIn(rb);
       GBox(cv, rb, p->padRepeat ? Col.accent : (rh ? MixColor(Col.infoBg, 0xFFFFFFFF, 0.06f) : Col.infoBg), Col.bg);
@@ -8473,9 +8594,9 @@ void App::drawPadBankIn() {
       if (ui.mouseIn(gr)) hint = "Pad bank options";
     }
   } else
-  pmr = dropdown(HashId("pb.mode"), Rect(LX, PB_TOOL_Y, 85, 20), modeNames[pm], modes, 6);
+  pmr = dropdown(HashId("pb.mode"), Rect(bar.modeX, PB_TOOL_Y, bar.modeW, 20), modeNames[pm], modes, 6);
   if (pmr >= 0) { p->padMode = pmr; firstFrame = true; }
-  if (!Col.hstyle && ui.mouseIn(Rect(LX, PB_TOOL_Y, 85, 20))) {
+  if (!Col.hstyle && ui.mouseIn(Rect(bar.modeX, PB_TOOL_Y, bar.modeW, 20))) {
     static const char* why[6] = {"Normal: each pad plays its sound", "Chromatic: the pads play the selected pad, a semitone apart",
                                  "Velocity: the pads play the selected pad at 16 velocities", "Engine M+S: mute and solo the 8 engines",
                                  "Sampler: record onto the selected pad", "x0x: the pads are the 16 steps of the selected pad's track"};
@@ -8484,16 +8605,16 @@ void App::drawPadBankIn() {
 
   static const char* banks[4] = {"A", "B", "C", "D"};
   for (int b = 0; b < 4 && !Col.hstyle; b++) {
-    Rect r(LX + 89 + b * 18, PB_TOOL_Y, 17, 20);
+    Rect r(bar.bankX + b * bar.bankPitch, PB_TOOL_Y, bar.bankPitch - 1, 20);
     btnSkipOnce = true;   // 10.19 (as designed)
     if (btn(HashId("pb.bank", b), r, banks[b], !padsAll && p->bank == b)) { p->bank = b; padsAll = false; }
   }
   if (!Col.hstyle) {
-  if (btn(HashId("pb.all"), Rect(LX + 161, PB_TOOL_Y, 22, 20), "All", padsAll, true, "All: the 64 pads at once")) { padsAll = true; p->bank = p->selPad / 16; }
+  if (btn(HashId("pb.all"), Rect(bar.bankX + 4 * bar.bankPitch, PB_TOOL_Y, bar.allW, 20), "All", padsAll, true, "All: the 64 pads at once")) { padsAll = true; p->bank = p->selPad / 16; }
   static const u32 idClear = HashId("pb.clear");
   bool canClear = e.pads[p->selPad].hasSound() || e.pads[p->selPad].percussion.modified() || PadMissing(e.pads[p->selPad]);
   {   // clear the pad: an eraser, like the classic
-    Rect cr(LX + 192, PB_TOOL_Y, 22, 20);
+    Rect cr(bar.clearX, PB_TOOL_Y, 20, 20);
     bool ch = ui.mouseIn(cr);
     cv.rrect(cr, 2, ch && canClear ? Col.raisedHi : Col.raised);
     u32 c = canClear ? Col.icon : MixColor(Col.icon, Col.raised, 0.55f);
@@ -8509,8 +8630,8 @@ void App::drawPadBankIn() {
       p->setStatus("Pad cleared");
     }
   }
-  if (canClear && ui.mouseIn(Rect(LX + 192, PB_TOOL_Y, 22, 20))) hint = "Clear the selected pad";
-  diceButtons(LX + 220, LX + 242, LX + 264);
+  if (canClear && ui.mouseIn(Rect(bar.clearX, PB_TOOL_Y, 20, 20))) hint = "Clear the selected pad";
+  diceButtons(bar.diceX, bar.backX, bar.similarX);
   if (iconBtn(HashId("pb.gear"), Rect(LX + LW - 22, PB_TOOL_Y, 22, 20), ICON_GEAR, false, true)) padGearMenu(LX + LW - 22, PB_TOOL_Y + 21);
   if (ui.mouseIn(Rect(LX + LW - 22, PB_TOOL_Y, 22, 20))) hint = "Pad bank options";
   }
@@ -8649,9 +8770,11 @@ void App::drawPadBankIn() {
     if (pd.p.pcol) cv.fill(Rect(r.x + (r.w - 30) / 2 + 6, r.y + 4, 30, 5), LabelColour(pd.p.pcol));   // 9.25: colour label (9.74: as designed)
     if (h && in.pressed[0] && drag == DRAG_NONE && in.alt) {   // 9.25: ALT-click selects without playing
       p->selPad = pad;
+      waveFollowPending = true;
       if (padsAll) p->bank = pad / 16;
     } else if (h && in.pressed[0] && drag == DRAG_NONE) {   // (9.27: in Erase mode the held pad's events are erased as playback passes them)
       p->selPad = pad;
+      waveFollowPending = true;
       if (padsAll) p->bank = pad / 16;   // the grid follows
       e.post(MSG_TRIGGER, pad, p->fullLevel ? Clamp((int)lroundf(p->fullLevelVel * 127), 1, 127) : PadClickVel(r, in.mx, in.my, settings.yVelPads));
       drag = DRAG_PAD;
@@ -13006,6 +13129,7 @@ void App::drawGrid() {
       if (in.pressed[0] && !in.pressed[1] && hit) {
         const int event = OnEvent(P, pad, mouseStep, L);
         p->selPad = pad;
+        waveFollowPending = true;
         p->bank = pad / 16;
         if (event >= 0) {
           const int force = P.gv(LANE_FORCE, pad, event);
@@ -13533,6 +13657,7 @@ void App::shufflePattern(bool original) {
 // horizontal scroll and zoom; Heist's status messages show here for a moment
 #include "app_melody.inc"
 #include "app_ideas.inc"
+#include "app_rhythm.inc"
 
 void App::drawFooter() {
   Rect r(RX, NAV_Y, RR - RX, 14);
@@ -14458,6 +14583,29 @@ static void EnvHandle(Canvas& cv, float x, float y, u32 ring) {
   cv.circle(x, y, 3.2f, 0xFF000000);
 }
 
+static double WaveRegionStart(double width, const PadParams& params) {
+  width = Clamp(width, 0.0002, 1.0);
+  const double start = Clamp((double)Min(params.start, params.end), 0.0, 1.0);
+  const double end = Clamp((double)Max(params.start, params.end), 0.0, 1.0);
+  const double a = end - start <= width * 0.8 ? (start + end - width) * 0.5 : start - width * 0.1;
+  return Clamp(a, 0.0, 1.0 - width);
+}
+
+// Keep the selected slice visible at the current zoom, as in Heist Lab.
+void App::syncWavePad(Sample* sample, const PadParams& params) {
+  if (!waveFollowPending) return;
+  waveFollowPending = false;
+  if (!sample) return;
+  const double width = Clamp(viewB - viewA, 0.0002, 1.0);
+  waveSerial = sample->serial;
+  zoomT0 = -1;
+  zoomNow = false;
+  if (width >= 1.0) { viewA = 0; viewB = 1; return; }
+  viewA = WaveRegionStart(width, params);
+  viewB = viewA + width;
+  autoZoom = 0;
+}
+
 // 9.68: glide the waveform view to a new range (picked zoom mode, - / +, a new sound); drags and the wheel move it at once
 void App::zoomTo(double a, double b, bool ease) {
   double vm = Max(1.0, viewMaxPrev);
@@ -14567,6 +14715,7 @@ void App::drawWaveMain() {
   PadParams& pp = pd.layerP(cl);
   Sample* s = pd.layerSample(cl);
   const Str& lmiss = pd.layerMissing(cl);
+  syncWavePad(s, pp);
   const u32 frameC = Col.panel2, line4 = Col.raised;
   // 9.35: g = how much the divider made it taller (the top goes up; the overview at the bottom stays)
   const int g = gWaveG - SOUND_HEADER_H, l0 = 485 - g, LH = (114 + g) / 2, l1 = l0 + LH + 1, LH1 = 115 + g - LH - 1;
@@ -15140,6 +15289,8 @@ void App::drawWaveMain() {
         double minW = Max(16.0 / Max(1, s->frames), 1e-6);
         double nw = Clamp(w * pow(2.0, -(double)in.scrollY()), minW, vm);
         double na = Clamp(at - fx * nw, 0.0, vm - nw);
+        const double start = Min(pp.start, pp.end);
+        if (nw < w && (start < na || start > na + nw)) na = WaveRegionStart(nw, pp);
         zoomTo(na, na + nw);
       } else {
         double sc = in.scrollX() != 0 ? in.scrollX() : -in.scrollY();
@@ -15268,7 +15419,7 @@ void App::drawWaveMain() {
     else if (s) {   // zoom out / in about the middle of the view
       double c2 = (zoomT0 >= 0 ? (zoomToA + zoomToB) : (viewA + viewB)) / 2, w = (zoomT0 >= 0 ? zoomToB - zoomToA : viewB - viewA) * (k == 7 ? 0.5 : 2.0);
       w = Clamp(w, 0.0002, Max(1.0, viewMaxPrev));
-      double na = Clamp(c2 - w / 2, 0.0, Max(1.0, viewMaxPrev) - w);
+      double na = k == 7 ? WaveRegionStart(w, pp) : Clamp(c2 - w / 2, 0.0, Max(1.0, viewMaxPrev) - w);
       zoomTo(na, na + w);
       if (autoZoom == 1) autoZoom = 0;
     }
@@ -15283,6 +15434,7 @@ void App::drawWave(Rect r) {
   PadParams& pp = pd.layerP(cl);
   Sample* s = pd.layerSample(cl);
   const Str& lmiss = pd.layerMissing(cl);
+  syncWavePad(s, pp);
   Rect ruler(r.x, r.y, r.w, WAVE_Y - RULER_Y);
   cv.fill(ruler, Col.rulerBg);
   Rect wr(r.x, WAVE_Y, r.w, WAVE_B - WAVE_Y);
@@ -15504,7 +15656,7 @@ void App::drawWave(Rect r) {
     if (h && in.pressed[0]) {
       double c = (viewA + viewB) / 2, w = (viewB - viewA) * (k ? 0.5 : 2.0);
       w = Clamp(w, 0.0005, 1.0);
-      viewA = Clamp(c - w / 2, 0.0, 1.0 - w);
+      viewA = k ? WaveRegionStart(w, pp) : Clamp(c - w / 2, 0.0, 1.0 - w);
       viewB = viewA + w;
       if (autoZoom == 1) autoZoom = 0;
     }
@@ -16209,8 +16361,9 @@ void App::openSlicer(const char* path, bool manualExtract) {
       else if (!strncmp(t, "uselayers ", 10)) sl.useLayers = atoi(t + 10) != 0;   // 10.33
       else if (!strncmp(t, "type0 ", 6)) sl.type0 = (signed char)Clamp(atoi(t + 6), -1, 4);
       else if (!strncmp(t, "mark ", 5)) {
-        int pos = 0, lk = 0, ty = -1;
-        if (sscanf(t + 5, "%d %d %d", &pos, &lk, &ty) >= 2) sl.marks.push({pos, lk != 0, (signed char)Clamp(ty, -1, 4)});
+        int pos = 0, lk = 0, ty = -1, anchor = -1;
+        if (sscanf(t + 5, "%d %d %d %d", &pos, &lk, &ty, &anchor) >= 2)
+          sl.marks.push({pos, lk != 0, (signed char)Clamp(ty, -1, 4), anchor});
       }
       const char* nl = strchr(t, '\n');
       if (!nl) break;
@@ -16257,7 +16410,7 @@ void App::closeSlicer(bool done) {
                      sl.transient ? 0 : 1, sl.sens, sl.divisions, sl.bpm, sl.bars, sl.beats, sl.autoTempo ? 1 : 0, sl.classify ? 1 : 0, sl.type0, sl.useLayers ? 1 : 0);
     if (sl.smoothingMs != 0) t += Str::fmt("smooth %g\n", sl.smoothingMs).c();
     if (sl.zeroCrossing) t += "zerocross 1\n";
-    for (int i = 0; i < sl.marks.n; i++) t += Str::fmt("mark %d %d %d\n", sl.marks[i].pos, sl.marks[i].locked ? 1 : 0, sl.marks[i].type).c();
+    for (int i = 0; i < sl.marks.n; i++) t += Str::fmt("mark %d %d %d %d\n", sl.marks[i].pos, sl.marks[i].locked ? 1 : 0, sl.marks[i].type, sl.marks[i].timingAnchor).c();
     WriteWholeFile(SliceInfoPath(sl.path.c()).c(), t.c(), t.len);
   } else if (sl.changed) {
     undoCheck();   // (the session's own last change as a step - dropped with the rest below)
@@ -16338,7 +16491,11 @@ void App::slicerDetect() {
   int nearF = (int)(0.005 * sl.s->rate);
   for (int i = 1; i < n; i++) {
     bool clash = false;
-    for (int k = 0; k < keep.n && !clash; k++) clash = abs(keep[k].pos - pts[i]) < nearF;
+    for (int k = 0; k < keep.n && !clash; k++) {
+      // A moved, locked grid slice still owns its original division.
+      const int gridPos = !sl.transient && keep[k].timingAnchor >= 0 ? keep[k].timingAnchor : keep[k].pos;
+      clash = abs(keep[k].pos - pts[i]) < nearF || abs(gridPos - pts[i]) < nearF;
+    }
     const int snapped = slicerSnapFrame(pts[i], sl.a + 1, sl.b - 1);
     for (int k = 0; k < keep.n && !clash; ++k) clash = abs(keep[k].pos - snapped) < Max(1, nearF);
     if (!clash) keep.push({snapped, false});
@@ -16611,7 +16768,11 @@ void App::slicerExtract(bool audio, bool pattern, bool rebuild) {
   for (int k = 0; k < Min(n, 512); k++) {
     int a, b;
     slicerSlice(k, &a, &b);
-    double x = (a - sl.a) / framesPerStep;
+    // Quantized triggers retain the boundary's original grid assignment when it is dragged.
+    // The sample start/end still use the edited positions.
+    int timing = settings.quantizeLoops && k > 0 && sl.marks[k - 1].timingAnchor >= 0
+                   ? sl.marks[k - 1].timingAnchor : a;
+    double x = ((settings.quantizeLoops ? timing : a) - sl.a) / framesPerStep;
     int step = (int)lround(x);
     if (step == pLen) step--;   // 10.73: a slice in the loop's last half step is on the last step, late (it was left out)
     int sh = settings.quantizeLoops ? 0 : (int)floor((x - step) * 100 + 1e-6);
@@ -16910,11 +17071,13 @@ void App::drawSlicer() {
     if (sl.zeroCrossing) {
       // Preserve locked points and slice ordering while snapping the others.
       for (int i = 0; i < sl.marks.n; ++i) if (!sl.marks[i].locked) {
+        if (sl.marks[i].timingAnchor < 0) sl.marks[i].timingAnchor = sl.marks[i].pos;
         const int lo = i ? sl.marks[i - 1].pos + 32 : sl.a + 1;
         const int hi = i + 1 < sl.marks.n ? sl.marks[i + 1].pos - 32 : sl.b - 1;
         if (hi >= lo) sl.marks[i].pos = slicerSnapFrame(sl.marks[i].pos, lo, hi);
       }
-      sl.patDirty = true;
+      if (settings.quantizeLoops) sl.audioDirty = true;
+      else sl.patDirty = true;
     }
   }
   caption(zero.x, zero.r(), 99, "Zero cross");
@@ -17296,9 +17459,12 @@ void App::drawSlicer() {
     if (in.down[0] && sl.dragMark >= 0 && sl.dragMark < sl.marks.n) {
       int lo = sl.dragMark > 0 ? sl.marks[sl.dragMark - 1].pos + 32 : sl.a + 32;
       int hi = sl.dragMark < sl.marks.n - 1 ? sl.marks[sl.dragMark + 1].pos - 32 : sl.b - 32;
+      if (sl.marks[sl.dragMark].timingAnchor < 0)
+        sl.marks[sl.dragMark].timingAnchor = sl.marks[sl.dragMark].pos;
       sl.marks[sl.dragMark].pos = slicerSnapFrame((int)F(in.mx), lo, Max(lo, hi));
       sl.marks[sl.dragMark].locked = true;
-      sl.patDirty = true;
+      if (settings.quantizeLoops) sl.audioDirty = true;
+      else sl.patDirty = true;
     } else { ui.active = 0; sl.dragMark = -1; }
   }
   if (inWave && in.pressed[1]) {
@@ -17452,6 +17618,10 @@ void App::drawSlicer() {
     }
   }
   if (detectNow) { slicerDetect(); sl.patDirty = true; }
+  if (sl.audioDirty) {
+    sl.audioDirty = false;
+    if (slicerAutoLoad() && !sl.patDirty) slicerExtract(true, false);
+  }
   if (sl.patDirty) {
     sl.patDirty = false;
     if (slicerAutoLoad()) slicerExtract(true, true);
@@ -17505,6 +17675,14 @@ void App::drawSlicer() {
     }
     if (ui.mouseIn(resetGrid)) hint = "Restore equal divisions across the current region, replacing all slice markers";
   }
+  const Rect quantize(SL_X + 215, 789 + slDy, 108, 18);
+  if (btn(HashId("sl.quantize"), quantize, "Quantize pattern", settings.quantizeLoops)) {
+    settings.quantizeLoops = !settings.quantizeLoops;
+    settings.save();
+    sl.patDirty = true;
+  }
+  if (ui.mouseIn(quantize))
+    hint = "Keep slice triggers on the grid with zero Shift. Moving a slice changes its audio boundary only.";
   const Rect rebuild(SL_X, 789 + slDy, 116, 18);
   if (btn(HashId("sl.rebuildPattern"), rebuild, "Rebuild Pattern", false, !current.locked)) {
     undoCheck();
@@ -17520,7 +17698,7 @@ void App::drawSlicer() {
     if (*q == '\n') help.append(",  ");   // 10.33: (a two-line tip on one line)
     else help.append(q, 1);
   }
-  cv.textBox(FONT_SMALL, Rect(SL_X + 124, 789 + slDy, Max(50, SL_W - 124 - (sl.manualExtract ? 237 : 140)), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
+  cv.textBox(FONT_SMALL, Rect(SL_X + 330, 789 + slDy, Max(50, SL_W - 330 - (sl.manualExtract ? 237 : 140)), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
   Rect cnr(slR - 125, 789 + slDy, 60, 18), dnr(slR - 60, 789 + slDy, 60, 18);
   if (sl.manualExtract) {
     Rect revert(slR - 222, 789 + slDy, 92, 18);
@@ -22655,6 +22833,7 @@ void App::drawPadModes(int mode) {
     int k = base + s;   // the pad this button sits on
     if (h && in.pressed[0] && in.alt) {   // 9.25: in the real-time modes, ALT-click selects the pad under it
       p->selPad = k;
+      waveFollowPending = true;
       if (all) p->bank = k / 16;
       sel = p->selPad;
       in.pressed[0] = false;

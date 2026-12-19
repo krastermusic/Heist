@@ -288,6 +288,7 @@ Use Auto select to follow the selected mapping. Edit Min and Max or invert the r
 # MIDI output
 Enable Send Note or Send CC in Mapping for the corresponding output. Route the plug-in's MIDI output in a host that supports it. In Live, use VST3 for MIDI output. Each engine can use a separate MIDI channel on the same bus.
 # Default note layout
+In the transport gear menu, open MIDI input routing. Channel Assigned preserves the channel layout below. Selected Engine sends notes from any channel to the selected engine. Channel-specific scene and pad-group shortcuts then become available again by switching back to Channel Assigned. The routing choice is saved with the session.
 Pads initially start at MIDI note 36 and continue upward. Engines 1–8 receive on MIDI channels 1–8. Channel 9 addresses the selected engine. Channel 10 addresses the first 16 pads of each engine in successive groups of 16 notes. Channel 11 triggers scenes. The selected-engine alias is also available on channel 16, with a scene-note exception.
 # Pattern selection
 On an engine's MIDI channel, notes 12–35 select patterns 1–24. When MIDI Keys is enabled, pitched note input is handled by the melodic input mode. Check the mode before using the pattern-selection notes.

@@ -1,3 +1,39 @@
+11.28.65 (macOS, local)
+- Assign closed and open hats to Engine group 1 when building a kit.
+- Add 30 Aftershock factory presets in each of the eight categories.
+
+11.28.64 (macOS, local)
+- Build Kit fills empty pads first, avoids repeating current sounds and uses compatible Library alternatives when available.
+
+11.28.63 (macOS, local)
+- Add a prominent master gain knob beside the stereo meters and limiter, to the right of the engines.
+
+11.28.62 (macOS, local)
+- Move the complete master output panel to the right of the engine selectors.
+
+11.28.61 (macOS, local)
+- Add a master output panel with linked gain, stereo metering and an optional -1 dBFS sample-peak limiter.
+- Show engine levels on their selectors and add linked compact engine faders, retaining Pattern Power, mute and solo.
+
+11.28.60 (macOS, local)
+- Add dedicated Single Dice and Build Kit buttons beside Dice All in the pad toolbar.
+- Keep dice similarity accessible from the Dice context menu on narrow layouts.
+
+11.28.59 (macOS, local)
+- Extract Bass from the current chord pattern, choosing chord root or lowest voiced note and an octave offset. Send to a chosen engine or copy to the pattern buffer.
+- Add independent, reversible pattern rhythm controls for Melody and Chord, with step lengths, ties, rate, sequential and retrigger modes, rhythm copying and rendering.
+
+11.28.58 (macOS, local)
+- Add MIDI Input Routing with Channel Assigned and Selected Engine modes.
+- Preserve note-off destinations when switching engines while holding keys.
+
+11.28.57 (macOS, local)
+- Restore Heist Lab's waveform follow behavior when clicking pads.
+- Focus zoom-in on the selected pad's sample region.
+
+11.28.56 (macOS, local)
+- Add Quantize Pattern to the slicer, keeping grid triggers independent of moved slice boundaries.
+
 11.28.55 (macOS)
 - Serialize state restoration across AUv2, VST3 and CLAP. Wait for the current
   audio block to finish before changing shared engine resources.

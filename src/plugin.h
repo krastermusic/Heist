@@ -40,7 +40,7 @@ struct StateWriterMutex {
 #define PLUG_VENDOR "Heist"
 #define HEIST_VER_MAJOR 11
 #define HEIST_VER_MINOR 28
-#define HEIST_MAC_BUILD 55
+#define HEIST_MAC_BUILD 65
 #define HEIST_STRINGIFY_DETAIL(x) #x
 #define HEIST_STRINGIFY(x) HEIST_STRINGIFY_DETAIL(x)
 #define HEIST_BASE_VERSION HEIST_STRINGIFY(HEIST_VER_MAJOR) "." HEIST_STRINGIFY(HEIST_VER_MINOR)
@@ -317,6 +317,8 @@ struct Plugin {
   void liveRelease(int e, int n, long long when);
   void liveClear();                  // (audio thread)
   u8 keyboardAliasEngine[2][128] = {};  // engine + 1 for held keyboard notes on channels 9 and 16
+  u8 selectedInputOwner[16][128] = {};  // engine + 1 at note-on, so note-offs survive engine changes
+  int midiSelectedEngine = 0;           // 0: channel assigned, 1: notes from any channel play the selected engine
   struct KeyboardArpRun {
     u8 held[128] = {};
     struct PatternTone {
@@ -567,6 +569,7 @@ struct Plugin {
   // the editor and uses the last available snapshot if a publish is in flight.
   int melodyExchange = 0, melodyPublished = 0;
   bool melodyPending[kEngines][Sequencer::kPatterns] = {};
+  unsigned long long melodyRhythmHash[kEngines][Sequencer::kPatterns] = {};
   Melody melodyStaged[kEngines][Sequencer::kPatterns] = {};
   Melody melodyAudio[kEngines][Sequencer::kPatterns] = {};
   int melodyPlayPattern[kEngines] = {-1,-1,-1,-1,-1,-1,-1,-1};

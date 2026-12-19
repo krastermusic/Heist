@@ -752,3 +752,91 @@ MelodyRoot DetectMelodyRoot(const char* path, const Sample* sample) {
   }
   return result;
 }
+
+int ExtractBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest, int octaves, int end) {
+  int n = 0;
+  for (int i = 0; i < lane.count; ++i) {
+    const auto& chord = lane.events[i];
+    if (!chord.tones || chord.start < 0 || chord.start >= end) continue;
+    if (n >= capacity) return -1;
+    int pitch = chord.pitch;
+    if (lowest) pitch += *std::min_element(chord.intervals, chord.intervals + chord.tones);
+    pitch -= 12 * Clamp(octaves, 0, 3);
+    while (pitch < 0) pitch += 12;
+    while (pitch > 127) pitch -= 12;
+    MelodyEvent note = {};
+    note.start = chord.start;
+    note.length = Min(chord.length, end - chord.start);
+    note.pitch = (u8)pitch;
+    note.velocity = chord.velocity; note.probability = chord.probability; note.gate = chord.gate;
+    memcpy(note.edits, chord.edits, sizeof note.edits);
+    memcpy(note.synthEdits, chord.synthEdits, sizeof note.synthEdits);
+    int at = n;
+    while (at > 0 && out[at - 1].start > note.start) { out[at] = out[at - 1]; --at; }
+    out[at] = note;
+    ++n;
+  }
+  return n;
+}
+
+bool ApplyMelodyRhythm(Melody& lane, int kind, int end) {
+  kind = Clamp(kind, 0, 1);
+  const auto rhythm = lane.rhythm[kind];
+  if (!rhythm.enabled) return true;
+  const int rate = Clamp(rhythm.rate, 1, kMelodyMaxTicks);
+  const int steps = Clamp(rhythm.count, 1, kRhythmSteps);
+  int order[kMelodyEvents], count = 0;
+  Melody result = lane;
+  result.count = 0;
+  result.rhythm[kind].enabled = 0;
+  for (int i = 0; i < lane.count; ++i) {
+    const auto& e = lane.events[i];
+    if (bool(e.tones) != bool(kind) || e.locked) {
+      if (!result.add(e)) return false;
+      continue;
+    }
+    int at = count;
+    while (at > 0 && lane.events[order[at - 1]].start > e.start) { order[at] = order[at - 1]; --at; }
+    order[at] = i; ++count;
+  }
+  if (!count) { lane = result; return true; }
+  int group[kMelodyEvents], groups = 0;
+  for (int i = 0; i < count; ++i)
+    if (!i || lane.events[order[i]].start != lane.events[order[i - 1]].start) group[groups++] = i;
+  int pulse = 0;
+  for (int t = 0, step = 0; t < end; t += rate, step = (step + 1) % steps) {
+    const auto& s = rhythm.steps[step];
+    if (!s.enabled) continue;
+    // A tied step continues the preceding enabled step across its boundary.
+    const int prev = (step + steps - 1) % steps;
+    if (t && rhythm.steps[prev].enabled && rhythm.steps[prev].tie) continue;
+    int span = 1;
+    while (span < steps) {
+      const auto& a = rhythm.steps[(step + span - 1) % steps];
+      const auto& b = rhythm.steps[(step + span) % steps];
+      if (!a.tie || !b.enabled) break;
+      ++span;
+    }
+    int groupIndex = pulse % groups;
+    if (rhythm.mode != 0) {
+      groupIndex = -1;
+      for (int g = 0; g < groups; ++g)
+        if (lane.events[order[group[g]]].start <= t) groupIndex = g;
+    }
+    ++pulse;
+    if (groupIndex < 0) continue;
+    const int first = group[groupIndex];
+    const int last = groupIndex + 1 < groups ? group[groupIndex + 1] : count;
+    const int length = span == steps && rhythm.steps[(step + span - 1) % steps].tie
+      ? end - t
+      : Min(end - t, (span - 1) * rate + Max(1, rate * Clamp(int(rhythm.steps[(step + span - 1) % steps].length), 1, 100) / 100));
+    for (int j = first; j < last; ++j) {
+      auto e = lane.events[order[j]];
+      e.id = 0; e.start = t; e.length = Max(1, length); e.gate = 100; e.tied = 0;
+      e.hasExpandedNotes = e.expandedNote = false;
+      if (!result.add(e)) return false;
+    }
+  }
+  lane = result;
+  return true;
+}

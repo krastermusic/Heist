@@ -18,6 +18,8 @@ struct Mixer {
   static const int kEngines = 8;
   GlobalChan ech[kEngines], aux[kAuxes], master;   // engine channels, auxes, master
   float* scratch = nullptr;    // 4 x kMixChunk
+  int limiterOn = 0, limiterReduction = 0; // atomic switch and peak reduction in hundredths of a dB
+  float limiterGain = 1.f, limiterRelease = 0.9995f;
   float* tmp = nullptr;        // 2 x kMixChunk
   void init();
   void shutdown();

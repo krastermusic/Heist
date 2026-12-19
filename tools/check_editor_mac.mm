@@ -1101,8 +1101,108 @@ static void checkRecording(const char* wave) {
   fprintf(stderr, "MIDI Keys, single-key chord capture, polyphonic chord playback, quantize divisions and internal/host count-in passed\n");
 }
 
+static void checkMidiInputRouting(const char* wave) {
+  auto* p = new Plugin();
+  p->init(false);
+  p->setRate(48000);
+  float audio[2][256] = {};
+  float* out[64] = {audio[0], audio[1]};
+  p->engs[2].pads[0].p.note = 60;
+  p->engs[0].pads[0].p.note = 60;
+  p->selectEngine(2);
+  AtomicStore(&p->midiSelectedEngine, 1);
+  p->midiIn(0, 0x99, 60, 100);  // channel 10 normally addresses grouped pads
+  p->processBlock(nullptr, out, 256);
+  assert(p->engs[2].heldVel[0] && !p->engs[0].heldVel[0]);
+  p->selectEngine(3);
+  p->midiIn(0, 0x89, 60, 0);
+  p->processBlock(nullptr, out, 256);
+  assert(!p->engs[2].heldVel[0]);
+  const Str state = p->save();
+  AtomicStore(&p->midiSelectedEngine, 0);
+  assert(p->load(state.c()) && AtomicLoad(&p->midiSelectedEngine) == 1);
+  AtomicStore(&p->midiSelectedEngine, 0);
+  p->midiIn(0, 0x90, 60, 100);
+  p->processBlock(nullptr, out, 256);
+  assert(p->engs[0].heldVel[0]);
+  p->midiIn(0, 0x80, 60, 0);
+  p->processBlock(nullptr, out, 256);
+  // A melodic import binds its source and MIDI Keys per engine and pattern.
+  for (int engine : {0, 2}) {
+    assert(p->loadPadFileTo(engine, 32, wave, 0));
+    p->engs[engine].pads[32].layerP(0).mode = MODE_GATE;
+    auto& lane = p->seqs[engine].pats[0].melody;
+    lane.source = 32; lane.root = 60;
+    p->setKeyboardPitch(engine, 61);
+  }
+  p->publishMelodies();
+  AtomicStore(&p->midiSelectedEngine, 1);
+  p->selectEngine(2);
+  p->midiIn(0, 0x90, 67, 100);  // host always sends channel 1
+  p->processBlock(nullptr, out, 256);
+  auto hasKey = [&](int engine) {
+    for (const auto& voice : p->engs[engine].voices)
+      if (voice.active && voice.eRelT < 0 && voice.pad == 32 && voice.key == Engine::kKeyboardKey + 67) return true;
+    return false;
+  };
+  assert(hasKey(2) && !hasKey(0));
+  p->selectEngine(0);
+  p->midiIn(0, 0x80, 67, 0);
+  p->processBlock(nullptr, out, 256);
+  assert(!hasKey(2));
+  p->midiIn(0, 0x90, 67, 100);
+  p->processBlock(nullptr, out, 256);
+  assert(hasKey(0) && !hasKey(2));
+  p->midiIn(0, 0x80, 67, 0);
+  p->processBlock(nullptr, out, 256);
+  {
+    auto& lane = p->seqs[2].pats[0].melody;
+    auto& rhythm = lane.rhythm[0];
+    rhythm = {};
+    rhythm.initialized = rhythm.enabled = 1;
+    rhythm.rate = 480; rhythm.count = 3; rhythm.mode = 0;
+    rhythm.steps[0] = {1, 42, 1};
+    rhythm.steps[1] = {1, 65, 0};
+    rhythm.steps[2] = {0, 30, 0};
+    MelodyEvent note = {};
+    note.start = 0; note.length = 960; note.pitch = 60;
+    note.velocity = 100; note.probability = 100; note.gate = 100;
+    assert(lane.add(note));
+    const Str savedRhythm = p->save();
+    assert(strstr(savedRhythm.c(), "mrhy 0 0 1 0 480 3"));
+    rhythm = {};
+    assert(p->load(savedRhythm.c()));
+    const auto& restored = p->seqs[2].pats[0].melody.rhythm[0];
+    assert(restored.enabled && restored.rate == 480 && restored.count == 3 && !restored.mode);
+    assert(restored.steps[0].enabled && restored.steps[0].length == 42 && restored.steps[0].tie);
+    assert(restored.steps[2].length == 30 && !restored.steps[2].enabled);
+    p->publishMelodies();
+    p->processBlock(nullptr, out, 256);
+    assert(p->seqs[2].pats[0].melody.count == 1 && p->melodyAudio[2][0].count > 1);
+  }
+  delete p;
+  fprintf(stderr, "MIDI input routing, held note release and state recall passed\n");
+}
+
 int main(int argc, char** argv) {
   assert(argc == 2);
+  {
+    Mixer mix;
+    mix.init();
+    auto* bus = (MixBus*)calloc(1, sizeof(MixBus));
+    float l[32] = {}, r[32] = {};
+    float* out[] = {l, r};
+    for (int i = 0; i < 32; ++i) { bus->master[0][i] = 2.f; bus->master[1][i] = 1.f; }
+    mix.process(*bus, 32, out, 2, 0, 120);
+    assert(fabsf(l[0] - 2.f) < .001f);
+    mix.limiterOn = 1;
+    mix.process(*bus, 32, out, 2, 0, 120);
+    assert(l[0] <= .8913f && fabsf(l[0] - 2.f * r[0]) < .001f);
+    assert(mix.limiterReduction > 0);
+    free(bus);
+    mix.shutdown();
+    fprintf(stderr, "Master sample-peak limiter ceiling, stereo link and bypass passed\n");
+  }
   {
     Sample sample;
     sample.frames = 40;
@@ -1122,10 +1222,18 @@ int main(int argc, char** argv) {
   checkDupe();
   checkRootDetection();
   checkRecording(argv[1]);
+  checkMidiInputRouting(argv[1]);
   @autoreleasepool {
     [NSApplication sharedApplication];
     auto* p = new Plugin();
     p->init();
+    {
+      AtomicStore(&p->mix.limiterOn, 1);
+      const Str state = p->save();
+      AtomicStore(&p->mix.limiterOn, 0);
+      assert(p->load(state.c()) && AtomicLoad(&p->mix.limiterOn) == 1);
+      AtomicStore(&p->mix.limiterOn, 0);
+    }
     auto* e = static_cast<MacEditor*>(p->editor);
     auto window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1600, 1000)
                                               styleMask:NSWindowStyleMaskBorderless
@@ -1140,6 +1248,12 @@ int main(int argc, char** argv) {
       a.in.any = true;
       e->idle();
     };
+    a.ui.menu.resultOwner = HashId("tr.gear"); a.ui.menu.result = 51;
+    move(800, 170);
+    assert(AtomicLoad(&p->midiSelectedEngine) == 1);
+    a.ui.menu.resultOwner = HashId("tr.gear"); a.ui.menu.result = 50;
+    move(800, 170);
+    assert(AtomicLoad(&p->midiSelectedEngine) == 0);
     auto key = [&](NSString* c, bool shift = false) {
       auto ev = [NSEvent keyEventWithType:NSEventTypeKeyDown
                                  location:NSZeroPoint
@@ -1488,6 +1602,38 @@ int main(int argc, char** argv) {
     const auto smoothed = p->save();
     assert(strstr(smoothed.c(), "slfade=7.5"));
 
+    // Grid quantization keeps the trigger fixed when the slice boundary moves.
+    const bool oldQuantize = a.settings.quantizeLoops;
+    a.settings.quantizeLoops = true;
+    sl.transient = false;
+    sl.useLayers = false;
+    sl.bars = 1; sl.beats = 0;
+    sl.marks.clear();
+    const int span = sl.b - sl.a;
+    const int original = sl.a + span / 4;
+    sl.marks.push({original, true});
+    a.slicerExtract(false, true);
+    assert(sliced.vel[1][4] && sliced.get(LANE_SHIFT, 1, 4) == 0);
+    sl.marks[0].timingAnchor = original;
+    sl.marks[0].pos = sl.a + span / 5;
+    a.slicerExtract(false, true);
+    assert(sliced.vel[1][4] && !sliced.vel[1][3] && sliced.get(LANE_SHIFT, 1, 4) == 0);
+    a.settings.quantizeLoops = false;
+    a.slicerExtract(false, true);
+    assert(sliced.vel[1][3] && !sliced.vel[1][4]);
+    a.settings.quantizeLoops = oldQuantize;
+
+    // Explicit pad selection follows the slice while preserving the waveform zoom.
+    PadParams focus = p->E().pads[0].p;
+    focus.start = 0.70f; focus.end = 0.74f;
+    a.viewA = 0.10; a.viewB = 0.20; a.waveFollowPending = true;
+    a.syncWavePad(sl.s, focus);
+    assert(!a.waveFollowPending && a.waveSerial == sl.s->serial);
+    assert(fabs((a.viewB - a.viewA) - 0.10) < 1e-6 && a.viewA < 0.70 && a.viewB > 0.74);
+    const double heldView = a.viewA;
+    a.syncWavePad(sl.s, focus);
+    assert(a.viewA == heldView);  // no follow without an explicit click
+
     a.closeSlicer(false);
     assert(!sl.open && p->S().pats[0].vel[0][0] == 77);
     fprintf(stderr, "Reslice source, explicit extraction, marker revert and Cancel passed\n");
@@ -1703,6 +1849,27 @@ int main(int argc, char** argv) {
       assert(lane.generation.densityVariation > 0);
       const Str state = p->saveEngineText(p->cur, false);
       assert(strstr(state.c(), "mgenx ") && strstr(state.c(), "mci ") && strstr(state.c(), "mcb "));
+      {
+        const int from = p->cur, to = (from + 1) % Plugin::kEngines;
+        auto& dstSeq = p->seqs[to];
+        auto& dst = dstSeq.pats[dstSeq.current].melody;
+        const Melody oldDst = dst;
+        const int oldView = dstSeq.editorView;
+        lane = {};
+        MelodyEvent chord = {};
+        chord.start = 0; chord.length = 960; chord.pitch = 60;
+        chord.velocity = 100; chord.probability = 100; chord.gate = 100;
+        chord.tones = 3; chord.intervals[0] = 0; chord.intervals[1] = 4; chord.intervals[2] = 7;
+        assert(lane.add(chord));
+        p->S().editorView = 2;
+        a.genOpen = true; a.melodyUtility = 2; a.bassTarget = to; a.bassPad = 0;
+        move(800, 170);
+        const Rect bass = a.genRect();
+        click(bass.r() - 90, bass.y + 290);
+        assert(p->cur == to && dst.count == oldDst.count + 1);
+        assert(dst.events[dst.count - 1].pitch == 48 && !dst.events[dst.count - 1].tones);
+        dst = oldDst; dstSeq.editorView = oldView; p->selectEngine(from);
+      }
       a.genOpen = false; p->S().editorView = 2; lane = original;
       a.melodyVoicing = lane.chordKeyVoicing; a.melodySelectionCount = 0;
       p->publishMelodies(); move(800, 170);
