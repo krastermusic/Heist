@@ -19,34 +19,45 @@ int main() {
   assert(ExtractBass(source, bass, 1, false, 0, 1920) == -1);
 
   Melody articulated = source;
+  for (int i = 0; i < articulated.count; ++i) articulated.events[i].gate = 100;
   auto& r = articulated.rhythm[1];
-  r.initialized = r.enabled = 1; r.mode = 1; r.rate = 240; r.count = 4;
-  r.steps[0] = {1, 50, 0}; r.steps[1] = {0, 75, 0};
-  r.steps[2] = {1, 50, 1}; r.steps[3] = {1, 50, 0};
+  r.enabled = 1; r.rate = 3; r.steps = 4;
+  r.length[0] = 1; r.setGateTicks(0, 120);
+  r.length[2] = 1; r.setGateTicks(2, 120); r.setTie(2, true);
+  r.length[3] = 1; r.setGateTicks(3, 120);
+  const MelodyRhythm savedRhythm = r;
+  RhythmSlices slices(r, 0, 960, 0, 960);
+  int a, b;
+  assert(slices.next(a, b) && a == 0 && b == 120);
+  assert(slices.next(a, b) && a == 480 && b == 840);
+  assert(!slices.next(a, b));
   assert(ApplyMelodyRhythm(articulated, 1, 1920));
   assert(articulated.count == 4 && !articulated.rhythm[1].enabled);
   assert(articulated.events[0].start == 0 && articulated.events[0].length == 120);
   assert(articulated.events[1].start == 480 && articulated.events[1].length == 360);
-  assert(articulated.events[2].start == 960 && articulated.events[2].pitch == 65);
   assert(source.count == 2 && source.events[0].length == 960);
-
-  Melody seq = source;
-  auto& q = seq.rhythm[1];
-  q.enabled = 1; q.mode = 0; q.rate = 240; q.count = 2;
-  q.steps[0] = {1, 100, 0}; q.steps[1] = {1, 100, 0};
-  assert(ApplyMelodyRhythm(seq, 1, 960));
-  assert(seq.count == 4);
-  assert(seq.events[0].pitch == 60 && seq.events[1].pitch == 65 && seq.events[2].pitch == 60);
 
   Melody locked = source;
   locked.events[0].locked = 1;
-  locked.rhythm[1] = q; locked.rhythm[1].enabled = 1;
-  assert(ApplyMelodyRhythm(locked, 1, 960));
+  locked.rhythm[1] = savedRhythm;
+  assert(ApplyMelodyRhythm(locked, 1, 1920));
   assert(locked.events[0].locked && locked.events[0].length == 960);
 
+  Melody overrides = source;
+  overrides.rhythm[1] = savedRhythm;
+  overrides.events[0].chordRhythm.steps = 1;
+  overrides.events[0].chordRhythm.enabled = 0;
+  assert(!ChordRhythm(overrides, overrides.events[0]).enabled);
+  assert(ChordRhythm(overrides, overrides.events[1]).enabled);
+
   Melody full = source;
-  full.rhythm[1] = q; full.rhythm[1].enabled = 1; full.rhythm[1].rate = 1;
-  assert(!ApplyMelodyRhythm(full, 1, 1920));
-  assert(full.count == 2 && full.rhythm[1].enabled);
+  full.count = 1; full.events[0].length = kMelodyMaxTicks - 1;
+  full.rhythm[1] = savedRhythm;
+  full.rhythm[1].rate = 6;
+  full.rhythm[1].steps = 128;
+  for (int i = 0; i < 128; ++i) full.rhythm[1].length[i] = 1;
+  full.rhythm[1].rate = 5;
+  assert(!ApplyMelodyRhythm(full, 1, kMelodyMaxTicks));
+  assert(full.count == 1 && full.rhythm[1].enabled);
   std::puts("Bass extraction and rhythm checks passed");
 }

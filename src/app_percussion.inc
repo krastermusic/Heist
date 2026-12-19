@@ -312,6 +312,85 @@ bool App::drawPercDepth(u32 id, Rect hit, PercPatch& patch, int parameter, const
   return true;
 }
 
+bool App::loadSynthBrowserPreset(PercPatch& patch, int factory, const char* userPath) {
+  auto& pos = synthBrowser[Clamp(p->cur, 0, Plugin::kEngines - 1)][Clamp(p->selPad, 0, Engine::kPads - 1)];
+  if (factory >= 0 && factory < kPercPresetCount) {
+    PercPreset(patch, factory);
+    pos.factory = factory;
+    pos.userPath = "";
+    pos.serial = p->stateSerial;
+    p->setStatus(kPercPresets[factory]);
+    return true;
+  }
+  if (!userPath || !*userPath) return false;
+  Vec<u8> data;
+  long long length = 0;
+  if (ReadFileHead(userPath, data, 16384, &length) && length > 0 && length == data.n) {
+    data.push(0);
+    Plugin::AudioPause pause(p);
+    if (PercLoadSynthPreset((const char*)data.d, patch)) {
+      pos.factory = -1;
+      pos.userPath = userPath;
+      pos.serial = p->stateSerial;
+      const char* name = PathFileName(userPath);
+      const char* ext = strrchr(name, '.');
+      p->setStatus(Str::fmt("Loaded synth preset %.*s", ext ? (int)(ext - name) : (int)strlen(name), name).c());
+      return true;
+    }
+  }
+  p->setStatus("Could not load the synth preset");
+  return false;
+}
+
+void App::stepSynthPreset(PercPatch& patch, int direction) {
+  auto& pos = synthBrowser[Clamp(p->cur, 0, Plugin::kEngines - 1)][Clamp(p->selPad, 0, Engine::kPads - 1)];
+  if (pos.serial != p->stateSerial) {
+    pos.serial = p->stateSerial;
+    pos.factory = -1;
+    pos.userPath = "";
+  }
+  // Recover the factory folder after loading a project with an unmodified patch.
+  if (pos.factory < 0 && pos.userPath.empty()) {
+    for (int i = 0; i < kPercPresetCount; ++i) {
+      PercPatch candidate = patch;
+      PercPreset(candidate, i);
+      if (candidate.equals(patch)) { pos.factory = i; break; }
+    }
+  }
+  if (pos.factory >= 0) {
+    const char* category = PercPresetCategory(pos.factory);
+    int first = -1, last = -1, next = -1;
+    for (int i = 0; i < kPercPresetCount; ++i) {
+      if (strcmp(PercPresetCategory(i), category)) continue;
+      if (first < 0) first = i;
+      last = i;
+      if (direction > 0 && i > pos.factory && next < 0) next = i;
+      if (direction < 0 && i < pos.factory) next = i;
+    }
+    if (next < 0) next = direction > 0 ? first : last;
+    if (next >= 0) loadSynthBrowserPreset(patch, next, nullptr);
+    return;
+  }
+  if (!pos.userPath.empty()) {
+    Vec<DirEntry> files;
+    const Str folder = HeistFolder("Synth Presets", false);
+    if (!folder.empty()) ListFolder(folder.c(), files, ".heistsynth");
+    int at = -1, count = 0;
+    Vec<Str> paths;
+    for (int i = 0; i < files.n; ++i) if (!files[i].dir && files[i].name.c()[0] != '.') {
+      if (files[i].path == pos.userPath.c()) at = count;
+      paths.push(files[i].path);
+      ++count;
+    }
+    if (at >= 0 && count) {
+      const Str path = paths[(at + direction + count) % count];
+      loadSynthBrowserPreset(patch, -1, path.c());
+      return;
+    }
+  }
+  p->setStatus("Select a synth preset to choose its folder first");
+}
+
 void App::drawSynthPresets(Rect button, PercPatch& patch, bool locked) {
   Vec<Str> labels;
   Vec<const char*> items;
@@ -358,6 +437,11 @@ void App::drawSynthPresets(Rect button, PercPatch& patch, bool locked) {
     for (int i = 0; i < labels.n; ++i) items.push(labels[i].c());
   }
   const int picked = dropdown(HashId("perc.presets"), button, "Presets", items.d, items.n);
+  Rect prev(button.r() + 2, button.y, 19, button.h), next(button.r() + 22, button.y, 19, button.h);
+  if (iconBtn(HashId("perc.preset.prev"), prev, ICON_CHEVRON_LEFT, false, !locked, "Previous preset in this folder"))
+    stepSynthPreset(patch, -1);
+  if (iconBtn(HashId("perc.preset.next"), next, ICON_CHEVRON_RIGHT, false, !locked, "Next preset in this folder"))
+    stepSynthPreset(patch, 1);
   if (picked < 0 || picked >= synthPresetActions.n) return;
   const int action = synthPresetActions[picked];
   if (action == -2) {
@@ -366,25 +450,10 @@ void App::drawSynthPresets(Rect button, PercPatch& patch, bool locked) {
     renameBuf = "My Synth";
     renameSelAll = true;
     renameSelFor = renameTarget;
-  } else if (locked) {
-    return;
-  } else if (action >= 0 && action < kPercPresetCount) {
-    PercPreset(patch, action);
-    p->setStatus(kPercPresets[action]);
-  } else if (action >= kPercPresetCount && action - kPercPresetCount < synthPresetPaths.n) {
-    const Str& file = synthPresetPaths[action - kPercPresetCount];
-    Vec<u8> data;
-    long long length = 0;
-    if (ReadFileHead(file.c(), data, 16384, &length) && length > 0 && length == data.n) {
-      data.push(0);
-      Plugin::AudioPause pause(p);
-      if (PercLoadSynthPreset((const char*)data.d, patch)) {
-        const char* name = PathFileName(file.c());
-        p->setStatus(Str::fmt("Loaded synth preset %.*s", (int)(strrchr(name, '.') - name), name).c());
-        return;
-      }
-    }
-    p->setStatus("Could not load the synth preset");
+  } else if (!locked && action >= 0 && action < kPercPresetCount) {
+    loadSynthBrowserPreset(patch, action, nullptr);
+  } else if (!locked && action >= kPercPresetCount && action - kPercPresetCount < synthPresetPaths.n) {
+    loadSynthBrowserPreset(patch, -1, synthPresetPaths[action - kPercPresetCount].c());
   }
 }
 
@@ -473,7 +542,7 @@ void App::drawPercussion(Rect box) {
     sources[PS_SOURCES + i] = sourceText[PS_SOURCES + i];
   }
   const int selected = modSel != MS_NONE ? PS_SOURCES + modSel : percSource + 1;
-  const int picked = dropdown(HashId("perc.face.source"), Rect(x + 113, toolbar, Min(150, Max(80, width - 260)), 20),
+  const int picked = dropdown(HashId("perc.face.source"), Rect(x + 157, toolbar, Min(150, Max(80, width - 304)), 20),
                               sources[selected], sources, PS_SOURCES + MS_COUNT);
   if (picked >= 0) {
     if (picked <= PS_SOURCES) { modSel = MS_NONE; percSource = picked - 1; }
@@ -483,10 +552,10 @@ void App::drawPercussion(Rect box) {
     btnSkipOnce = true;
     return btn(id, r, name, on, true, nullptr, FONT_CAP);
   };
-  if (width >= 760) {
+  if (width >= 804) {
     static const char* const quick[] = {"Amp", "Fast", "Slow", "LFO 1", "LFO 2", "S+H"};
     for (int i = 0; i < 6; ++i)
-      if (button(HashId("perc.face.quick", i), Rect(x + 272 + i * 44, toolbar, 41, 20), quick[i],
+      if (button(HashId("perc.face.quick", i), Rect(x + 316 + i * 44, toolbar, 41, 20), quick[i],
                  modSel == MS_NONE && percSource == i)) {
         modSel = MS_NONE; percSource = percSource == i ? -1 : i;
       }

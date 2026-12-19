@@ -26,10 +26,22 @@ inline float XFaderDb(float db, float off, float k) {
 inline void BalancePan(float pan, float* l, float* r) { *l = Min(1.f, 1.f - pan); *r = Min(1.f, 1.f + pan); }
 // audio-thread state of a mixer channel
 struct ChanRun { float gl = 1, gr = 1; float meter[2] = {0, 0}; bool init = false; float disp[2] = {0, 0}; unsigned gframe = 0;
+                 float polarity = 1.f;
                  float hold[2] = {0, 0}; double holdT[2] = {0, 0}; bool clip = false;   // clip: 9.25, latched until clicked
                  float sendRun[4] = {-1, -1, -1, -1};   // 9.64: last block's send levels (sends glide, no steps)
                  float xm[XP_FX0] = {};   // TransMod offsets (audio thread): level / pan / pitch / sends on their 0..1 travel (pan, pitch: whole range = 1)
                };   // disp, gframe, hold: GUI only (hold = peak-hold level, holdT = when)
+inline void ApplyPolarity(float* l, float* r, int n, ChanRun& run, bool inverted) {
+  const float target = inverted ? -1.f : 1.f;
+  if (run.polarity == target) {
+    if (inverted) for (int i = 0; i < n; ++i) { l[i] = -l[i]; r[i] = -r[i]; }
+    return;
+  }
+  for (int i = 0; i < n; ++i) {
+    run.polarity += Clamp(target - run.polarity, -1.f / 32.f, 1.f / 32.f);
+    l[i] *= run.polarity; r[i] *= run.polarity;
+  }
+}
 // everything below the engine channel sums into these (one block piece at a time)
 static const int kMixChunk = 64;   // 9.64: was 256 - the Global Mixer's modulated Level / Pan / sends moved in 256-sample segments
 static_assert(kMixChunk <= FxTriggerHistory::Delay, "FX lookback must cover a full mixer chunk");
@@ -176,6 +188,7 @@ struct PadParams {
   float padPan = 0;      // -1..1
   float padPitch = 0;    // semitones -12..12
   int padOut = OUT_PARENT;
+  int padInvert = 0;
   float psend[kAuxes] = {0, 0, 0, 0};
 };
 
@@ -187,6 +200,7 @@ inline void PadKeepPadFields(PadParams& to, const PadParams& from) {
   to.note = from.note; to.mute = from.mute; to.solo = from.solo; to.layerMode = from.layerMode; to.velsens = from.velsens;
   to.linkLo = from.linkLo; to.linkHi = from.linkHi; to.padLevel = from.padLevel; to.padPan = from.padPan; to.padPitch = from.padPitch;
   to.padOut = from.padOut; memcpy(to.psend, from.psend, sizeof to.psend); to.dlock = from.dlock; to.pcol = from.pcol; to.dtype = from.dtype;
+  to.padInvert = from.padInvert;
   memcpy(to.pfxTarget, from.pfxTarget, sizeof to.pfxTarget);
 }
 
@@ -508,6 +522,7 @@ struct Engine {
   void render(float* outL, float* outR, int n);   // stand-alone: everything summed at unity (tests)
   void render(MixBus& b, int off, int n);          // into the mixer buses (off + n <= kMixChunk)
   bool chanMuted = false;                           // 9.53: the engine's mixer channel is muted (or another engine soloed)
+  bool globalPadSoloActive = false;                 // at least one pad is soloed anywhere in the plugin
   FxGraveyard fxGy;      // replaced effect DSPs (freed in idle)
   double fxTempo = 120;
   // main thread
@@ -532,7 +547,7 @@ struct Engine {
   float* lb(int pad, int layer, int ch) { return lbuf + ((pad * Pad::kLayers + layer) * 2 + ch) * kMixChunk; }
   float* pb(int pad, int ch) { return pbuf + (pad * 2 + ch) * kMixChunk; }
   void runChannel(float* L, float* R, int n, FxChain& fx, ChanRun& run, float gain, float pan, bool muted, const float* send,
-                  int out, MixBus& b, int off, float* parentL, float* parentR, bool layer);
+                  int out, MixBus& b, int off, float* parentL, float* parentR, bool layer, bool invert = false);
   Voice* allocVoice();
   void startVoice(Voice& v, int pad, int layer, Sample* s, float vel01, int key, const HitMods* mods);
   u32 rng = FreshSeed();   // (10.30: was a fixed number - the Random source / Random layer order were the same in every copy)

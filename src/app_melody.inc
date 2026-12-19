@@ -494,15 +494,35 @@ void App::drawMelody() {
     melodyVoicingPanel = !melodyVoicingPanel;
     voicingAnchorX = x - 79;
   }
-  if (button("melody.rhythm", "Rhythm...", 72, genOpen && melodyUtility == 1, canEdit,
-             "Edit the rhythm overlay for this pattern")) {
-    if (genOpen && melodyUtility == 1) { genOpen = false; melodyUtility = 0; }
-    else { melodyUtility = 1; genOpen = true; rhythmPage = 0; rhythmSource = p->cur; }
+  if (chordMode && button("chord.patternRhythm", "Pattern Rhythm", 105,
+                           genOpen && rhythmPage && !rhythmPreviewChord && rhythmPreviewKind == 1, canEdit,
+                           "Edit the rhythm for the entire chord pattern")) {
+    if (genOpen && rhythmPage && !rhythmPreviewChord && rhythmPreviewKind == 1) {
+      cancelRhythmPreview(); genOpen = false;
+    } else {
+      melodyUtility = 0; genOpen = true; chordRhythmPanel = false;
+      beginRhythmPreview(1);
+    }
+  }
+  if (chordMode && button("chord.rhythm", "Chord Rhythm", 100, chordRhythmPanel, canEdit && chosen() && melodySelectionCount == 1,
+                          "Edit the selected chord's rhythm")) {
+    if (chordRhythmPanel) cancelRhythmPreview();
+    else if (auto* chord = chosen()) {
+      genOpen = false; melodyVoicingPanel = false;
+      beginRhythmPreview(1, chord->id);
+      chordRhythmPanel = true; chordRhythmAnchorX = x - 100;
+    }
+  }
+  if (!chordMode && button("melody.rhythm", "Rhythm...", 72, genOpen && rhythmPage != 0, canEdit,
+                          "Edit the melody rhythm")) {
+    if (genOpen && rhythmPage) { cancelRhythmPreview(); genOpen = false; }
+    else { melodyUtility = 0; genOpen = true; beginRhythmPreview(0); }
   }
   if (chordMode && button("chord.extractBass", "Extract Bass...", 99, genOpen && melodyUtility == 2, canEdit,
                           "Send a bassline from this chord pattern to another engine")) {
     if (genOpen && melodyUtility == 2) { genOpen = false; melodyUtility = 0; }
     else {
+      if (rhythmPreviewEngine >= 0) cancelRhythmPreview();
       melodyUtility = 2; genOpen = true; bassTarget = (p->cur + 1) % Plugin::kEngines;
       bassPad = p->enginePadView[bassTarget].pad;
     }
@@ -537,6 +557,30 @@ void App::drawMelody() {
         text = next; while (*text == ' ' || *text == ',') ++text;
       }
       if (n) { melodyVoicing.customCount = n; forSelected([&](MelodyEvent& e) { if (!e.locked) VoiceMelodyChord(lane, e, melodyVoicing); }); }
+    }
+  }
+  {
+    bool expanded = false, unrendered = false;
+    for (int i = 0; i < lane.count; ++i) {
+      expanded |= lane.events[i].hasExpandedNotes;
+      unrendered |= lane.events[i].tones && !lane.events[i].hasExpandedNotes && lane.events[i].start < end;
+    }
+    if (expanded && button("chord.playPart", lane.renderedPlayback == 1 ? "Play Chords" : "Play Melody",
+                           96, lane.renderedPlayback == 2, true,
+                           "Switch playback between the original chords and rendered melody")) {
+      lane.renderedPlayback = lane.renderedPlayback == 1 ? 2 : 1;
+      p->publishMelodies();
+    }
+    if (melodyView == 2 && unrendered &&
+        button("chord.render", "Render to Melody", 120, false, canEdit,
+               "Bake chord rhythm into editable melody notes, keeping the original chords")) {
+      if (ForkMelodyChords(lane, end, -1)) {
+        sq.editorView = melodyView = 1;
+        melodySelectionCount = 0; melodyFocus = true; firstFrame = true;
+        p->publishMelodies();
+        return;
+      }
+      p->setStatus("There isn't room for the rendered notes in this pattern.");
     }
   }
   if (melodyView == 2) {

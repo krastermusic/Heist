@@ -1,3 +1,18 @@
+11.28.72 (macOS, local)
+- Separate whole-pattern and selected-chord rhythm editing in Chord mode.
+- Add sustained Extract Bass with per-note rhythm bypass.
+
+11.28.71 (macOS, local)
+- Widen the Layer header control and add a phase invert button to each layer row.
+
+11.28.70 (macOS, local)
+- Bring the Heist Lab chord builder and rhythm editor into the main build, including per-chord rhythm, ties, voicing and render-to-melody.
+- Keep Extract Bass as a separate pattern tool.
+- Retain pad polarity inversion and remove engine polarity inversion.
+
+11.28.66 (macOS, local)
+- Add previous and next synth preset arrows, cycling within the selected factory category or User folder.
+
 11.28.65 (macOS, local)
 - Assign closed and open hats to Engine group 1 when building a kit.
 - Add 30 Aftershock factory presets in each of the eight categories.

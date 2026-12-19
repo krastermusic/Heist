@@ -1159,26 +1159,28 @@ static void checkMidiInputRouting(const char* wave) {
     auto& lane = p->seqs[2].pats[0].melody;
     auto& rhythm = lane.rhythm[0];
     rhythm = {};
-    rhythm.initialized = rhythm.enabled = 1;
-    rhythm.rate = 480; rhythm.count = 3; rhythm.mode = 0;
-    rhythm.steps[0] = {1, 42, 1};
-    rhythm.steps[1] = {1, 65, 0};
-    rhythm.steps[2] = {0, 30, 0};
+    rhythm.enabled = 1;
+    rhythm.rate = 1; rhythm.steps = 3; rhythm.snap = 2;
+    rhythm.length[0] = 1; rhythm.setGateTicks(0, 42); rhythm.setTie(0, true);
+    rhythm.length[1] = 1; rhythm.setGateTicks(1, 65);
+    rhythm.setGateTicks(2, 30);
     MelodyEvent note = {};
     note.start = 0; note.length = 960; note.pitch = 60;
-    note.velocity = 100; note.probability = 100; note.gate = 100;
+    note.velocity = 100; note.probability = 100; note.gate = 100; note.rhythmBypass = true;
     assert(lane.add(note));
     const Str savedRhythm = p->save();
-    assert(strstr(savedRhythm.c(), "mrhy 0 0 1 0 480 3"));
+    assert(strstr(savedRhythm.c(), "mrhy 0 0 1 1 3"));
     rhythm = {};
     assert(p->load(savedRhythm.c()));
     const auto& restored = p->seqs[2].pats[0].melody.rhythm[0];
-    assert(restored.enabled && restored.rate == 480 && restored.count == 3 && !restored.mode);
-    assert(restored.steps[0].enabled && restored.steps[0].length == 42 && restored.steps[0].tie);
-    assert(restored.steps[2].length == 30 && !restored.steps[2].enabled);
+    assert(restored.enabled && restored.rate == 1 && restored.steps == 3 && restored.snap == 2);
+    assert(restored.length[0] && restored.duration[0] == 21 && restored.tied(0));
+    assert(restored.duration[2] == 15 && !restored.length[2]);
+    assert(p->seqs[2].pats[0].melody.events[0].rhythmBypass);
     p->publishMelodies();
     p->processBlock(nullptr, out, 256);
-    assert(p->seqs[2].pats[0].melody.count == 1 && p->melodyAudio[2][0].count > 1);
+    assert(p->seqs[2].pats[0].melody.count == 1 && p->melodyAudio[2][0].count == 1);
+    assert(p->melodyAudio[2][0].rhythm[0].enabled);
   }
   delete p;
   fprintf(stderr, "MIDI input routing, held note release and state recall passed\n");
@@ -1821,7 +1823,7 @@ int main(int argc, char** argv) {
       move(ideas.x + 85, ideas.y + 300);
       assert(lane.chordIdeas.movement != movement);
       click(ideas.x + 35, ideas.y + 100);
-      click(ideas.x + 130, ideas.y + 203); // Lock first block
+      click(ideas.x + 23 + (ideas.w - 46) / lane.chordIdeas.count - 14, ideas.y + 95); // Lock first block
       assert(lane.chordIdeas.blocks[0].locked);
       const int lockedPitch = lane.chordIdeas.blocks[0].pitch;
       click(ideas.x + 130, ideas.y + 173); // Insert rest after first
@@ -2184,7 +2186,7 @@ int main(int argc, char** argv) {
       assert(chord.tones == 3 && chord.pitch == 62 && chord.intervals[1] == 3 && chord.velocity == 77);
       assert(ForkMelodyChords(lane, 3840) && lane.count == 4 && lane.events[0].hasExpandedNotes);
       for (int i = 1; i < 4; ++i) assert(lane.events[i].expandedNote && lane.events[i].velocity == chord.velocity);
-      assert(ForkMelodyChords(lane, 3840) && lane.count == 4);
+      assert(!ForkMelodyChords(lane, 3840) && lane.count == 4);
       assert(lane.events[0].id == chord.id && lane.events[0].tones == 3);
       assert(strstr(p->saveEngineText(channel, false).c(), "forked=1"));
       p->recOn = p->internalPlay = false;
@@ -2756,7 +2758,7 @@ int main(int argc, char** argv) {
     assert(p->learnOn && a.soundTab == App::SOUND_SYNTH);
     click(a.W - 42, editorTop + 36);
     assert(!p->learnOn);
-    click(editorLeft + 272 + 44 + 20, editorTop + 36);
+    click(editorLeft + 316 + 44 + 20, editorTop + 36);
     assert(a.percSource == PS_SRC_FAST && a.modSel == MS_NONE);
     const int faceW = 1393 - editorLeft - 12 - 4;
     const int faceX = editorLeft + 8;
@@ -2770,15 +2772,15 @@ int main(int argc, char** argv) {
     move(pitchX, pitchY);
     assert(synthPad.percussion.depth(PS_SRC_FAST, PS_PITCH) > .25f);
     assert(synthPad.percussion.get(PS_PITCH) == oldPitch);
-    click(editorLeft + 272 + 44 + 20, editorTop + 36);
+    click(editorLeft + 316 + 44 + 20, editorTop + 36);
     assert(a.percSource == -1);
-    click(editorLeft + 120, editorTop + 36);
+    click(editorLeft + 164, editorTop + 36);
     assert(a.ui.menu.open && a.ui.menu.owner == HashId("perc.face.source"));
     a.in.down[0] = false;
     a.ui.menu.resultOwner = a.ui.menu.owner;
     a.ui.menu.result = PS_SRC_SH + 1;
     a.ui.menu.open = false;
-    move(editorLeft + 120, editorTop + 36);
+    move(editorLeft + 164, editorTop + 36);
     assert(a.percSource == PS_SRC_SH);
     a.percSource = -1;
     a.modSel = MS_MACRO1;
@@ -2833,6 +2835,15 @@ int main(int argc, char** argv) {
 
     presetItem("Deep Coil");
     assert(synthPad.percussion.get(PS_PITCH) != savedSynth.get(PS_PITCH));
+    click(editorLeft + 118, editorTop + 36);
+    auto& browser = a.synthBrowser[p->cur][p->selPad];
+    assert(browser.factory >= 0 && !strcmp(PercPresetCategory(browser.factory), "Kicks"));
+    click(editorLeft + 138, editorTop + 36);
+    assert(browser.factory == 0);
+    synthPad.p.dlock = 1;
+    click(editorLeft + 138, editorTop + 36);
+    assert(browser.factory == 0);
+    synthPad.p.dlock = 0;
     synthPad.percussion.set(PS_SAMPLE_LEVEL, .42f);
     synthPad.percussion.set(PS_BALANCE, -.28f);
     synthPad.percussion.set(PS_PAD_ENV, 0);
@@ -2844,6 +2855,10 @@ int main(int argc, char** argv) {
     assert(synthPad.percussion.depth(kPercTransMod + MS_MACRO1, PS_PRE_MODE) == savedSynth.depth(kPercTransMod + MS_MACRO1, PS_PRE_MODE));
     assert(synthPad.percussion.get(PS_SAMPLE_LEVEL) == .42f && synthPad.percussion.get(PS_BALANCE) == -.28f);
     assert(synthPad.percussion.get(PS_PAD_ENV) == 0 && AtomicLoad(&synthPad.percussion.mode) == PS_HYBRID);
+    click(editorLeft + 138, editorTop + 36);
+    assert(!browser.userPath.empty() && strcmp(browser.userPath.c(), firstFile.c()));
+    click(editorLeft + 118, editorTop + 36);
+    assert(browser.userPath == firstFile.c());
     assert(!PercLoadSynthPreset("HEIST SYNTH 1\nparam 0 42\n", synthPad.percussion));
     assert(synthPad.percussion.get(PS_PITCH) == -11.5f);
     synthPad.percussion = previousPresetPatch;

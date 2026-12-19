@@ -5,14 +5,6 @@
 constexpr int kMelodyPPQ = 960;
 constexpr int kMelodicImportPad = 32;  // Bank C, Pad 1
 constexpr int kMelodyEvents = 256;
-constexpr int kRhythmSteps = 128;
-struct RhythmStep {
-  u8 enabled = 0, length = 75, tie = 0;
-};
-struct MelodyRhythm {
-  int initialized = 0, enabled = 0, mode = 1, rate = 240, count = 16;
-  RhythmStep steps[kRhythmSteps];
-};
 constexpr int kMelodyTones = 8;
 constexpr int kMelodyMaxTicks = 128 * 4 * kMelodyPPQ;
 struct SpreadScale { const char* name; int count; const int semitones[12]; };
@@ -64,6 +56,30 @@ struct MelodyArp {
 };
 int ArpPitch(const int* sortedPitches, int count, const MelodyArp& arp, int step);
 
+inline constexpr int kRhythmCells = 128;
+inline constexpr int kRhythmTicks[] = {960, 480, 320, 240, 160, 120, 60};
+inline constexpr int kRhythmRates = sizeof kRhythmTicks / sizeof *kRhythmTicks;
+struct MelodyRhythm {
+  int enabled = 0, rate = 0, steps = 0;
+  u8 length[kRhythmCells] = {};
+  // Zero uses the legacy grid length. Stored separately so bypassing a step
+  // preserves its duration, including free-time edits.
+  u16 duration[kRhythmCells] = {};  // units of two PPQ ticks
+  u8 ties[(kRhythmCells + 7) / 8] = {};
+  int snap = 0;
+  bool tied(int cell) const { return (ties[cell / 8] & (1u << (cell % 8))) != 0; }
+  void setTie(int cell, bool on) {
+    const u8 bit = (u8)(1u << (cell % 8));
+    if (on) ties[cell / 8] |= bit; else ties[cell / 8] &= (u8)~bit;
+  }
+  void setGateTicks(int cell, int ticks) { duration[cell] = (u16)Clamp((ticks + 1) / 2, 1, kRhythmCells * kRhythmTicks[0] / 2); }
+  int gateTicks(int cell) const {
+    const int tick = kRhythmTicks[Clamp(rate, 0, kRhythmRates - 1)];
+    int limit = steps - cell;
+    for (int i = cell + 1; i < steps; ++i) if (length[i]) { limit = i - cell; break; }
+    return Clamp(duration[cell] ? (int)duration[cell] * 2 : Max(1, (int)length[cell]) * tick, 1, Max(1, limit * tick));
+  }
+};
 struct MelodyEvent {
   u32 id;
   int start, length;
@@ -77,7 +93,9 @@ struct MelodyEvent {
   u8 bass = 0, arpBass = 0;   // bass: 1 chord root, 2 lowest voiced note
   bool scaleDegrees = false;
   bool hasExpandedNotes = false, expandedNote = false;
+  bool rhythmBypass = false;  // individual sustained notes ignore the pattern rhythm
   MelodyArp arp;
+  MelodyRhythm chordRhythm;  // steps == 0 inherits the pattern's chord rhythm
   signed char edits[LANE_PFX1];             // graph values XOR their defaults
   signed char synthEdits[PS_COUNT];         // offsets in percent of parameter travel
   int editValue(int lane) const;
@@ -98,12 +116,59 @@ struct ChordIdeaBlock {
   bool rest = false, locked = false;
   int degree = -1, octave = 5, inversion = 0, spread = 0, voices = 0, bass = 0;
   bool lead = false, voiced = false;
+  int extension = 0;  // 0 follows chord quality, 1..5 selects triad through 13th
+  int strum = 0;
+  bool tie = false;
 };
 struct ChordIdeas {
   int initialized = 0, count = 0, rate = kMelodyPPQ, movement = 2, movementVariation = 1, restAmount = 15;
-  int chordCount = 4, voicingVariation = 0;
+  int chordCount = 4, voicingVariation = 0, style = 0;
+  int masterOctave = 0, closeLead = 1;
   u32 seed = 1;
   ChordIdeaBlock blocks[kChordIdeaBlocks];
+};
+// A non-destructive rhythm grid. Each nonzero cell starts a gate lasting
+// that many grid divisions. Grids repeat from the start of the pattern.
+struct RhythmSlices {
+  const MelodyRhythm& rhythm;
+  int start, end, first, last, cycle = 0, cell = 0;
+  bool done = false;
+  RhythmSlices(const MelodyRhythm& r, int a, int b, int lo, int hi, int origin = 0)
+      : rhythm(r), start(a), end(b), first(lo), last(hi) {
+    if (r.enabled && r.steps > 0) {
+      const int span = r.steps * kRhythmTicks[Clamp(r.rate, 0, kRhythmRates - 1)];
+      cycle = origin + Max(0, (Max(a, lo - span) - origin) / span) * span;
+    }
+  }
+  bool next(int& a, int& b) {
+    if (done) return false;
+    if (!rhythm.enabled || rhythm.steps <= 0) {
+      done = true; a = start; b = end;
+      return a < last && b > first;
+    }
+    const int steps = Clamp(rhythm.steps, 1, kRhythmCells);
+    const int tick = kRhythmTicks[Clamp(rhythm.rate, 0, kRhythmRates - 1)];
+    const int span = steps * tick;
+    while (cycle < end && cycle < last) {
+      while (cell < steps) {
+        const int c = cell++, pos = cycle + c * tick;
+        if (!rhythm.length[c] || pos < start || pos >= end || pos >= last) continue;
+        a = pos; b = pos + rhythm.gateTicks(c);
+        int linked = c;
+        while (rhythm.tied(linked) && linked + 1 < steps) {
+          ++linked;
+          const int nextPos = cycle + linked * tick;
+          b = Max(b, nextPos + (rhythm.length[linked] ? rhythm.gateTicks(linked) : tick));
+          cell = linked + 1;
+          if (!rhythm.length[linked]) break;
+        }
+        b = Min(end, b);
+        if (b > first) return true;
+      }
+      cell = 0; cycle += span;
+    }
+    done = true; return false;
+  }
 };
 struct Melody {
   int count, source, root, key, scale, fold, scaleLock, mono, glideMs;
@@ -113,10 +178,11 @@ struct Melody {
   int rangeCount;
   MelodyRange protectedRanges[kMelodyRanges];
   bool chordKeys = false;
+  int renderedPlayback = 0;  // 0 follows editor, 1 original chords, 2 rendered melody
   int chordDegree = 0, chordRoot = 0;
   MelodyVoicing chordKeyVoicing;
   ChordIdeas chordIdeas;
-  MelodyRhythm rhythm[2];  // melody and chord articulation, independently enabled
+  MelodyRhythm rhythm[2];  // melody, chord
   MelodyEvent events[kMelodyEvents];
   bool add(MelodyEvent event);
   void erase(int index);
@@ -124,9 +190,14 @@ struct Melody {
   int nearestPitch(int pitch) const;
   int transposeDegree(int pitch, int degrees) const;
 };
-// Builds a playback/render copy. Returns false if the result exceeds the event limit.
-bool ApplyMelodyRhythm(Melody& lane, int kind, int end);
-int ExtractBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest, int octaves, int end);
+inline const MelodyRhythm& ChordRhythm(const Melody& lane, const MelodyEvent& chord) {
+  return chord.chordRhythm.steps > 0 ? chord.chordRhythm : lane.rhythm[1];
+}
+inline bool MelodyEventAudible(const Melody& lane, const MelodyEvent& e, int view) {
+  if (lane.renderedPlayback == 1) return !e.expandedNote;
+  if (lane.renderedPlayback == 2) return !e.hasExpandedNotes;
+  return view == 1 ? !e.hasExpandedNotes : !e.expandedNote;
+}
 struct MelodyChord {
   const char* name;
   int count;
@@ -153,6 +224,9 @@ bool ApplyChordIdeas(Melody& lane, const ChordIdeas& ideas, int end);
 void SetChordIdeaDegree(ChordIdeaBlock& block, const Melody& lane, int degree, int octave);
 void SetChordIdeaPitch(ChordIdeaBlock& block, const Melody& lane);
 MelodyVoicing ChordIdeaVoicing(const Melody& lane, const ChordIdeaBlock& block);
+inline constexpr const char* kChordStyles[] = {"Pop","House","Trance","Jazz","Cinematic","Ambient","Soul / R&B","Experimental"};
+inline constexpr int kChordStylesCount = sizeof kChordStyles / sizeof *kChordStyles;
+void SetChordIdeaStyle(ChordIdeas& ideas, int style);
 void RollChordIdea(ChordIdeaBlock& block, const Melody& lane, ChordIdeas& ideas);
 bool ExpandMelodyChord(Melody& lane, int index, int end);
 bool ForkMelodyChords(Melody& lane, int end, int only = -1);
@@ -181,3 +255,7 @@ struct MelodyRoot {
 struct Sample;
 MelodyRoot DetectMelodyRoot(const char* path, const Sample* sample);
 int MelodyPitchRows(const Melody& lane, bool chords, int end, int* pitches);
+
+// Bass extraction from the main build.
+int ExtractBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest, int octaves, int end);
+bool ApplyMelodyRhythm(Melody& lane, int kind, int end);

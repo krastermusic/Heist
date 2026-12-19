@@ -647,22 +647,36 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
     const double finish = start + cycle;
     for (int i = 0; i < lane.count && count < capacity; ++i) {
       const auto& e = lane.events[i];
-      if (view == 1 ? e.hasExpandedNotes : e.expandedNote) continue;
+      if (!MelodyEventAudible(lane, e, view)) continue;
       if (e.start >= limit || !e.probability) continue;
       const double window = 2 * stepBeats();
       const double earliest = start + e.start * rate;
       const bool arp = legacyArp && e.tones && !lane.mono && e.arp.mode;
       const int reps = arp ? 1 : e.editValue(LANE_REPEAT);
-      if (earliest > end + window || (!resume && !arp && reps == 1 && earliest + abs(e.strum) * kMelodyTones * rate < beat0 - window)) continue;
+      const auto& eventRhythm = e.tones ? ChordRhythm(lane, e) : lane.rhythm[0];
+      const bool rhythmOn = !e.expandedNote && !e.rhythmBypass && eventRhythm.enabled && eventRhythm.steps > 0;
+      if (earliest > end + window || (!resume && !arp && reps == 1 && !rhythmOn && earliest + abs(e.strum) * kMelodyTones * rate < beat0 - window)) continue;
       if (MelodyTieContinuation(lane, e)) continue;
       u32 draw = StepSeed(pass, i, playSalt ^ e.id);
       if (draw % 100 >= e.probability) continue;
-      const int length = Max(1, e.tones ? MelodyGateTicks(e) : MelodyTiedTicks(lane, e));
-      const bool chord = e.tones && (view == 2 || !lane.mono);
+      const int length = Max(1, MelodyTiedTicks(lane, e));
+      const bool chord = e.tones && (view == 2 || !lane.mono || (e.hasExpandedNotes && lane.renderedPlayback == 1));
       if ((exStart || (resume && beat0 <= origin + 1e-8)) && pass < 0) continue;
       const int firstTick = arp ? Max(0, (int)floor((beat0 - window - start) / rate)) : 0;
       const int lastTick = arp ? Min(limit, (int)ceil((end + window - start) / rate)) : limit;
-      MelodyTones tones(e, !chord && lane.mono != 0, length, firstTick, lastTick, legacyArp);
+      const MelodyRhythm noRhythm = {};
+      const auto& rhythm = (e.expandedNote || e.rhythmBypass) ? noRhythm : eventRhythm;
+      const int searchFirst = Max(0, (int)floor((beat0 - window - start) / rate) - abs(e.strum) * kMelodyTones);
+      const int searchLast = Min(limit, (int)ceil((end + window - start) / rate) + abs(e.strum) * kMelodyTones);
+      RhythmSlices slices(rhythm, e.start, e.start + length, searchFirst, searchLast,
+                          e.tones && e.chordRhythm.steps ? e.start : 0);
+      int sliceStart, sliceEnd;
+      while (count < capacity && slices.next(sliceStart, sliceEnd)) {
+      MelodyEvent shaped = e;
+      if (rhythm.enabled && rhythm.steps > 0) {
+        shaped.start = sliceStart; shaped.length = sliceEnd - sliceStart;
+      }
+      MelodyTones tones(shaped, !chord && lane.mono != 0, sliceEnd - sliceStart, firstTick, lastTick, legacyArp);
       MelodyTone tone;
       while (count < capacity && tones.next(tone)) {
         double on, off;
@@ -693,9 +707,10 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
           hit.mods.repeatRamp = reps > 1 ? 1.f - float(repeat) / (reps - 1) : 0.f;
           hit.melodicEnd = on + (repeat + 1) * interval;
           hit.gate = Max(1, (int)lround((pickup ? hit.melodicEnd - beat0 : interval) * spb));
-          hit.melodicMono = chord ? 0 : lane.mono == 2 && repeat > 0 ? 1 : (u8)lane.mono;
+          hit.melodicMono = chord || e.expandedNote ? 0 : lane.mono == 2 && repeat > 0 ? 1 : (u8)lane.mono;
           hit.glideMs = (u16)lane.glideMs;
         }
+      }
       }
     }
   }

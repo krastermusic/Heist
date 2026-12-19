@@ -15,6 +15,8 @@ struct GlobalChan {
 };
 
 struct Mixer {
+  bool globalPadSoloActive = false; // runtime override while a global pad solo is held
+  unsigned soloPadEngines = 0;
   static const int kEngines = 8;
   GlobalChan ech[kEngines], aux[kAuxes], master;   // engine channels, auxes, master
   float* scratch = nullptr;    // 4 x kMixChunk

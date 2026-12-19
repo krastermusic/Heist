@@ -38,6 +38,7 @@ void App::drawMelodyUtility() {
     static const char* const octaves[] = {"0", "1", "2", "3"};
     pick = menu("bass.octave", 442, 75, 75, octaves[bassOctaves], octaves, 4);
     if (pick >= 0) bassOctaves = pick;
+    if (button("bass.sustained", 535, 75, 145, "Sustained", bassSustained)) bassSustained = !bassSustained;
     section(115, "DESTINATION");
     label(22, 148, 120, "Send to engine");
     bassTarget = Clamp(bassTarget, 0, Plugin::kEngines - 1);
@@ -59,11 +60,16 @@ void App::drawMelodyUtility() {
     label(240, 180, r.w - 262, Str::fmt("Pattern %d   |   %s   |   Existing notes are kept",
           targetSeq.current + 1, padName).c());
     label(22, 209, r.w - 44, "Chord timing, duration, velocity and probability are retained.");
-    if (target.rhythm[0].enabled) label(22, 237, r.w - 44, "Destination Melody rhythm will also apply.");
+    if (bassSustained) label(22, 237, r.w - 44, "One sustained note per chord. Destination rhythm is bypassed for these notes.");
+    else if (target.rhythm[0].enabled) label(22, 237, r.w - 44, "Destination Melody rhythm will also apply.");
     Melody source = lane;
-    const bool valid = ApplyMelodyRhythm(source, 1, end);
+    const bool valid = bassSustained || ApplyMelodyRhythm(source, 1, end);
     MelodyEvent notes[kMelodyEvents];
     const int count = valid ? ExtractBass(source, notes, kMelodyEvents, bassLowest, bassOctaves, end) : -1;
+    if (bassSustained) for (int i = 0; i < count; ++i) {
+      notes[i].gate = 100;
+      notes[i].rhythmBypass = true;
+    }
     label(22, 255, r.w - 44, count >= 0 ? Str::fmt("%d bass notes", count).c() : "Rhythm exceeds the note limit.");
     if (button("bass.copy", 22, 280, 125, "Copy to buffer", false, count > 0)) {
       memcpy(melodyClipboard, notes, sizeof(MelodyEvent) * count);
@@ -89,105 +95,5 @@ void App::drawMelodyUtility() {
     return;
   }
 
-  const int kind = seq.editorView == 2 ? 1 : 0;
-  auto& rhythm = lane.rhythm[kind];
-  if (!rhythm.initialized) {
-    rhythm = {};
-    rhythm.initialized = 1;
-    for (int i = 0; i < kRhythmSteps; ++i) rhythm.steps[i] = {(u8)(i < 16), 75, 0};
-  }
-  const MelodyRhythm before = rhythm;
-  if (button("rh.power", 20, 43, 95, rhythm.enabled ? "Rhythm On" : "Rhythm Off", rhythm.enabled)) {
-    if (!rhythm.enabled) {
-      Melody preview = lane;
-      preview.rhythm[kind].enabled = 1;
-      if (ApplyMelodyRhythm(preview, kind, end)) rhythm.enabled = 1;
-      else p->setStatus("Rhythm exceeds the note limit");
-    } else rhythm.enabled = 0;
-  }
-  label(130, 43, 55, "Rate");
-  const char* rateNames[RES_COUNT];
-  int rates[RES_COUNT], rate = -1;
-  for (int i = 0; i < RES_COUNT; ++i) {
-    const int res = kResMenu[i];
-    rateNames[i] = kResNames[res];
-    rates[i] = (int)lround(StepBeats(res) * kMelodyPPQ);
-    if (rates[i] == rhythm.rate) rate = i;
-  }
-  int pick = menu("rh.rate", 181, 43, 80, rate < 0 ? "Custom" : rateNames[rate], rateNames, RES_COUNT);
-  if (pick >= 0) rhythm.rate = rates[pick];
-  label(277, 43, 52, "Steps");
-  double n = Clamp(rhythm.count, 1, kRhythmSteps);
-  if (numBox(HashId("rh.count"), box(330, 43, 58), &n, 1, 1, kRhythmSteps, "%.0f"))
-    rhythm.count = Clamp((int)lround(n), 1, kRhythmSteps);
-  static const char* const modes[] = {"Sequential", "Retrigger"};
-  pick = menu("rh.mode", 410, 43, 125, modes[Clamp(rhythm.mode, 0, 1)], modes, 2);
-  if (pick >= 0) rhythm.mode = pick;
-  if (button("rh.play", 557, 43, 90, AtomicLoad(&p->internalPlay) ? "Stop" : "Play", AtomicLoad(&p->internalPlay), !p->hostRunning))
-    AtomicStore(&p->internalPlay, !AtomicLoad(&p->internalPlay));
-  section(76, "STEPS  /  LENGTH  /  TIE");
-  const int pages = (Clamp(rhythm.count, 1, kRhythmSteps) + 15) / 16;
-  rhythmPage = Clamp(rhythmPage, 0, pages - 1);
-  if (button("rh.prev", 20, 104, 35, "<", false, rhythmPage > 0)) --rhythmPage;
-  label(62, 104, 92, Str::fmt("%d / %d", rhythmPage + 1, pages).c());
-  if (button("rh.next", 155, 104, 35, ">", false, rhythmPage + 1 < pages)) ++rhythmPage;
-  for (int j = 0; j < 16; ++j) {
-    const int i = rhythmPage * 16 + j;
-    if (i >= rhythm.count) break;
-    const int w = (r.w - 44) / 8;
-    const int x = 20 + (j % 8) * w, y = 138 + (j / 8) * 79;
-    auto& step = rhythm.steps[i];
-    if (btn(HashId("rh.enable", i), box(x, y, w - 5, 21), Str::fmt("%d", i + 1).c(), step.enabled))
-      step.enabled = !step.enabled;
-    float length = Clamp((int)step.length, 1, 100);
-    auto fmt = [](float v, char* out) { snprintf(out, 32, "%.0f%%", v); };
-    if (ui.hslider(HashId("rh.slider", i), box(x, y + 24, w - 5, 21), &length, 1, 100, 75, fmt))
-      step.length = (u8)Clamp((int)lroundf(length), 1, 100);
-    if (btn(HashId("rh.tie", i), box(x, y + 47, w - 5, 20), "Tie", step.tie != 0)) step.tie = !step.tie;
-  }
-  section(301, "COPY RHYTHM");
-  label(20, 331, 110, "From engine");
-  rhythmSource = Clamp(rhythmSource, 0, Plugin::kEngines - 1);
-  pick = menu("rh.source", 132, 331, 140, engines[rhythmSource], engines, Plugin::kEngines);
-  if (pick >= 0) rhythmSource = pick;
-  if (button("rh.copy", 284, 331, 105, "Copy")) {
-    const auto& ss = p->seqs[rhythmSource];
-    const auto& sp = ss.pats[Clamp(ss.current, 0, Sequencer::kPatterns - 1)];
-    MelodyRhythm copied = rhythm;
-    for (auto& s : copied.steps) s = {0, 75, 0};
-    copied.rate = ss.editorView ? 240 : Max(1, (int)lround(StepBeats(sp.res) * kMelodyPPQ));
-    copied.count = Clamp((int)ceil(sp.length * StepBeats(sp.res) * kMelodyPPQ / copied.rate), 1, kRhythmSteps);
-    if (ss.editorView) {
-      for (int i = 0; i < sp.melody.count; ++i) {
-        const auto& e = sp.melody.events[i];
-        if (bool(e.tones) != (ss.editorView == 2)) continue;
-        int step = (e.start + copied.rate / 2) / copied.rate;
-        if (step < copied.count) copied.steps[step].enabled = 1;
-      }
-    } else {
-      for (int j = 0; j < copied.count && j < Pattern::kMaxSteps; ++j)
-        for (int row = 0; row < Pattern::kRows; ++row)
-          if (!sp.muted(row) && (!sp.anySolo() || sp.soloed(row)) && sp.vel[row][j]) copied.steps[j].enabled = 1;
-    }
-    rhythm = copied; rhythmPage = 0;
-  }
-  if (button("rh.clear", 401, 331, 85, "Clear")) {
-    for (auto& s : rhythm.steps) s = {0, 75, 0};
-  }
-  label(20, 358, r.w - 40, "Sequential advances pitches on each hit. Retrigger repeats the current notes.");
-  if (button("rh.render", r.w - 147, 397, 125, "Render", true, rhythm.enabled != 0)) {
-    Melody rendered = lane;
-    if (ApplyMelodyRhythm(rendered, kind, end)) {
-      lane = rendered; melodySelectionCount = 0; p->publishMelodies();
-      p->setStatus("Rhythm rendered to pattern"); genOpen = false; melodyUtility = 0;
-      return;
-    } else p->setStatus("Rhythm exceeds the note limit");
-  }
-  if (rhythm.enabled && memcmp(&before, &rhythm, sizeof rhythm)) {
-    Melody preview = lane;
-    if (!ApplyMelodyRhythm(preview, kind, end)) {
-      rhythm = before;
-      p->setStatus("Rhythm exceeds the note limit");
-    }
-  }
+  genOpen = false; melodyUtility = 0;
 }

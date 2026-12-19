@@ -55,14 +55,20 @@ static int gUtilW = 300, gMainDx = 0, gExtW = 0;
 static bool IsGenId(u32 id) {
   static const char* const utility[] = {"rh.close", "rh.power", "rh.mode", "rh.rate", "rh.count",
     "rh.prev", "rh.next", "rh.source", "rh.copy", "rh.render", "rh.clear", "rh.play",
-    "bass.close", "bass.lowest", "bass.octave", "bass.target", "bass.pad", "bass.send", "bass.copy"};
+    "bass.close", "bass.lowest", "bass.octave", "bass.target", "bass.pad", "bass.send", "bass.copy", "bass.sustained"};
   for (auto name : utility) if (id == HashId(name)) return true;
-  for (int i = 0; i < kRhythmSteps; ++i)
-    if (id == HashId("rh.slider", i) || id == HashId("rh.enable", i) || id == HashId("rh.tie", i)) return true;
+  static const char* const rhythm[] = {"rhythm.sustain", "rhythm.follow", "rhythm.enable", "rhythm.rate",
+    "rhythm.size", "rhythm.fill", "rhythm.snap", "rhythm.pageNum", "rhythm.source", "rhythm.pattern",
+    "rhythm.pad", "rhythm.copy", "rhythm.apply", "rhythm.close", "rhythm.cancel", "rhythm.clear",
+    "rhythm.page", "rhythm.rotateL", "rhythm.rotateR"};
+  for (auto name : rhythm) if (id == HashId(name)) return true;
+  for (int i = 0; i < kRhythmCells; ++i)
+    if (id == HashId("rhythm.step", i) || id == HashId("rhythm.tieStep", i)) return true;
   if (id == HashId("idea.mono") || id == HashId("idea.melodyKey") || id == HashId("idea.melodyScale") ||
       id == HashId("idea.longer") || id == HashId("idea.shorter")) return true;
   static const char* const names[] = {"gen.genre", "gen.root", "gen.close", "gen.go",
-    "idea.add", "idea.addRest", "idea.advanced", "idea.again", "idea.apply", "idea.audition", "idea.bass", "idea.bias", "idea.blockDrag", "idea.count", "idea.cvar", "idea.degree", "idea.degreePick", "idea.density", "idea.dv", "idea.dyn", "idea.free", "idea.generate", "idea.high", "idea.inv", "idea.key", "idea.lead", "idea.leg", "idea.length", "idea.lock", "idea.low", "idea.lv", "idea.move", "idea.mv", "idea.new", "idea.oct", "idea.quality", "idea.rate", "idea.read", "idea.remove", "idea.rep", "idea.reroll", "idea.rest", "idea.restToggle", "idea.rollOne", "idea.root", "idea.rv", "idea.scale", "idea.scalePick", "idea.scroll", "idea.spread", "idea.step", "idea.sync", "idea.var", "idea.voiceAll", "idea.voices", "idea.vvar"};
+    "idea.masterOct", "idea.closeLead", "idea.extension", "idea.shorter", "idea.strum", "idea.style",
+    "idea.tie", "idea.type", "idea.voicingClose", "idea.voicingPanel", "idea.add", "idea.addRest", "idea.advanced", "idea.again", "idea.apply", "idea.audition", "idea.bass", "idea.bias", "idea.blockDrag", "idea.count", "idea.cvar", "idea.degree", "idea.degreePick", "idea.density", "idea.dv", "idea.dyn", "idea.free", "idea.generate", "idea.high", "idea.inv", "idea.key", "idea.lead", "idea.leg", "idea.length", "idea.lock", "idea.low", "idea.lv", "idea.move", "idea.mv", "idea.new", "idea.oct", "idea.quality", "idea.rate", "idea.read", "idea.remove", "idea.rep", "idea.reroll", "idea.rest", "idea.restToggle", "idea.rollOne", "idea.root", "idea.rv", "idea.scale", "idea.scalePick", "idea.scroll", "idea.spread", "idea.step", "idea.sync", "idea.var", "idea.voiceAll", "idea.voices", "idea.vvar"};
   for (auto name : names) if (id == HashId(name)) return true;
   return id == HashId("gen.mode", 0) || id == HashId("gen.mode", 1) || id == HashId("gen.mode", 2);
 }
@@ -2144,6 +2150,17 @@ bool App::frame() {
     settings.melodicBrowse = engineMelodicBrowse[browseEngine];
     firstFrame = true;
   }
+  if (rhythmPreviewEngine >= 0) {
+    bool foundChord = !rhythmPreviewChord;
+    if (rhythmPreviewChord && p->cur == rhythmPreviewEngine && p->S().current == rhythmPreviewPattern) {
+      const auto& lane = p->S().pats[rhythmPreviewPattern].melody;
+      for (int i = 0; i < lane.count; ++i) if (lane.events[i].id == rhythmPreviewChord && lane.events[i].tones) foundChord = true;
+    }
+    if ((!genOpen && !chordRhythmPanel) || !foundChord || rightTab != 0 || sl.open || editorFull ||
+        p->cur != rhythmPreviewEngine || p->S().current != rhythmPreviewPattern ||
+        p->S().editorView != rhythmPreviewKind + 1 || p->stateSerial != rhythmPreviewSerial)
+      cancelRhythmPreview();
+  }
   if (chordIdeaAudition && (!genOpen || rightTab != 0 || p->S().editorView != 2 || sl.open || editorFull || p->cur != chordIdeaAuditionEngine))
     stopChordIdeaAudition();
   if (settings.reverseScroll) { in.wheel = -in.wheel; in.hwheel = -in.hwheel; }
@@ -2309,7 +2326,7 @@ bool App::frame() {
     else if (!anyDown) genPress = false;
   }
   const bool conHas = midiCon && !modal && !ui.menu.open && !genIn && ((midiConRect().contains(in.mx, in.my) && ui.active == 0 && drag == DRAG_NONE) || mcDrag);
-  const bool genHas = (genIn || IsGenId(ui.active)) && !ui.menu.open && drag == DRAG_NONE && stepDraw == 0 && (ui.active == 0 || IsGenId(ui.active)) &&
+  const bool genHas = (genIn || ideasMoving || rhythmDrag >= 0 || IsGenId(ui.active)) && !ui.menu.open && drag == DRAG_NONE && stepDraw == 0 && (ui.active == 0 || IsGenId(ui.active)) &&
                       (genPress || !(in.down[0] || in.down[1] || in.down[2]));
   struct { int mx, my; bool down[3], pressed[3], released[3], dbl; float wheel; } genHeld;
   if (genHas) {
@@ -2413,8 +2430,12 @@ bool App::frame() {
         if (!melodyView) drawGrid();
         {
           const bool pop = melodyVoicingPanel && melodyView == 2;
-          const bool inside = pop && voicingRect().contains(in.mx, in.my);
-          if (pop && !inside && in.pressed[0] && (in.my < 171 || in.my >= 189)) melodyVoicingPanel = false;
+          const bool rhythmPop = chordRhythmPanel && melodyView == 2;
+          const bool insideVoice = pop && voicingRect().contains(in.mx, in.my);
+          const bool insideRhythm = rhythmPop && chordRhythmRect().contains(in.mx, in.my);
+          const bool inside = insideVoice || insideRhythm;
+          if (pop && !insideVoice && !ui.menu.open && in.pressed[0] && (in.my < 171 || in.my >= 189)) melodyVoicingPanel = false;
+          if (rhythmPop && !insideRhythm && !ui.menu.open && in.pressed[0] && (in.my < 171 || in.my >= 189)) cancelRhythmPreview();
           const int mx = in.mx, my = in.my;
           bool down[3], pressed[3], released[3];
           const float wheel = in.wheel;
@@ -2429,6 +2450,7 @@ bool App::frame() {
             memcpy(in.down, down, sizeof down); memcpy(in.pressed, pressed, sizeof pressed); memcpy(in.released, released, sizeof released);
           }
           if (melodyVoicingPanel && melodyView == 2) drawVoicingPanel();
+          if (chordRhythmPanel && melodyView == 2) drawChordRhythmPanel();
         }
       } else if (rightTab == 4) drawScenes();
       else if (rightTab == 5) drawSong();
@@ -8199,8 +8221,10 @@ void App::generateButton(int x, int y, int w, int h) {
 Rect App::genRect() const {
   if (p->S().editorView) {
     const int pw = Min(740, W - 8), ph = Min(470, H - 12);
-    return Rect(Clamp((genBtn.w ? genBtn.r() : W - 8) - pw, 4, Max(4, W - pw - 4)),
-                Clamp(Max(225, genBtn.w ? genBtn.b() + 16 : 120), 4, Max(4, H - ph - 4)), pw, ph);
+    const int page = Clamp(p->S().editorView - 1, 0, 1);
+    const int x = ideasX[page] < 0 ? (genBtn.w ? genBtn.r() : W - 8) - pw : ideasX[page];
+    const int y = ideasY[page] < 0 ? Max(225, genBtn.w ? genBtn.b() + 16 : 120) : ideasY[page];
+    return Rect(Clamp(x, 4, Max(4, W - pw - 4)), Clamp(y, 4, Max(4, H - ph - 4)), pw, ph);
   }
   const int pw = 485, ph = 286;
   int right = genBtn.w > 0 ? genBtn.r() : W - 8;
@@ -8209,8 +8233,78 @@ Rect App::genRect() const {
   return Rect(x, y, pw, ph);
 }
 
+void App::cancelRhythmPreview() {
+  if (rhythmPreviewEngine >= 0) {
+    p->previewRhythmEngine = -1;
+    p->publishMelodies();
+  }
+  p->previewRhythmChord = 0; p->previewRhythmInherit = false;
+  rhythmPreviewEngine = -1; rhythmPage = 0; rhythmDrag = -1;
+  rhythmPreviewChord = 0; chordRhythmPanel = false;
+}
+
+void App::beginRhythmPreview(int kind, u32 chord) {
+  cancelRhythmPreview();
+  rhythmPreviewEngine = p->cur; rhythmPreviewPattern = p->S().current;
+  rhythmPreviewKind = kind; rhythmPreviewSerial = p->stateSerial; rhythmPage = 1;
+  rhythmPageIndex = 0; rhythmSelected = 0; rhythmSourceEngine = (p->cur + 1) % Plugin::kEngines;
+  rhythmSourcePattern = p->seqs[rhythmSourceEngine].current; rhythmSourcePad = 0;
+  p->previewRhythmEngine = rhythmPreviewEngine; p->previewRhythmPattern = rhythmPreviewPattern;
+  p->previewRhythmKind = kind;
+  rhythmPreviewChord = chord; p->previewRhythmChord = chord;
+  chordRhythmInherit = false;
+  auto& r = p->previewRhythm;
+  const auto& lane = p->S().pats[rhythmPreviewPattern].melody;
+  r = lane.rhythm[kind];
+  if (chord) {
+    chordRhythmInherit = true;
+    for (int i = 0; i < lane.count; ++i) if (lane.events[i].id == chord) {
+      if (lane.events[i].chordRhythm.steps) { r = lane.events[i].chordRhythm; chordRhythmInherit = false; }
+      break;
+    }
+  }
+  p->previewRhythmInherit = chordRhythmInherit;
+  if (!r.steps) {
+    r = {}; r.rate = 3; r.steps = 16;
+    for (int i = 0; i < 16; i += 4) r.length[i] = 1;
+    if (!chord) r.enabled = 1;
+  }
+  p->publishMelodies();
+}
+
+Rect App::chordRhythmRect() const {
+  const int w = Min(740, W - 8), h = Min(470, H - 8);
+  return Rect(Clamp(chordRhythmAnchorX, 4, Max(4, W - w - 4)),
+              Clamp(189, 4, Max(4, H - h - 4)), w, h);
+}
+
+void App::drawChordRhythmPanel() {
+  const Rect r = chordRhythmRect();
+  cv.fill(r, Col.panel); cv.frame(r, Col.frame);
+  cv.textBox(FONT_TITLE, Rect(r.x + 14, r.y + 5, r.w - 60, 25), "CHORD RHYTHM", Col.panelInk);
+  if (btn(HashId("chord.rhythmClose"), Rect(r.r() - 39, r.y + 7, 27, 21), "x")) { cancelRhythmPreview(); return; }
+  cv.fill(Rect(r.x + 12, r.y + 34, r.w - 24, 1), Col.frame);
+  drawRhythmEditor(r);
+}
+
+void App::moveIdeasWindow() {
+  const int page = Clamp(p->S().editorView - 1, 0, 1);
+  Rect r = genRect();
+  Rect title(r.x, r.y, r.w - 140, 30);
+  if (title.contains(in.mx, in.my) && in.pressed[0]) {
+    ideasMoving = true; ideasDX = in.mx - r.x; ideasDY = in.my - r.y;
+  }
+  if (ideasMoving) {
+    if (!in.down[0]) ideasMoving = false;
+    else {
+      ideasX[page] = Clamp(in.mx - ideasDX, 4, Max(4, W - r.w - 4));
+      ideasY[page] = Clamp(in.my - ideasDY, 4, Max(4, H - r.h - 4));
+    }
+  }
+}
+
 void App::drawGenerate() {
-  if (p->S().editorView && melodyUtility) { drawMelodyUtility(); return; }
+  if (p->S().editorView && melodyUtility == 2) { drawMelodyUtility(); return; }
   if (p->S().editorView) { drawMelodicGenerate(); return; }
   const Rect pr = genRect();
   const int px = pr.x, py = pr.y;
@@ -13911,6 +14005,37 @@ static void Propagate(Engine& e, int pad, int layer, const PadParams& before, bo
 
 // the classic left column of the pad editor: name, meter, M S Pad Layer, "Pad options...", 8 layer rows (the selected one is a tab
 // joined to the editor panel)
+void App::drawPadPhase(int x, int y, PadParams& pp) {
+  const Rect r(x, y, 18, 18);
+  learnIntBtn(r, &pp.padInvert, "Pad Polarity Invert");
+  if (btn(HashId("pe.polarity"), r, "\xC3\x98", pp.padInvert != 0)) pp.padInvert = !pp.padInvert;
+  if (ui.mouseIn(r)) hint = Str::fmt("Pad polarity invert: %s", pp.padInvert ? "On" : "Off").c();
+}
+
+void App::drawPadSolo(int x, int y, PadParams& pp) {
+  const bool globalSolo = AtomicLoad(&p->globalPadSoloScope) != 0;
+  if (globalSolo) btnOnC = 0xFF00A8B5;
+  const Rect soloButton(x, y, 18, 18);
+  if (btn(HashId("pe.s"), soloButton, "S", pp.solo)) pp.solo = !pp.solo;
+  if (globalSolo) cv.rrectStroke(soloButton, 2, 1, 0xFF00A8B5);
+  const Rect scopeArrow(x + 18, y, 12, 18);
+  const u32 scopeId = HashId("pe.soloscope");
+  if (btn(scopeId, scopeArrow, "", false)) {
+    static const char* scopes[] = {"Engine Solo", "Global Solo"};
+    ui.openMenu(scopeId, scopeArrow.x, scopeArrow.b(), scopes, 2);
+    ui.menu.checked = globalSolo ? 1 : 0;
+  }
+  const u32 arrowInk = Col.icon;
+  cv.tri(scopeArrow.x + 3.f, scopeArrow.y + 7.f, scopeArrow.x + 9.f, scopeArrow.y + 7.f,
+         scopeArrow.x + 6.f, scopeArrow.y + 11.f, arrowInk);
+  const int scopePick = ui.menuResult(scopeId);
+  if (scopePick == 0 || scopePick == 1) AtomicStore(&p->globalPadSoloScope, scopePick);
+  if (Col.decor == DECOR_BRICKS || Col.decor == DECOR_HEAT) btnOnC = 0;
+  btnNoLearn = false;
+  if (ui.mouseIn(Rect(x, y, 18, 18))) hint = Str::fmt("%s Solo: %s", globalSolo ? "Global" : "Engine", pp.solo ? "On" : "Off").c();
+  if (ui.mouseIn(scopeArrow)) hint = "Choose pad solo scope";
+}
+
 void App::drawPadEditorLeftMain() {
   Engine& e = p->E();
   int pad = p->selPad;
@@ -13956,16 +14081,14 @@ void App::drawPadEditorLeftMain() {
   if (ui.mouseIn(Rect(315, 495 + oy, 18, 18))) hint = Str::fmt("Mute: %s", pp.mute ? "On" : "Off").c();
   if (Col.decor == DECOR_BRICKS) btnOnC = 0xFFFFD23F;
   if (Col.decor == DECOR_HEAT) btnOnC = 0xFFFF8A1F;
-  if (btn(HashId("pe.s"), Rect(335, 495 + oy, 18, 18), "S", pp.solo)) pp.solo = !pp.solo;
-  if (Col.decor == DECOR_BRICKS || Col.decor == DECOR_HEAT) btnOnC = 0;
-  btnNoLearn = false;
-  if (ui.mouseIn(Rect(335, 495 + oy, 18, 18))) hint = Str::fmt("Solo: %s", pp.solo ? "On" : "Off").c();
+  drawPadSolo(335, 495 + oy, pp);
+  drawPadPhase(365, 495 + oy, pp);
   refLearn("All Pads", "G", MAPTYPE_CONT);   // 9.79: the design's names
-  if (btn(HashId("pe.allp"), Rect(355, 495 + oy, 36, 18), "Pad", applyAllPads)) applyAllPads = !applyAllPads;
-  if (ui.mouseIn(Rect(355, 495 + oy, 36, 18))) hint = Str::fmt("Actions Apply To All Pads: %s", applyAllPads ? "On" : "Off").c();
+  if (btn(HashId("pe.allp"), Rect(384, 495 + oy, 22, 18), "Pad", applyAllPads)) applyAllPads = !applyAllPads;
+  if (ui.mouseIn(Rect(384, 495 + oy, 22, 18))) hint = Str::fmt("Actions Apply To All Pads: %s", applyAllPads ? "On" : "Off").c();
   refLearn("All Layers", "G", MAPTYPE_CONT);
-  if (btn(HashId("pe.alll"), Rect(393, 495 + oy, 36, 18), "Layer", applyAllLayers)) applyAllLayers = !applyAllLayers;
-  if (ui.mouseIn(Rect(393, 495 + oy, 36, 18))) hint = Str::fmt("Actions Apply to All Layers: %s", applyAllLayers ? "On" : "Off").c();
+  if (btn(HashId("pe.alll"), Rect(407, 495 + oy, 30, 18), "Layer", applyAllLayers)) applyAllLayers = !applyAllLayers;
+  if (ui.mouseIn(Rect(407, 495 + oy, 30, 18))) hint = Str::fmt("Actions Apply To All Layers: %s", applyAllLayers ? "On" : "Off").c();
   // "Pad options..."
   Rect po(313, 520 + oy, 82, 21);
   if (btn(HashId("pe.relative"), Rect(397, 520 + oy, 35, 21), relativeMultiEdit ? "Rel" : "Abs", relativeMultiEdit))
@@ -14014,8 +14137,11 @@ void App::drawPadEditorLeftMain() {
     const u32 emptyInk = !ls && !showMiss && !Col.soft && !gStyleOn ? (isCur ? 0xFFC6CFD2 : 0xFFA3ACAF) : 0;
     cv.text(FONT_SMALL, Col.decor == DECOR_HEAT ? 318.f : 316.f, r.y, nm, !ls && showMiss ? Col.bad : emptyInk ? emptyInk : (isCur && (Col.decor == DECOR_BRICKS || Col.decor == DECOR_ARCADE) ? Col.caption : Col.decor == DECOR_HEAT ? (isCur ? 0xFFFFFFFF : ls ? 0xFFD2CFCB : 0xFF8E8B87) : Col.text));   // classic: 3 px in from the row's edge
     cv.popClip();
-    Rect mr(315, r.y + 16, 18, 14), sr(335, r.y + 16, 18, 14);
-    bool overMS = ui.mouseIn(mr) || ui.mouseIn(sr);
+    Rect mr(315, r.y + 16, 18, 14), sr(335, r.y + 16, 18, 14), phaseRect(355, r.y + 16, 18, 14);
+    bool overMS = ui.mouseIn(mr) || ui.mouseIn(sr) || ui.mouseIn(phaseRect);
+    learnIntBtn(phaseRect, &lp.phase, "Layer Phase Invert");
+    if (btn(HashId("ly.phase", l), phaseRect, "\xC3\x98", lp.phase != 0)) lp.phase = !lp.phase;
+    if (ui.mouseIn(phaseRect)) hint = Str::fmt("Layer phase invert: %s", lp.phase ? "On" : "Off").c();
     if (ls || showMiss || p->learnOn) {   // (9.79: an empty layer's too in Learn mode, as designed)
       if (p->learnOn) {   // 9.79 (as designed): they learn as the layer's Mute / Solo setting
         learnSpot(mr, p->intParamTarget(p->cur, &lp.lmute), "Mute");
@@ -14034,7 +14160,7 @@ void App::drawPadEditorLeftMain() {
       if (ui.mouseIn(sr)) hint = Str::fmt("Solo: %s", lp.lsolo ? "On" : "Off").c();
     }
     if (ls || showMiss) {
-      Rect lmr(355, r.y + 16, 72, 14);
+      Rect lmr(375, r.y + 16, 52, 14);
       cv.fill(lmr, Col.decor == DECOR_HEAT ? 0xFF000000 : Col.onAccent);
       if (Col.decor == DECOR_HEAT) cv.frame(lmr, 0xFF2A2A2E);
       ChanRun& lrun = pd.layerRun(l);
@@ -14180,12 +14306,12 @@ void App::drawPadEditor() {
   if (btn(HashId("pe.m"), Rect(RX + 2, by, 16, 16), "M", pp.mute)) pp.mute = !pp.mute;
   if (ui.mouseIn(Rect(RX + 2, by, 16, 16))) hint = Str::fmt("Mute: %s", pp.mute ? "On" : "Off").c();
   learnIntBtn(Rect(RX + 22, by, 16, 16), &pp.solo, "Solo");
-  if (btn(HashId("pe.s"), Rect(RX + 22, by, 16, 16), "S", pp.solo)) pp.solo = !pp.solo;
-  if (ui.mouseIn(Rect(RX + 22, by, 16, 16))) hint = Str::fmt("Solo: %s", pp.solo ? "On" : "Off").c();
-  if (btn(HashId("pe.allp"), Rect(RX + 42, by, 34, 16), "Pad", applyAllPads)) applyAllPads = !applyAllPads;
-  if (ui.mouseIn(Rect(RX + 42, by, 34, 16))) hint = Str::fmt("Actions Apply To All Pads: %s", applyAllPads ? "On" : "Off").c();
-  if (btn(HashId("pe.alll"), Rect(RX + 79, by, 37, 16), "Layer", applyAllLayers)) applyAllLayers = !applyAllLayers;
-  if (ui.mouseIn(Rect(RX + 79, by, 37, 16))) hint = Str::fmt("Actions Apply to All Layers: %s", applyAllLayers ? "On" : "Off").c();
+  drawPadSolo(RX + 22, by, pp);
+  drawPadPhase(RX + 54, by, pp);
+  if (btn(HashId("pe.allp"), Rect(RX + 72, by, 18, 16), "Pad", applyAllPads)) applyAllPads = !applyAllPads;
+  if (ui.mouseIn(Rect(RX + 72, by, 18, 16))) hint = Str::fmt("Actions Apply To All Pads: %s", applyAllPads ? "On" : "Off").c();
+  if (btn(HashId("pe.alll"), Rect(RX + 90, by, ED_LW - 90, 16), "Layer", applyAllLayers)) applyAllLayers = !applyAllLayers;
+  if (ui.mouseIn(Rect(RX + 90, by, ED_LW - 90, 16))) hint = Str::fmt("Actions Apply to All Layers: %s", applyAllLayers ? "On" : "Off").c();
   // "Pad options..." bar
   Rect po(RX, ED_Y + 76, 80, 17);
   if (btn(HashId("pe.relative"), Rect(RX + 82, ED_Y + 76, ED_LW - 82, 17), relativeMultiEdit ? "Rel" : "Abs", relativeMultiEdit))
@@ -14213,8 +14339,11 @@ void App::drawPadEditor() {
     if (isCur) cv.fill(Rect(r.x, r.y, 3, r.h), Col.rowTint ? RowColor(pad) : Col.accent);
     cv.textBox(FONT_SMALL, Rect(r.x + 4, r.y + 1, r.w - 8, 14), ls ? ls->name.c() : (miss.empty() ? "Empty Layer" : "missing"),
                ls ? Col.text : (miss.empty() ? Col.textFaint : Col.bad));
-    Rect mr(r.x + 4, r.y + 15, 18, 17), sr(r.x + 24, r.y + 15, 18, 17);
-    bool overMS = ui.mouseIn(mr) || ui.mouseIn(sr);
+    Rect mr(r.x + 4, r.y + 15, 18, 17), sr(r.x + 24, r.y + 15, 18, 17), phaseRect(r.x + 44, r.y + 15, 18, 17);
+    bool overMS = ui.mouseIn(mr) || ui.mouseIn(sr) || ui.mouseIn(phaseRect);
+    learnIntBtn(phaseRect, &lp.phase, "Layer Phase Invert");
+    if (btn(HashId("ly.phase", l), phaseRect, "\xC3\x98", lp.phase != 0)) lp.phase = !lp.phase;
+    if (ui.mouseIn(phaseRect)) hint = Str::fmt("Layer phase invert: %s", lp.phase ? "On" : "Off").c();
     if (ls || !miss.empty()) {
       learnIntBtn(mr, &lp.lmute, "Mute");   // 9.79: the layer's own settings (as the classic skin)
       if (btn(HashId("ly.m", l), mr, "M", lp.lmute)) lp.lmute = !lp.lmute;
@@ -14222,7 +14351,7 @@ void App::drawPadEditor() {
       if (btn(HashId("ly.s", l), sr, "S", lp.lsolo)) lp.lsolo = !lp.lsolo;
       if (ui.mouseIn(mr)) hint = Str::fmt("Mute: %s", lp.lmute ? "On" : "Off").c();
       if (ui.mouseIn(sr)) hint = Str::fmt("Solo: %s", lp.lsolo ? "On" : "Off").c();
-      Rect lmr(r.x + 46, r.y + 17, r.w - 51, 13);
+      Rect lmr(r.x + 65, r.y + 17, r.w - 70, 13);
       cv.fill(lmr, Col.meterBg);
       MeterTake(pd.layerRun(l));
       cv.fill(Rect(lmr.x, lmr.y, (int)(lmr.w * MeterPos(pd.layerRun(l))), lmr.h), Col.rowTint ? RowColor(pad) : Col.good);
@@ -18239,6 +18368,7 @@ void App::drawStrip(int x, const Strip& st, int view) {
   char idb[32];
   sprintf(idb, "mx%d.%d.%d", st.kind, st.a, st.b);
   auto kid = [&](const char* w) { static char b2[48]; snprintf(b2, sizeof b2, "%s.%s", idb, w); return (const char*)b2; };
+
   gKnobMix = G;   // 9.80 (as designed): black knobs with a start mark, captions in the small caption font
   if (G) gCapFont = FONT_CAP;
   if (view == 1 && sends) {   // Sends (9.75, as designed: the Aux and Master channels, which have none, keep their Mix controls)

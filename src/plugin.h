@@ -40,7 +40,7 @@ struct StateWriterMutex {
 #define PLUG_VENDOR "Heist"
 #define HEIST_VER_MAJOR 11
 #define HEIST_VER_MINOR 28
-#define HEIST_MAC_BUILD 65
+#define HEIST_MAC_BUILD 72
 #define HEIST_STRINGIFY_DETAIL(x) #x
 #define HEIST_STRINGIFY(x) HEIST_STRINGIFY_DETAIL(x)
 #define HEIST_BASE_VERSION HEIST_STRINGIFY(HEIST_VER_MAJOR) "." HEIST_STRINGIFY(HEIST_VER_MINOR)
@@ -110,6 +110,7 @@ struct Plugin {
   unsigned char srcBip[64] = {};     // modulation sources set to bipolar (the strip's right-click "Unipolar" off): value 0..1 -> -1..1
   const char* engineName(int e, char* buf) const;
   Mixer mix;                 // Global Mixer (engine channels, Aux 1-4, Master)
+  int globalPadSoloScope = 0; // 0 = solo within each engine, 1 = solo pads across the plugin
   MixBus* bus = nullptr;
   // transport (shared by every engine)
   bool internalPlay = false;
@@ -569,12 +570,15 @@ struct Plugin {
   // the editor and uses the last available snapshot if a publish is in flight.
   int melodyExchange = 0, melodyPublished = 0;
   bool melodyPending[kEngines][Sequencer::kPatterns] = {};
-  unsigned long long melodyRhythmHash[kEngines][Sequencer::kPatterns] = {};
   Melody melodyStaged[kEngines][Sequencer::kPatterns] = {};
   Melody melodyAudio[kEngines][Sequencer::kPatterns] = {};
   int melodyPlayPattern[kEngines] = {-1,-1,-1,-1,-1,-1,-1,-1};
   double melodyPlayOrigin[kEngines] = {};
   bool hasMelodyAudio = false;
+  int previewRhythmEngine = -1, previewRhythmPattern = -1, previewRhythmKind = 0;
+  u32 previewRhythmChord = 0;
+  bool previewRhythmInherit = false;
+  MelodyRhythm previewRhythm;
   void publishMelodies();
   void receiveMelodies();
   // 9.30: the Sampler. The input is copied first (hosts may hand the same buffers in and out)

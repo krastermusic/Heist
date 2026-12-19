@@ -277,13 +277,30 @@ struct App {
   bool genOpen = false;
   int melodyUtility = 0, rhythmPage = 0, rhythmSource = 0;
   int bassTarget = -1, bassOctaves = 1, bassPad = 0;
-  bool bassLowest = false;
+  bool bassLowest = false, bassSustained = false;
   Rect genBtn;                 // the button, in window coordinates (the panel hangs from it)
   Rect genGear;                // the pattern toolbar's gear (when the button is in its menu)
   bool genPress = false;       // a mouse press started on the panel (it keeps the mouse till it's let go)
   u32 genRng = 0;
   int genRecent[8] = {-1, -1, -1, -1, -1, -1, -1, -1}, genRecentPos = 0;   // the last patterns used (not again so soon)
+  int ideasX[2] = {-1, -1}, ideasY[2] = {-1, -1};
+  bool ideasMoving = false;
+  int ideasDX = 0, ideasDY = 0;
   Rect genRect() const;
+  void moveIdeasWindow();
+  int rhythmPreviewEngine = -1, rhythmPreviewPattern = -1, rhythmPreviewKind = 0, rhythmPreviewSerial = -1;
+  int rhythmDrag = -1, rhythmDragX = 0, rhythmSelected = 0;
+  bool rhythmWasHit = false, rhythmDragged = false;
+  int rhythmPageIndex = 0, rhythmSourceEngine = 0, rhythmSourcePattern = 0, rhythmSourcePad = 0;
+  MelodyRhythm rhythmBefore;
+  void cancelRhythmPreview();
+  bool chordRhythmPanel = false, chordRhythmInherit = false;
+  u32 rhythmPreviewChord = 0;
+  int chordRhythmAnchorX = 0;
+  Rect chordRhythmRect() const;
+  void drawChordRhythmPanel();
+  void beginRhythmPreview(int kind, u32 chord = 0);
+  void drawRhythmEditor(Rect r);
   void generateButton(int x, int y, int w, int h);
   void drawGenerate();
   void drawMelodicGenerate();
@@ -345,6 +362,12 @@ struct App {
   void drawSoundPower(Rect button, bool synth, bool mixer = false);
   void drawPercussion(Rect box);
   void drawSynthPresets(Rect button, PercPatch& patch, bool locked);
+  bool loadSynthBrowserPreset(PercPatch& patch, int factory, const char* userPath);
+  void stepSynthPreset(PercPatch& patch, int direction);
+  struct SynthBrowserPosition {
+    int serial = -1, factory = -1;
+    Str userPath;
+  } synthBrowser[Plugin::kEngines][Engine::kPads];
   void saveSynthPreset(const char* name);
   static constexpr int kNameSynthPreset = 3902;
   Str synthPresetDraft;
@@ -1122,7 +1145,7 @@ struct App {
   int voicingAnchorX = 0;
   int chordIdeaSelected = -1, chordIdeaDrag = -1;
   int chordIdeaAuditionEngine = -1;
-  bool chordIdeaResize = false, chordIdeaAudition = false;
+  bool chordIdeaResize = false, chordIdeaAudition = false, chordIdeaVoicingOpen = false;
   int chordIdeaDragX = 0, chordIdeaDragLength = 0, chordIdeaAuditionIndex = -1;
   float chordIdeaScroll = 0;
   bool chordIdeaEnsureVisible = false;
@@ -1142,6 +1165,8 @@ struct App {
   void melodyToggleSelection(u32 id);
   void drawMelody();
   void drawFooter();
+  void drawPadSolo(int x, int y, PadParams& pp);
+  void drawPadPhase(int x, int y, PadParams& pp);
   void drawPadEditor();
   void drawWave(Rect r);
   void drawSections();

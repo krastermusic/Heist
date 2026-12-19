@@ -1,4 +1,4 @@
-Heist 11.28-macos.55 — Universal macOS
+Heist 11.28-macos.72 — Universal macOS
 =====================================
 
 VST3, CLAP and AUv2 support Apple Silicon and Intel Macs.

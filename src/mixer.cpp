@@ -58,7 +58,7 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
     GlobalChan& c = ech[e];
     memcpy(L, b.engIn[e][0], n * sizeof(float));
     memcpy(R, b.engIn[e][1], n * sizeof(float));
-    bool muted = c.mute || (engSolo && !c.solo);
+    bool muted = c.mute || (globalPadSoloActive ? !(soloPadEngines & (1u << e)) : (engSolo && !c.solo));
     const float* xm = c.run.xm;   // TransMod of the engine (9.14)
     float g = muted ? 0.f : FaderGain(xm[XP_LEVEL] != 0 ? XFaderDb(c.level, xm[XP_LEVEL], 2.f) : c.level);
     if (g > 0) b.followNow.capture(FxNoiseSource::engine(e), L, R, n, g);
