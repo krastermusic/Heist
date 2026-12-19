@@ -163,6 +163,7 @@ void Engine::startVoice(Voice& v, int pad, int layer, Sample* s, float vel01, in
   v.s = s;
   v.mode = Clamp(p.mode, 0, MODE_COUNT - 1);
   v.choke = Clamp(p.choke, 0, CHOKE_COUNT - 1);
+  v.sliceGroup = p.sliceGroup;
   s->users++;
   double last = Max(1, s->frames - 1);
   // markers, then the Start / End Offset knobs (0.5 = at the marker, cubic, measured in the region length)
@@ -724,7 +725,16 @@ void Engine::triggerPad(int pad, float vel01, int gateSamples, const HitMods* mo
     if (samePad && v.melodic && mods && mods->melodic &&
         (v.choke == CHOKE_SELF || v.choke == CHOKE_PAD || v.choke == CHOKE_SELF_OTHERS || v.choke == CHOKE_PADTYPE)) continue;
     bool cut = false;
-    switch (v.choke) {
+    // Slice groups span pads, but never cut unrelated instruments or layers.
+    // The incoming slice's mode determines whether earlier tails are cut.
+    if (v.sliceGroup > 0)
+      for (int k = 0; k < np && !cut; ++k)
+        if (play[k] >= 0) {
+          const PadParams& lp = pd.layerP(play[k]);
+          cut = lp.sliceMode == 1 && lp.sliceGroup == v.sliceGroup &&
+                v.s == AtomicLoad(&pd.layerSample(play[k]));
+        }
+    if (!cut) switch (v.choke) {
       case CHOKE_SELF:
         for (int k = 0; k < np && !cut; k++) cut = samePad && v.layer == play[k];
         break;

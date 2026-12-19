@@ -1,3 +1,16 @@
+11.28.76 (macOS, local)
+- Make the slicer's START and END labels draggable with the same snapping as their region handles.
+
+11.28.75 (macOS, local)
+- Fix manual Reslice: Done updates existing pad slice boundaries to the edited markers, preserving pattern timing, layer settings and locks.
+
+11.28.74 (macOS, local)
+- Add Mono and Overlap playback to the slicer. Mono releases earlier slices in the same source group on the next trigger; Overlap lets them finish at their source boundaries.
+- Keep slice starts independent of pattern timing and retain the existing Smoothing control.
+
+11.28.73 (macOS, local)
+- Preserve exact edited slice boundaries on extracted pads in both quantize modes. Pattern Shift no longer changes audio boundaries.
+
 11.28.72 (macOS, local)
 - Separate whole-pattern and selected-chord rhythm editing in Chord mode.
 - Add sustained Extract Bass with per-note rhythm bypass.

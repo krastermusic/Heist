@@ -305,6 +305,7 @@ static const ParamField kFields[] = {
     PF("reso", 0, reso, 0, 1),               PF("pre", 0, preDelay, 0, 1),               PF("start", 0, start, 0, 1),
     PF("end", 0, end, 0, 1),                 PF("soff", 0, startOff, 0, 1),              PF("eoff", 0, endOff, 0, 1),
     PF("slfade", 0, sliceFadeMs, 0, 20),
+    PF("slgroup", 1, sliceGroup, 0, 513),   PF("slmode", 1, sliceMode, 0, 2),
     PF("loops", 0, loopStart, 0, 1),         PF("loope", 0, loopEnd, 0, 1),              PF("xf", 0, xfade, 0, 1),
     PF("xc", 0, xcurve, -1, 1),              PF("lrel", 1, loopRel, 0, 1),               PF("lalt", 1, loopAlt, 0, 1),
     PF("ts", 1, ts, 0, 1),                   PF("tsa", 0, tsAmount, 0.01f, 8),               PF("tsf", 1, tsFast, 0, 1),

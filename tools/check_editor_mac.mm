@@ -1418,6 +1418,32 @@ int main(int argc, char** argv) {
     }
     a.settings.theme = slicerTheme;
     SetTheme(slicerTheme);
+    {
+      const SlicerLayout saved = sl;
+      sl.a = sl.s->frames / 4;
+      sl.b = sl.s->frames * 3 / 4;
+      sl.zeroCrossing = false;
+      sl.viewA = 0; sl.viewB = 1;
+      const int start = sl.a, end = sl.b;
+      const int ax = 320 + (int)lround(sl.a * 1065.0 / sl.s->frames);
+      const int bx = 320 + (int)lround(sl.b * 1065.0 / sl.s->frames);
+      a.in.down[0] = a.in.pressed[0] = true;
+      move(ax + 24, 140);  // START label, away from the handle
+      assert(sl.a == start && sl.b == end);
+      move(ax + 44, 140);
+      assert(sl.a > start && sl.b == end);
+      a.in.down[0] = false; a.in.released[0] = true;
+      move(ax + 44, 140);
+      const int movedStart = sl.a;
+      a.in.down[0] = a.in.pressed[0] = true;
+      move(bx - 24, 140);  // END label
+      assert(sl.a == movedStart && sl.b == end);
+      move(bx - 44, 140);
+      assert(sl.b < end && sl.a == movedStart);
+      a.in.down[0] = false; a.in.released[0] = true;
+      move(bx - 44, 140);
+      static_cast<SlicerLayout&>(sl) = saved;
+    }
     a.firstFrame = true;
     fprintf(stderr, "Slicer region handles keep both contrast strokes in every skin\n");
     fprintf(stderr, "Slicer pan and zoom checks passed\n");
@@ -1623,7 +1649,47 @@ int main(int argc, char** argv) {
     a.settings.quantizeLoops = false;
     a.slicerExtract(false, true);
     assert(sliced.vel[1][3] && !sliced.vel[1][4]);
+    // Extracted audio must retain the exact edited boundaries in either
+    // quantize mode, even when Shift cannot represent the marker exactly.
+    sl.marks[0].pos = sl.a + span / 5 + 13;
+    for (bool quantized : {false, true}) {
+      a.settings.quantizeLoops = quantized;
+      a.slicerExtract(true, false);
+      const double last = Max(1, sl.s->frames - 1);
+      const auto& first = p->E().pads[0].layerP(0);
+      const auto& second = p->E().pads[1].layerP(0);
+      assert(fabs(first.start * last - sl.a) < 0.1);
+      assert(fabs(first.end * last - sl.marks[0].pos) < 0.1);
+      assert(fabs(second.start * last - sl.marks[0].pos) < 0.1);
+      assert(fabs(second.end * last - Min((double)sl.b, last)) < 0.1);
+    }
     a.settings.quantizeLoops = oldQuantize;
+
+    // Slice playback is scoped to the source group and independent of grid timing.
+    {
+      Engine& engine = p->E();
+      auto& first = engine.pads[0].layerP(0);
+      auto& second = engine.pads[1].layerP(0);
+      assert(first.sliceGroup > 0 && first.sliceGroup == second.sliceGroup);
+      auto held = [&](int pad) {
+        for (int i = 0; i < Engine::kVoices; ++i)
+          if (engine.voices[i].active && engine.voices[i].pad == pad && engine.voices[i].eRelT < 0) return i;
+        return -1;
+      };
+      engine.allNotesOff();
+      first.sliceMode = second.sliceMode = 2;
+      engine.triggerPad(0, 1, -1, nullptr, -1, 0);
+      const int overlap = held(0);
+      assert(overlap >= 0);
+      engine.triggerPad(1, 1, -1, nullptr, -1, 0);
+      assert(engine.voices[overlap].eRelT < 0);
+      first.sliceMode = second.sliceMode = 1;
+      engine.triggerPad(1, 1, -1, nullptr, -1, 0);
+      assert(engine.voices[overlap].eRelT >= 0 && held(1) >= 0);
+      const auto saved = p->save();
+      assert(strstr(saved.c(), "slmode=1") && strstr(saved.c(), "slgroup="));
+      engine.allNotesOff();
+    }
 
     // Explicit pad selection follows the slice while preserving the waveform zoom.
     PadParams focus = p->E().pads[0].p;
@@ -1638,6 +1704,37 @@ int main(int argc, char** argv) {
 
     a.closeSlicer(false);
     assert(!sl.open && p->S().pats[0].vel[0][0] == 77);
+    // Done in manual Reslice must update the existing audio boundaries without
+    // rebuilding the pattern, resetting layer controls, or touching locks.
+    {
+      a.openSlicer(argv[1], true);
+      const auto restore = sl.snapshot;
+      const int frames = sl.s->frames;
+      sl.a = 0; sl.b = frames;
+      sl.marks.clear();
+      sl.marks.push({frames / 4, true});
+      sl.marks.push({frames / 2, true});
+      sl.classify = sl.useLayers = false;
+      a.slicerExtract(true, false);
+      auto& eng = p->E();
+      const float lockedStart = eng.pads[2].p.start;
+      eng.pads[2].p.dlock = 1;
+      eng.pads[1].p.tune = 3;
+      const int moved = sl.marks[0].pos + Min(300, frames / 100);
+      sl.marks[0].pos = moved;
+      sl.marks[1].pos += Min(100, frames / 200);
+      const int next = sl.marks[1].pos;
+      const int velocity = p->S().pats[0].vel[0][0];
+      sl.patDirty = true;
+      move(600, 280);
+      a.closeSlicer(true);
+      assert(fabs(eng.pads[0].p.end * (frames - 1) - moved) < .1);
+      assert(fabs(eng.pads[1].p.start * (frames - 1) - moved) < .1);
+      assert(fabs(eng.pads[1].p.end * (frames - 1) - next) < .1);
+      assert(eng.pads[1].p.tune == 3 && eng.pads[2].p.start == lockedStart);
+      assert(p->S().pats[0].vel[0][0] == velocity);
+      assert(p->load(restore.c()));
+    }
     fprintf(stderr, "Reslice source, explicit extraction, marker revert and Cancel passed\n");
     // Spread a layered sound from the middle of bank B across other banks, preserving protected destinations.
     p->cur = 3;

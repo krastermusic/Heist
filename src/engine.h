@@ -141,6 +141,8 @@ struct PadParams {
   float loopEnd = 0.5f;   // Loop End Offset knob (0.5 = at the Loop End marker)
   float lmS = -1, lmE = -1;   // 9.25: the Loop Start / End markers, 0..1 of the file (-1 = the Start / End marker)
   float sliceFadeMs = 0; // nondestructive fade at the edges of an extracted slice
+  int sliceGroup = 0;    // 0 = ordinary layer; nonzero groups extracted slices within an engine
+  int sliceMode = 0;     // 0 = legacy, 1 = mono, 2 = overlap
   float xfade = 0;        // 0..1: crossfade = half this x the loop length
   float xcurve = 0;       // -1..1
   int loopRel = 0;        // "Loop In Release": keep looping while the note releases
@@ -295,6 +297,7 @@ struct Voice {
   int key = -1;          // MIDI note that started it (for gated notes)
   int mode = MODE_ONESHOT;
   int choke = CHOKE_NONE;
+  int sliceGroup = 0;
   Sample* s = nullptr;
   double pos = 0, inc = 1;
   double startPos = 0, endPos = 0;

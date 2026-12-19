@@ -16479,6 +16479,7 @@ void App::openSlicer(const char* path, bool manualExtract) {
       else if (!strncmp(t, "mode ", 5)) sl.transient = atoi(t + 5) == 0;
       else if (!strncmp(t, "sens ", 5)) sl.sens = (float)atof(t + 5);
       else if (!strncmp(t, "zerocross ", 10)) sl.zeroCrossing = atoi(t + 10) != 0;
+      else if (!strncmp(t, "playback ", 9)) sl.playbackMode = Clamp(atoi(t + 9), 1, 2);
       else if (!strncmp(t, "smooth ", 7)) {
         const double ms = atof(t + 7);
         if (isfinite(ms)) sl.smoothingMs = Clamp(ms, 0., 20.);
@@ -16516,7 +16517,10 @@ void App::openSlicer(const char* path, bool manualExtract) {
     if (!recalled) slicerTempo();
     if (!recalled || !sl.marks.n) slicerDetect();
   }
-  if (manualExtract) sl.original = static_cast<const SlicerLayout&>(sl);
+  if (manualExtract) {
+    for (int i = 0; i < sl.marks.n; ++i) sl.marks[i].editId = sl.nextEditId++;
+    sl.original = sl.applied = static_cast<const SlicerLayout&>(sl);
+  }
   if (slicerAutoLoad()) slicerExtract(true, true);
   firstFrame = true;
   p->setStatus(Str::fmt("Slicing %s%s", PathFileName(path), slicerFullNote().c()).c());
@@ -16535,9 +16539,11 @@ void App::closeSlicer(bool done) {
   p->E().setPreview(nullptr);
   slicerPreviewOff();
   if (done) {   // remember the slicing next to the sample (like the classic .gsa)
+    if (sl.manualExtract) slicerSyncReslice();
     Str t = Str::fmt("phslice 1\nregion %d %d\nmode %d\nsens %g\ndiv %d\ntempo %.6f %.6f %.6f\nauto %d\nclassify %d\ntype0 %d\nuselayers %d\n", sl.a, sl.b,
                      sl.transient ? 0 : 1, sl.sens, sl.divisions, sl.bpm, sl.bars, sl.beats, sl.autoTempo ? 1 : 0, sl.classify ? 1 : 0, sl.type0, sl.useLayers ? 1 : 0);
     if (sl.smoothingMs != 0) t += Str::fmt("smooth %g\n", sl.smoothingMs).c();
+    t += Str::fmt("playback %d\n", sl.playbackMode).c();
     if (sl.zeroCrossing) t += "zerocross 1\n";
     for (int i = 0; i < sl.marks.n; i++) t += Str::fmt("mark %d %d %d %d\n", sl.marks[i].pos, sl.marks[i].locked ? 1 : 0, sl.marks[i].type, sl.marks[i].timingAnchor).c();
     WriteWholeFile(SliceInfoPath(sl.path.c()).c(), t.c(), t.len);
@@ -16639,6 +16645,64 @@ void App::slicerDetect() {
 void App::slicerSlice(int k, int* a, int* b) const {
   *a = k == 0 ? sl.a : sl.marks[k - 1].pos;
   *b = k < sl.marks.n ? sl.marks[k].pos : sl.b;
+}
+
+// Reslice edits existing sounds in place. Keep their pattern assignments and
+// all other layer settings, including layers that happen to use another file.
+void App::slicerSyncReslice() {
+  if (!sl.s || sl.s->frames < 2) return;
+  const double last = sl.s->frames - 1;
+  const auto& old = sl.applied;
+  Engine& e = p->E();
+  int updated = 0;
+  for (auto& pad : e.pads) {
+    if (pad.p.dlock) continue;
+    for (int l = 0; l < Pad::kLayers; ++l) {
+      Sample* sample = pad.layerSample(l);
+      auto& lp = pad.layerP(l);
+      if (lp.llock || !sample || sample->frames != sl.s->frames ||
+          (sample != sl.s && (sample->path.empty() || !(sample->path == sl.path.c())))) continue;
+      if (!lp.sliceGroup && !(lp.choke == CHOKE_SELF && lp.envTrack)) continue;
+      const double start = lp.start * last, end = lp.end * last;
+      int match = -1;
+      double best = 1e30;
+      for (int k = 0; k <= old.marks.n; ++k) {
+        const int a = k ? old.marks[k - 1].pos : old.a;
+        const int b = k < old.marks.n ? old.marks[k].pos : old.b;
+        // A small tolerance also repairs slices left stale by older builds.
+        const double tolerance = Max(2.0, Min(sl.s->rate * .020, (b - a) * .20));
+        const double error = Max(fabs(start - a), fabs(end - Min((double)b, last)));
+        if (error <= tolerance && error < best) { best = error; match = k; }
+      }
+      if (match < 0) continue;
+      int newIndex = 0;
+      if (match > 0) {
+        const auto& marker = old.marks[match - 1];
+        newIndex = -1;
+        for (int j = 0; j < sl.marks.n; ++j)
+          if ((marker.editId >= 0 && sl.marks[j].editId == marker.editId) ||
+              (sl.marks[j].editId < 0 && sl.marks[j].pos == marker.pos)) {
+            newIndex = j + 1;
+            break;
+          }
+        // A deleted start has no destination. Rebuild Pattern can explicitly
+        // redistribute slices when the number of slices changes.
+        if (newIndex < 0) continue;
+      }
+      int a, b;
+      slicerSlice(newIndex, &a, &b);
+      const float ns = (float)(a / last), ne = (float)(Min((double)b, last) / last);
+      if (lp.start != ns || lp.end != ne) {
+        lp.start = ns;
+        lp.end = ne;
+        ++updated;
+      }
+    }
+  }
+  if (updated) {
+    sl.changed = true;
+    p->setStatus(Str::fmt("Reslice: updated %d pad layer%s", updated, updated == 1 ? "" : "s").c());
+  }
 }
 
 // 10.33 (the classic slicer's Classify): a slice's drum type by ear - 0 kick, 1 snare, 2 hihat, 3 percussion
@@ -16861,8 +16925,29 @@ int App::slicerPlan(int* pad, int* layer, bool* audio, int* layersOn) {
 // Audio: slices to pads 1.. (more than 64 go to further layers with Use layers); Pattern: the hits into the current pattern.
 // 9.30: locked pads, layers, patterns and tracks are left alone; pads still holding slices of this loop from an
 // earlier extraction (fewer slices now) are emptied
+// Reuse a slice group for the same source while editing it. Groups are local
+// to an engine, so other samples and other engines remain independent.
+static int SlicerGroup(Engine& e, Sample* source) {
+  bool used[514] = {};
+  int existing = 0;
+  for (auto& pad : e.pads)
+    for (int l = 0; l < Pad::kLayers; ++l) {
+      Sample* sample = pad.layerSample(l);
+      if (!sample) continue;
+      const int g = pad.layerP(l).sliceGroup;
+      if (g > 0 && g < 514) {
+        used[g] = true;
+        if (sample == source && !existing) existing = g;
+      }
+    }
+  if (existing) return existing;
+  for (int g = 1; g < 514; ++g) if (!used[g]) return g;
+  return 0;
+}
+
 void App::slicerExtract(bool audio, bool pattern, bool rebuild) {
   Engine& e = p->E();
+  const int sliceGroup = audio ? SlicerGroup(e, sl.s) : 0;
   int n = sl.marks.n + 1;
   double last = Max(1, sl.s->frames - 1);
   auto padFree = [&](int pad, int layer) { Pad& pd = e.pads[pad]; return !pd.p.dlock && !pd.layerP(layer).llock; };
@@ -16893,7 +16978,7 @@ void App::slicerExtract(bool audio, bool pattern, bool rebuild) {
   if (steps > Pattern::kMaxSteps) { steps = (int)lround(beats * .5); res = RES_2; }
   const int pLen = Clamp(steps, 1, Pattern::kMaxSteps);
   double framesPerStep = (double)(sl.b - sl.a) / Max(1, pLen);
-  static int qStep[513], qShift[513], qFrom[513];
+  static int qStep[513], qShift[513], qTiming[513];  // sequencer timing only; never used as audio boundaries
   for (int k = 0; k < Min(n, 512); k++) {
     int a, b;
     slicerSlice(k, &a, &b);
@@ -16907,20 +16992,16 @@ void App::slicerExtract(bool audio, bool pattern, bool rebuild) {
     int sh = settings.quantizeLoops ? 0 : (int)floor((x - step) * 100 + 1e-6);
     qStep[k] = step;
     qShift[k] = sh;
-    qFrom[k] = a;
+    qTiming[k] = a;
     if (!settings.quantizeLoops && k > 0) {
       auto at = [&](int s) { return sl.a + (int)floor((step + s / 100.0) * framesPerStep + 1e-4); };
       while (sh < 99 && at(sh + 1) <= a) sh++;   // (the latest Shift not after the point: a point on the grid keeps 0)
-      while (sh < 99 && at(sh) <= qFrom[k - 1]) sh++;   // (two slice points in one Shift percent: the later one a percent later)
+      while (sh < 99 && at(sh) <= qTiming[k - 1]) sh++;   // (two slice points in one Shift percent: the later one a percent later)
       qShift[k] = sh;
-      qFrom[k] = Clamp(at(sh), qFrom[k - 1] + 1, Max(qFrom[k - 1] + 1, sl.b - 1));
+      qTiming[k] = Clamp(at(sh), qTiming[k - 1] + 1, Max(qTiming[k - 1] + 1, sl.b - 1));
     }
   }
-  auto sliceAt = [&](int k, int* a, int* b) {   // (the slice's audio: as cut for the grid)
-    slicerSlice(k, a, b);
-    if (k < 512) *a = qFrom[k];
-    if (k + 1 < Min(n, 512)) *b = qFrom[k + 1];
-  };
+  // Audio always uses the edited markers, independently of pattern Shift or quantization.
   if (cls && sl.leftOut > 0)   // 10.67: said when the banks run out
     p->setStatus(Str::fmt("Classify: all banks full - %d slice%s left out", sl.leftOut, sl.leftOut == 1 ? "" : "s").c());
   if (audio && cls) {
@@ -16932,14 +17013,16 @@ void App::slicerExtract(bool audio, bool pattern, bool rebuild) {
       Pad& pd = e.pads[pad];
       if (pd.p.dlock || pd.layerP(layer).llock) continue;   // a locked pad / layer keeps what it has
       int a, b;
-      sliceAt(k, &a, &b);
+      slicerSlice(k, &a, &b);
       PadParams& lp = pd.layerP(layer);
       lp.start = (float)(a / last);
       lp.end = (float)(Min((double)b, last) / last);
       lp.startOff = lp.endOff = 0.5f;
-      lp.choke = CHOKE_SELF;
+      lp.choke = CHOKE_NONE;
       lp.envTrack = 1;
       lp.sliceFadeMs = (float)sl.smoothingMs;
+      lp.sliceGroup = sliceGroup;
+      lp.sliceMode = sl.playbackMode;
       e.setLayerSample(pad, layer, sl.s);
       pd.layerMissing(layer) = "";
       got[pad][layer] = true;
@@ -16963,14 +17046,16 @@ void App::slicerExtract(bool audio, bool pattern, bool rebuild) {
           if (!pd.layerP(l).llock && (!rebuild || ownsSlice(pd.layerSample(l)))) { e.setLayerSample(pad, l, nullptr); pd.layerMissing(l) = ""; }   // other settings stay
       if (pd.layerP(layer).llock) continue;
       int a, b;
-      sliceAt(k, &a, &b);
+      slicerSlice(k, &a, &b);
       PadParams& lp = pd.layerP(layer);
       lp.start = (float)(a / last);
       lp.end = (float)(Min((double)b, last) / last);
       lp.startOff = lp.endOff = 0.5f;
-      lp.choke = CHOKE_SELF;
+      lp.choke = CHOKE_NONE;
       lp.envTrack = 1;
       lp.sliceFadeMs = (float)sl.smoothingMs;
+      lp.sliceGroup = sliceGroup;
+      lp.sliceMode = sl.playbackMode;
       e.setLayerSample(pad, layer, sl.s);
       selLayer[pad] = 0;
     }
@@ -17040,6 +17125,11 @@ void App::slicerExtract(bool audio, bool pattern, bool rebuild) {
     variations[p->cur][Clamp(sq.current, 0, Sequencer::kPatterns - 1)].hits.clear();
   }
   sl.changed = true;
+  if (audio && sl.manualExtract) {
+    for (int i = 0; i < sl.marks.n; ++i)
+      if (sl.marks[i].editId < 0) sl.marks[i].editId = sl.nextEditId++;
+    sl.applied = static_cast<const SlicerLayout&>(sl);
+  }
 }
 
 // a number box like the classic: drag up / down or scroll; 9.30: click it and type a number (Enter keeps it,
@@ -17144,6 +17234,9 @@ void App::drawSlicer() {
         lp.choke = CHOKE_SELF;
         lp.envTrack = 1;
         lp.sliceFadeMs = (float)sl.smoothingMs;
+        lp.sliceGroup = SlicerGroup(e, s);
+        lp.sliceMode = sl.playbackMode;
+        lp.choke = CHOKE_NONE;
         e.setLayerSample(pad, layer, s);
         sl.changed = true;
         p->setStatus(Str::fmt("Slice %d  >  pad %d%s", sl.dragSlice + 1, pad + 1, layer ? Str::fmt(", layer %d", layer + 1).c() : "").c());
@@ -17477,10 +17570,21 @@ void App::drawSlicer() {
   if (anyVoice) firstFrame = true;
   // start / end markers
   static const u32 idA = HashId("sl.a"), idB = HashId("sl.b"), idMark = HashId("sl.mark"), idSlDrag = HashId("sl.dragslice");
-  bool nearA = ui.mouseIn(Rect(xa - 8, ruler.y, 16, ruler.h + 8)), nearB = ui.mouseIn(Rect(xb - 8, ruler.y, 16, ruler.h + 8));
+  const float mY = ruler.y + 22.5f;
+  const bool showRegionLabels = xb - xa > 92;
+  const bool inRegionView = ui.mouseIn(Rect(wv.x, ruler.y, wv.w, wv.b() - ruler.y));
+  bool nearA = ui.mouseIn(Rect(xa - 8, ruler.y, 16, ruler.h + 8)) ||
+               (inRegionView && showRegionLabels && xa + 3 > wv.x && xa < wv.r() &&
+                ui.mouseIn(Rect(xa + 8, (int)mY - 6, 35, 13)));
+  bool nearB = ui.mouseIn(Rect(xb - 8, ruler.y, 16, ruler.h + 8)) ||
+               (inRegionView && showRegionLabels && xb - 4 < wv.r() && xb > wv.x &&
+                ui.mouseIn(Rect(xb - 43, (int)mY - 6, 35, 13)));
+  if (nearA && nearB) {
+    if (abs(in.mx - xa) <= abs(in.mx - xb)) nearB = false;
+    else nearA = false;
+  }
   // An opaque light core and dark outline keep each brace visible across
   // waveform peaks, grid lines, and the background in every skin.
-  const float mY = ruler.y + 22.5f;
   const u32 outline = StyleFixed(0xFF121519, 0xFF121519);
   const u32 core = StyleFixed(0xFFFFFFFF, 0xFFFFFFFF);
   cv.pushClip(Rect(wv.x, ruler.y, wv.w, wv.b() - ruler.y));
@@ -17498,21 +17602,28 @@ void App::drawSlicer() {
     cv.circle(mx, mY, 7.2f, outline);
     cv.circle(mx, mY, 6.0f, core);
     cv.circle(mx, mY, 4.5f, hot ? Col.accentHi : outline);
-    if (xb - xa > 92) {
+    if (showRegionLabels) {
       const Rect label(k ? xb - 43 : xa + 8, (int)mY - 6, 35, 13);
-      cv.rrect(label, 2, outline);
+      cv.rrect(label, 2, hot ? StyleFixed(Col.accent, Col.accent) : outline);
       cv.textBox(FONT_CAP, label, k ? "END" : "START", core, ALIGN_CENTER);
     }
   }
   cv.popClip();
-  if (nearA || nearB) hint = "Start and End markers: the part of the file that is sliced";
-  if (in.pressed[0] && (nearA || nearB)) ui.active = nearA ? idA : idB;
+  if (nearA || nearB || ui.active == idA || ui.active == idB) {
+    cursor = CURSOR_WE;
+    hint = "Drag Start or End to change the sliced region";
+  }
+  if (in.pressed[0] && (nearA || nearB)) {
+    ui.active = nearA ? idA : idB;
+    sl.regionDragOffset = F(in.mx) - (nearA ? sl.a : sl.b);
+  }
   if (ui.active == idA || ui.active == idB) {
     if (in.down[0]) {
-      int f = (int)F(in.mx);
-      if (ui.active == idA) sl.a = slicerSnapFrame(f, 0, sl.b - 64);
-      else sl.b = slicerSnapFrame(f, sl.a + 64, s->frames);
-      regionChanged = true;
+      int f = (int)lround(F(in.mx) - sl.regionDragOffset);
+      int& boundary = ui.active == idA ? sl.a : sl.b;
+      const int next = ui.active == idA ? slicerSnapFrame(f, 0, sl.b - 64) :
+                                         slicerSnapFrame(f, sl.a + 64, s->frames);
+      if (boundary != next) { boundary = next; regionChanged = true; }
     } else ui.active = 0;
   }
   // mouse in the waveform: tools, reviewion, menu
@@ -17672,6 +17783,9 @@ void App::drawSlicer() {
           lp.choke = CHOKE_SELF;
           lp.envTrack = 1;
           lp.sliceFadeMs = (float)sl.smoothingMs;
+          lp.sliceGroup = SlicerGroup(e, s);
+          lp.sliceMode = sl.playbackMode;
+          lp.choke = CHOKE_NONE;
           e.setLayerSample(pad, layer, s);
           sl.changed = true;
           p->setStatus(Str::fmt("Slice %d  >  pad %d%s", m + 2, pad + 1, layer ? Str::fmt(", layer %d", layer + 1).c() : "").c());
@@ -17812,6 +17926,24 @@ void App::drawSlicer() {
   }
   if (ui.mouseIn(quantize))
     hint = "Keep slice triggers on the grid with zero Shift. Moving a slice changes its audio boundary only.";
+  const Rect playback(SL_X + 329, 789 + slDy, 122, 18);
+  if (btn(HashId("sl.playback"), playback, sl.playbackMode == 1 ? "Playback: Mono" : "Playback: Overlap", sl.playbackMode == 1)) {
+    sl.playbackMode = sl.playbackMode == 1 ? 2 : 1;
+    for (auto& pad : e.pads) {
+      if (pad.p.dlock) continue;
+      for (int l = 0; l < Pad::kLayers; ++l) {
+        Sample* sample = pad.layerSample(l);
+        auto& lp = pad.layerP(l);
+        if (!lp.llock && lp.sliceGroup > 0 && sample &&
+            (sample == s || (!sample->path.empty() && !strcmp(sample->path.c(), sl.path.c())))) {
+          lp.sliceMode = sl.playbackMode;
+          sl.changed = true;
+        }
+      }
+    }
+  }
+  if (ui.mouseIn(playback))
+    hint = "Mono fades the previous slice in this group when a new one plays. Overlap lets its tail finish at the next source marker.";
   const Rect rebuild(SL_X, 789 + slDy, 116, 18);
   if (btn(HashId("sl.rebuildPattern"), rebuild, "Rebuild Pattern", false, !current.locked)) {
     undoCheck();
@@ -17827,7 +17959,7 @@ void App::drawSlicer() {
     if (*q == '\n') help.append(",  ");   // 10.33: (a two-line tip on one line)
     else help.append(q, 1);
   }
-  cv.textBox(FONT_SMALL, Rect(SL_X + 330, 789 + slDy, Max(50, SL_W - 330 - (sl.manualExtract ? 237 : 140)), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
+  cv.textBox(FONT_SMALL, Rect(SL_X + 460, 789 + slDy, Max(50, SL_W - 460 - (sl.manualExtract ? 237 : 140)), 18), help.c(), Col.decor == DECOR_ARCADE ? ArDk(0xFF565A68, Col.textDim) : Col.textDim);
   Rect cnr(slR - 125, 789 + slDy, 60, 18), dnr(slR - 60, 789 + slDy, 60, 18);
   if (sl.manualExtract) {
     Rect revert(slR - 222, 789 + slDy, 92, 18);

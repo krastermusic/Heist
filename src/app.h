@@ -12,7 +12,7 @@ struct WaveCache {
   float mn[2048], mx[2048];
 };
 
-struct SlMark { int pos; bool locked; signed char type = -1; int timingAnchor = -1; };   // timingAnchor stays fixed when the slice boundary moves
+struct SlMark { int pos; bool locked; signed char type = -1; int timingAnchor = -1; int editId = -1; };   // timingAnchor stays fixed when the slice boundary moves
 struct SlicerLayout {
   int a = 0, b = 0;                 // start / end markers (frames)
   Vec<SlMark> marks;                // slice points after the start, ascending
@@ -20,6 +20,7 @@ struct SlicerLayout {
   bool transient = true;            // off = Divide
   float sens = 0.75f;
   double smoothingMs = 0;
+  int playbackMode = 1;              // 1 = mono, 2 = overlap
   int divisions = 16;
   bool autoTempo = true;
   double bpm = 120, bars = 1, beats = 0;
@@ -33,6 +34,8 @@ struct SlicerState : SlicerLayout {
   Str path;
   Sample* s = nullptr;
   SlicerLayout original;
+  SlicerLayout applied;             // boundaries last sent to pads during a manual Reslice
+  int nextEditId = 0;                // session-local identities for dragged slice points
   SliceCache flux;                  // the detector's analysis, shared by subsequent edits
   Vec<signed char> heard;           // 10.33: each slice's type as heard (0 kick, 1 snare, 2 hihat, 3 percussion, 10.67: 4 melodic)
   Vec<int> heardA, heardB;          //        and the slice it was heard for (a slice not changed isn't heard again)
@@ -47,6 +50,7 @@ struct SlicerState : SlicerLayout {
   bool loopPreview = false;
   double viewA = 0, viewB = 1;
   int dragMark = -1, dragSlice = -1;
+  double regionDragOffset = 0;       // preserve the grab point when dragging a region label
   bool patDirty = false, audioDirty = false, changed = false;
   Str snapshot;                     // project before slicing (Cancel restores it)
   Str savedPath0, savedEngine[8], savedKit[8];   // 10.17: File > Save's files then (Cancel puts them back with the project)
@@ -1255,6 +1259,7 @@ struct App {
   Str slicerFullNote();
   int slicerPlan(int* pad, int* layer, bool* audio, int* layersOn);
   void slicerExtract(bool audio, bool pattern, bool rebuild = false);
+  void slicerSyncReslice();
 
   void drawSlicer();
   bool numBox(u32 id, Rect r, double* v, double step, double mn, double mx, const char* fmt, int font = FONT_SMALL);
