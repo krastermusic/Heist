@@ -13,6 +13,16 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <stddef.h>
+#include <pthread.h>
+#if defined(HEIST_AU_DIAGNOSTICS)
+#import <Foundation/Foundation.h>
+#endif
+
+#if defined(HEIST_AU_DIAGNOSTICS)
+#define DIAG_INC(field) __atomic_add_fetch(&(field), 1, __ATOMIC_RELAXED)
+#define DIAG_SET(field, value) __atomic_store_n(&(field), (value), __ATOMIC_RELAXED)
+#define DIAG_GET(field) __atomic_load_n(&(field), __ATOMIC_RELAXED)
+#endif
 
 #if defined(HEIST_AU_DIAGNOSTIC_LOG) || defined(HEIST_AU_ALWAYS_LOG)
 static void AuDiag(const char* fmt, ...) {
@@ -37,12 +47,53 @@ static constexpr SInt32 kAUManufacturerCode = (SInt32)0x4b314844; // 'K1HD'
 #endif
 static constexpr SInt32 kAUSubtypeCode = (SInt32)HEIST_AU_SUBTYPE_CODE;
 struct AuState : HostIf {
+#if defined(HEIST_AU_DIAGNOSTICS)
+  uint64_t opens = 1, initializations = 0, uninitializations = 0, renders = 0;
+  uint64_t processed = 0, audible = 0, midiEvents = 0, sidechainErrors = 0;
+  uint64_t gateSilences = 0, busyErrors = 0, renderErrors = 0, stateLoads = 0;
+  uint64_t formatRequests = 0, formatRejections = 0, formatFlags = 0;
+  uint64_t formatChannels = 0, formatBits = 0, formatScope = 0;
+  uint64_t rateMilliHz = 44100000, lastFrames = 0, lastTransport = 0;
+  int lastSidechainError = 0, lastRenderError = 0, lastInputPresent = 0, sidechainConnected = 0;
+  int callbackMask = 0, lastInternalPlay = 0, lastRunning = 0;
+#endif
   Plugin* p = nullptr;
   AudioUnit instance = nullptr;
   void* editorOwner = nullptr;
   void (*resizeEditor)(void*, int, int) = nullptr;
   double rate = 44100;
   bool running = false;
+  int renderBusy = 0;
+  int cacheInvalid = 0;
+  struct MidiSlot { int ready = 0; UInt32 at = 0; UInt8 status = 0, d1 = 0, d2 = 0; };
+  static constexpr unsigned midiCapacity = 1024;
+  MidiSlot midiSlots[midiCapacity];
+  unsigned midiWrite = 0, midiRead = 0;
+  bool enqueueMidi(UInt32 at, UInt8 status, UInt8 d1, UInt8 d2) {
+    unsigned w = __atomic_load_n(&midiWrite, __ATOMIC_RELAXED);
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      if (w - __atomic_load_n(&midiRead, __ATOMIC_ACQUIRE) >= midiCapacity) return false;
+      if (__atomic_compare_exchange_n(&midiWrite, &w, w + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        auto& slot = midiSlots[w % midiCapacity];
+        slot.at = at; slot.status = status; slot.d1 = d1; slot.d2 = d2;
+        AtomicStore(&slot.ready, 1);
+        return true;
+      }
+    }
+    return false;
+  }
+  void drainMidi() {
+    unsigned r = __atomic_load_n(&midiRead, __ATOMIC_RELAXED);
+    for (unsigned count = 0; count < midiCapacity; ++count) {
+      auto& slot = midiSlots[r % midiCapacity];
+      if (!AtomicLoad(&slot.ready)) break;
+      p->midiIn((int)slot.at, slot.status, slot.d1, slot.d2);
+      AtomicStore(&slot.ready, 0);
+      __atomic_store_n(&midiRead, ++r, __ATOMIC_RELEASE);
+    }
+    p->sortMidiIn();
+  }
+  AuState* next = nullptr;
   bool interleaved[kAUOutputs] = {};
   bool inputEnabled = true;
   AudioUnitConnection inputConnection{};
@@ -153,61 +204,93 @@ void AuState::midiOut(VstEvents* events) {
   }
 }
 
-// Component-manager storage is opaque; keep the actual object in a small table
-// keyed by the storage address so no assumptions about its size are required.
-struct AuSlot { void* key = nullptr; AuState* state = nullptr; };
-static AuSlot gAu[16];
-static AuState* AU(void* key) { for (auto& s : gAu) if (s.key == key) return s.state; return nullptr; }
+// Each factory result owns its state. The registry is only used by the Cocoa
+// editor lookup and never by the render path.
+struct AuInstance {
+  AudioComponentPlugInInterface iface;
+  AuState* state;
+};
+static pthread_mutex_t gAuRegistryMutex = PTHREAD_MUTEX_INITIALIZER;
+static AuState* gAuRegistry = nullptr;
+static AuState* AU(void* self) { return self ? static_cast<AuInstance*>(self)->state : nullptr; }
 static void AUNotify(void* self, AudioUnitPropertyID id, AudioUnitScope scope, AudioUnitElement elem) {
   auto* a = AU(self); if (!a) return;
   for (auto& l : a->listeners) if (l.proc && l.id == id) l.proc(l.user, a->instance, id, scope, elem);
 }
 static OSStatus AUOpen(void* self, AudioComponentInstance unit) {
   AU_DIAG("open self=%p", self);
-  for (auto& s : gAu) if (!s.key) { s.key = self; s.state = new AuState(unit); AU_DIAG("open-created self=%p", self); return noErr; }
-  AU_DIAG("open-failed-too-many");
-  return kAudioComponentErr_TooManyInstances;
+  auto* instance = static_cast<AuInstance*>(self);
+  if (!instance || instance->state) return kAudio_ParamError;
+  auto* a = new (std::nothrow) AuState(unit);
+  if (!a) return memFullErr;
+  instance->state = a;
+  pthread_mutex_lock(&gAuRegistryMutex);
+  a->next = gAuRegistry; gAuRegistry = a;
+  pthread_mutex_unlock(&gAuRegistryMutex);
+  AU_DIAG("open-created self=%p", self);
+  return noErr;
 }
 static OSStatus AUClose(void* self) {
   AU_DIAG("close self=%p", self);
-  for (auto& s : gAu) if (s.key == self) { delete s.state; s = {}; AU_DIAG("close-done self=%p", self); return noErr; }
-  AU_DIAG("close-unknown self=%p", self);
+  auto* instance = static_cast<AuInstance*>(self);
+  if (!instance) return noErr;
+  auto* a = instance->state;
+  pthread_mutex_lock(&gAuRegistryMutex);
+  for (AuState** link = &gAuRegistry; *link; link = &(*link)->next)
+    if (*link == a) { *link = a->next; break; }
+  pthread_mutex_unlock(&gAuRegistryMutex);
+  delete a;
+  delete instance;
   return noErr;
 }
 
 static OSStatus AUInit(void* self) {
   auto* a = AU(self);
   if (!a) return kAudioUnitErr_InvalidProperty;
-  if (a->running) return noErr;
+#if defined(HEIST_AU_DIAGNOSTICS)
+  DIAG_INC(a->initializations);
+#endif
+  if (AtomicLoad(&a->running)) return noErr;
   // Two channels for interleaved AU output staging and two for sidechain.
   a->scratch.reset(new (std::nothrow) float[(kAUOutputs * 2 + 4) * a->maxFrames]);
   if (!a->scratch) return memFullErr;
   a->cached = false;
-  a->running = true;
+  AtomicStore(&a->running, true);
   return noErr;
 }
 static OSStatus AUReset(void* self, AudioUnitScope, AudioUnitElement) {
   auto* a = AU(self);
-  if (a) { a->cached = false; a->p->stopVoices(); a->p->nev = 0; }
+  if (a) { Plugin::AudioPause pause(a->p); AtomicStore(&a->cacheInvalid, 1); a->p->stopVoices(); a->p->nev = 0; }
   return noErr;
 }
 static OSStatus AUUninit(void* self) {
   auto* a = AU(self);
-  if (a) { a->running = false; a->scratch.reset(); }
+  if (a) {
+#if defined(HEIST_AU_DIAGNOSTICS)
+    DIAG_INC(a->uninitializations);
+#endif
+    AtomicStore(&a->running, false);
+    while (AtomicLoad(&a->renderBusy)) SleepMs(1);
+    a->scratch.reset();
+  }
   return AUReset(self, kAudioUnitScope_Global, 0);
 }
 static OSStatus AUGetParam(void* self, AudioUnitParameterID id, AudioUnitScope, AudioUnitElement, AudioUnitParameterValue* v) {
   auto* a = AU(self); if (!a || !v || id >= PARAM_TOTAL) return kAudioUnitErr_InvalidParameter; *v = a->p->fx.getParameter(&a->p->fx, (VstInt32)id); return noErr;
 }
 static OSStatus AUSetParam(void* self, AudioUnitParameterID id, AudioUnitScope, AudioUnitElement, AudioUnitParameterValue v, UInt32) {
-  auto* a = AU(self); if (!a || id >= PARAM_TOTAL) return kAudioUnitErr_InvalidParameter; a->p->hostParam((int)id, Clamp(v, 0.f, 1.f)); return noErr;
+  auto* a = AU(self); if (!a || id >= PARAM_TOTAL) return kAudioUnitErr_InvalidParameter;
+  Plugin::RenderAccess access(a->p);
+  if (access.acquired) a->p->hostParam((int)id, Clamp(v, 0.f, 1.f));
+  else a->p->queueHostParam((int)id, Clamp(v, 0.f, 1.f));
+  return noErr;
 }
 static OSStatus AUSchedule(void* self, const AudioUnitParameterEvent* events, UInt32 count) {
   auto* a = AU(self); if (!a || (!events && count)) return kAudio_ParamError;
   for (UInt32 i = 0; i < count; ++i) {
     const auto& e = events[i]; if (e.parameter >= PARAM_TOTAL) continue;
     float v = e.eventType == kParameterEvent_Ramped ? e.eventValues.ramp.endValue : e.eventValues.immediate.value;
-    a->p->hostParam((int)e.parameter, Clamp(v, 0.f, 1.f));
+    AUSetParam(self, e.parameter, e.scope, e.element, v, 0);
   }
   return noErr;
 }
@@ -266,7 +349,23 @@ static OSStatus AUPullSidechain(AuState& a, const AudioTimeStamp& ts, UInt32 fra
 static OSStatus AURender(void* self, AudioUnitRenderActionFlags* flags, const AudioTimeStamp* ts,
                          UInt32 bus, UInt32 frames, AudioBufferList* io) {
   auto* a = AU(self);
-  if (!a || !a->running) return kAudioUnitErr_Uninitialized;
+  if (!a) return kAudioUnitErr_Uninitialized;
+#if defined(HEIST_AU_DIAGNOSTICS)
+  DIAG_INC(a->renders);
+  DIAG_SET(a->lastFrames, (uint64_t)frames);
+#endif
+  int expected = 0;
+  if (!__atomic_compare_exchange_n(&a->renderBusy, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+#if defined(HEIST_AU_DIAGNOSTICS)
+    DIAG_INC(a->busyErrors);
+#endif
+    return kAudioUnitErr_CannotDoInCurrentContext;
+  }
+  struct RenderBusyGuard {
+    AuState* a;
+    ~RenderBusyGuard() { AtomicStore(&a->renderBusy, 0); }
+  } busy{a};
+  if (!AtomicLoad(&a->running)) return kAudioUnitErr_Uninitialized;
   if (bus >= kAUOutputs) return kAudioUnitErr_InvalidElement;
   if (frames > a->maxFrames) return kAudioUnitErr_TooManyFramesToProcess;
   if (!ts || !io) return kAudio_ParamError;
@@ -285,18 +384,50 @@ static OSStatus AURender(void* self, AudioUnitRenderActionFlags* flags, const Au
   // A second pull of the same bus may reuse a stopped host timestamp.
   // Process it again so MIDI, preview and transport requests are serviced.
   const bool timed = ts->mFlags & kAudioTimeStampSampleTimeValid;
+  if (__atomic_exchange_n(&a->cacheInvalid, 0, __ATOMIC_ACQ_REL)) a->cached = false;
   const UInt32 busBit = UInt32(1) << bus;
   if (!timed || !a->cached || a->cachedSampleTime != ts->mSampleTime ||
       a->cachedFrames != frames || (a->renderedBuses & busBit)) {
     float* input[2]{};
+#if defined(HEIST_AU_DIAGNOSTICS)
+    DIAG_SET(a->sidechainConnected, (a->inputEnabled && (a->inputConnection.sourceAudioUnit || a->inputCallback.inputProc)) ? 1 : 0);
+#endif
     const auto inputStatus = AUPullSidechain(*a, *ts, frames, input);
-    if (inputStatus) return inputStatus;
+    if (inputStatus) {
+#if defined(HEIST_AU_DIAGNOSTICS)
+      DIAG_INC(a->sidechainErrors);
+      DIAG_INC(a->renderErrors);
+      DIAG_SET(a->lastSidechainError, (int)inputStatus);
+      DIAG_SET(a->lastRenderError, (int)inputStatus);
+#endif
+      return inputStatus;
+    }
+#if defined(HEIST_AU_DIAGNOSTICS)
+    DIAG_SET(a->lastInputPresent, input[0] ? 1 : 0);
+#endif
     float* outputs[kAUOutputs * 2];
     for (UInt32 i = 0; i < kAUOutputs * 2; ++i) outputs[i] = a->channel(i);
     a->readHostTime(*ts);
     a->tiValid = true;
     a->renderTime = ts;
-    a->p->hostProcess(input[0] ? input : nullptr, outputs, kAUOutputs * 2, (int)frames);
+    {
+      Plugin::RenderAccess access(a->p);
+#if defined(HEIST_AU_DIAGNOSTICS)
+      if (access.acquired) DIAG_INC(a->processed); else DIAG_INC(a->gateSilences);
+      DIAG_SET(a->lastTransport, (uint64_t)a->ti.flags);
+      DIAG_SET(a->lastInternalPlay, (int)AtomicLoad(&a->p->internalPlay));
+#endif
+      if (access.acquired) a->drainMidi();
+      a->p->hostProcess(input[0] ? input : nullptr, outputs, kAUOutputs * 2, (int)frames, access.acquired);
+#if defined(HEIST_AU_DIAGNOSTICS)
+      float peak = 0;
+      for (UInt32 i = 0; i < frames; ++i) {
+        peak = fmaxf(peak, fabsf(outputs[0][i]));
+        peak = fmaxf(peak, fabsf(outputs[1][i]));
+      }
+      if (peak > 0) DIAG_INC(a->audible);
+#endif
+    }
     a->renderTime = nullptr;
     a->tiValid = false;
     a->cachedSampleTime = ts->mSampleTime;
@@ -331,7 +462,11 @@ static OSStatus AURender(void* self, AudioUnitRenderActionFlags* flags, const Au
   return noErr;
 }
 static OSStatus AUMIDI(void* self, UInt32 status, UInt32 d1, UInt32 d2, UInt32 at) {
-  auto* a = AU(self); if (!a || !a->p) return kAudioUnitErr_InvalidProperty; a->p->midiIn((int)at, (u8)status, (u8)d1, (u8)d2); return noErr;
+  auto* a = AU(self); if (!a || !a->p) return kAudioUnitErr_InvalidProperty;
+#if defined(HEIST_AU_DIAGNOSTICS)
+  DIAG_INC(a->midiEvents);
+#endif
+  return a->enqueueMidi(at, (UInt8)status, (UInt8)d1, (UInt8)d2) ? noErr : kAudioUnitErr_CannotDoInCurrentContext;
 }
 
 static OSStatus AUPropInfoImpl(void* self, AudioUnitPropertyID id, AudioUnitScope scope, AudioUnitElement elem, UInt32* size, Boolean* writable) {
@@ -458,10 +593,18 @@ static OSStatus AUGetProp(void* self, AudioUnitPropertyID id, AudioUnitScope sco
   }
   if (id == kAudioUnitProperty_CocoaUI && scope == kAudioUnitScope_Global) {
     if (*size < sizeof(AudioUnitCocoaViewInfo)) return kAudio_ParamError;
+#if defined(HEIST_AU_DIAGNOSTICS)
+    CFBundleRef bundle = CFBundleGetBundleWithIdentifier(CFSTR("audio.heist.Heist.diagnostic.au"));
+#else
     CFBundleRef bundle = CFBundleGetBundleWithIdentifier(CFSTR("audio.heist.Heist.au"));
+#endif
     if (!bundle) return kAudioUnitErr_CannotDoInCurrentContext;
     CFURLRef location = CFBundleCopyBundleURL(bundle);
+#if defined(HEIST_AU_DIAGNOSTICS)
+    CFStringRef viewClass = CFStringCreateWithCString(kCFAllocatorDefault, "HeistDiagCocoaViewFactory", kCFStringEncodingUTF8);
+#else
     CFStringRef viewClass = CFStringCreateWithCString(kCFAllocatorDefault, "HeistAUCocoaViewFactory", kCFStringEncodingUTF8);
+#endif
     if (!location || !viewClass) { if (location) CFRelease(location); if (viewClass) CFRelease(viewClass); return kAudioUnitErr_CannotDoInCurrentContext; }
     AudioUnitCocoaViewInfo* info = static_cast<AudioUnitCocoaViewInfo*>(data);
     info->mCocoaAUViewBundleLocation = location;
@@ -503,6 +646,7 @@ static OSStatus AUGetProp(void* self, AudioUnitPropertyID id, AudioUnitScope sco
   if ((id == kAudioUnitProperty_Latency || id == kAudioUnitProperty_TailTime) && scope == kAudioUnitScope_Global) { if (*size < sizeof(Float64)) return kAudio_ParamError; *(Float64*)data = 0.0; *size = sizeof(Float64); return noErr; }
   if (id == kAudioUnitProperty_ClassInfo && scope == kAudioUnitScope_Global) {
     if (*size < sizeof(CFPropertyListRef)) return kAudio_ParamError;
+    UiHold hold(a->p->editor);
     Str state = a->p->save();
     CFDataRef blob = CFDataCreate(kCFAllocatorDefault, (const UInt8*)state.c(), (CFIndex)state.len);
     if (!blob) return kAudioUnitErr_CannotDoInCurrentContext;
@@ -586,7 +730,11 @@ static OSStatus AUSetProp(void* self, AudioUnitPropertyID id, AudioUnitScope sco
       size>=sizeof(Float64)) {
     const Float64 rate = *(const Float64*)data;
     if (!(rate > 0.0)) return kAudioUnitErr_InvalidProperty;
-    a->rate=rate; a->p->setRate(a->rate); AUNotify(self, id, scope, elem); return noErr;
+    a->rate=rate; a->p->setRate(a->rate);
+#if defined(HEIST_AU_DIAGNOSTICS)
+    DIAG_SET(a->rateMilliHz, (uint64_t)(rate * 1000));
+#endif
+    AUNotify(self, id, scope, elem); return noErr;
   }
   if (id == kAudioUnitProperty_MaximumFramesPerSlice && scope == kAudioUnitScope_Global) {
     if (size != sizeof(UInt32)) return kAudio_ParamError;
@@ -603,6 +751,11 @@ static OSStatus AUSetProp(void* self, AudioUnitPropertyID id, AudioUnitScope sco
       return kAudio_ParamError;
     a->hostCallbacks = {};
     memcpy(&a->hostCallbacks, data, size);
+#if defined(HEIST_AU_DIAGNOSTICS)
+    DIAG_SET(a->callbackMask, (a->hostCallbacks.beatAndTempoProc ? 1 : 0) |
+      (a->hostCallbacks.musicalTimeLocationProc ? 2 : 0) |
+      ((a->hostCallbacks.transportStateProc || a->hostCallbacks.transportStateProc2) ? 4 : 0));
+#endif
     return noErr;
   }
   if (id == kAudioUnitProperty_MIDIOutputCallback && scope == kAudioUnitScope_Global && elem == 0) {
@@ -615,6 +768,13 @@ static OSStatus AUSetProp(void* self, AudioUnitPropertyID id, AudioUnitScope sco
        (scope == kAudioUnitScope_Input && elem == 0))) {
     if (size < sizeof(AudioStreamBasicDescription)) return kAudio_ParamError;
     const auto* f=(const AudioStreamBasicDescription*)data;
+#if defined(HEIST_AU_DIAGNOSTICS)
+    DIAG_INC(a->formatRequests);
+    DIAG_SET(a->formatFlags, (uint64_t)f->mFormatFlags);
+    DIAG_SET(a->formatChannels, (uint64_t)f->mChannelsPerFrame);
+    DIAG_SET(a->formatBits, (uint64_t)f->mBitsPerChannel);
+    DIAG_SET(a->formatScope, (uint64_t)scope);
+#endif
     if (scope == kAudioUnitScope_Input && f->mChannelsPerFrame == 0) {
       const UInt32 count = 0;
       return AUSetProp(self, kAudioUnitProperty_ElementCount, scope, elem, &count, sizeof count);
@@ -633,6 +793,9 @@ static OSStatus AUSetProp(void* self, AudioUnitPropertyID id, AudioUnitScope sco
         (f->mFormatFlags & kAudioFormatFlagIsBigEndian) || !(f->mFormatFlags & kAudioFormatFlagIsFloat) ||
         !(f->mFormatFlags & kAudioFormatFlagIsPacked)) {
       AU_DIAG("set-format rejected");
+#if defined(HEIST_AU_DIAGNOSTICS)
+      DIAG_INC(a->formatRejections);
+#endif
       return kAudioUnitErr_FormatNotSupported;
     }
     if (scope == kAudioUnitScope_Input) {
@@ -644,7 +807,11 @@ static OSStatus AUSetProp(void* self, AudioUnitPropertyID id, AudioUnitScope sco
       a->interleaved[elem] = interleaved;
     }
     a->cached = false;
-    a->rate=f->mSampleRate; a->p->setRate(a->rate); AUNotify(self, id, scope, elem); AU_DIAG("set-format accepted"); return noErr;
+    a->rate=f->mSampleRate; a->p->setRate(a->rate);
+#if defined(HEIST_AU_DIAGNOSTICS)
+    DIAG_SET(a->rateMilliHz, (uint64_t)(a->rate * 1000));
+#endif
+    AUNotify(self, id, scope, elem); AU_DIAG("set-format accepted"); return noErr;
   }
   if (id==kAudioUnitProperty_AudioChannelLayout && scope==kAudioUnitScope_Output && elem<kAUOutputs) {
     if (size < kTaggedLayoutSize) return kAudio_ParamError;
@@ -679,7 +846,12 @@ static OSStatus AUSetProp(void* self, AudioUnitPropertyID id, AudioUnitScope sco
       bool ok = CFStringGetCString(s, tmp, max, kCFStringEncodingUTF8); if (ok) text.set(tmp); free(tmp); if (!ok) return kAudio_ParamError;
     } else return kAudio_ParamError;
     if (!text.s && bytes && n >= 0) text.set((const char*)bytes, (int)n);
-    return text.s && a->p->load(text.c(), LOAD_SESSION) ? noErr : kAudio_ParamError;
+    if (!text.s) return kAudio_ParamError;
+    HostLoad load(a->p);
+#if defined(HEIST_AU_DIAGNOSTICS)
+    DIAG_INC(a->stateLoads);
+#endif
+    return a->p->load(text.c(), LOAD_SESSION) ? noErr : kAudio_ParamError;
   }
   return kAudioUnitErr_InvalidProperty;
 }
@@ -706,18 +878,62 @@ static AudioComponentMethod AULookup(SInt16 selector) {
     default: return nullptr;
   }
 }
-static AudioComponentPlugInInterface gAUInterface = { AUOpen, AUClose, AULookup, nullptr };
 extern "C" __attribute__((visibility("default"))) AudioComponentPlugInInterface* AUPluginFactory(const AudioComponentDescription* desc) {
   AU_DIAG("factory desc=%p type=0x%08x subtype=0x%08x manufacturer=0x%08x", desc,
           desc ? (unsigned)desc->componentType : 0u,
           desc ? (unsigned)desc->componentSubType : 0u,
           desc ? (unsigned)desc->componentManufacturer : 0u);
-  return &gAUInterface;
+  auto* instance = new (std::nothrow) AuInstance{{AUOpen, AUClose, AULookup, nullptr}, nullptr};
+  return instance ? &instance->iface : nullptr;
 }
 static AuState* AUForInstance(AudioUnit unit) {
-  for (auto& slot : gAu) if (slot.state && slot.state->instance == unit) return slot.state;
-  return nullptr;
+  pthread_mutex_lock(&gAuRegistryMutex);
+  AuState* result = nullptr;
+  for (auto* a = gAuRegistry; a; a = a->next) if (a->instance == unit) { result = a; break; }
+  pthread_mutex_unlock(&gAuRegistryMutex);
+  return result;
 }
+#if defined(HEIST_AU_DIAGNOSTICS)
+// Called only by the editor's export action. The render path stores counters
+// in the instance and never opens files or formats strings.
+extern "C" NSString* HeistAUDiagnosticReport(AudioUnit unit) {
+  auto* a = AUForInstance(unit);
+  if (!a) return nil;
+  NSProcessInfo* process = [NSProcessInfo processInfo];
+  return [NSString stringWithFormat:
+    @"Heist AU diagnostic report\n"
+     "Build: " HEIST_DISPLAY_VERSION "\n"
+     "Component: Heist Audio / Heist Diagnostic (aumu HsD1 K1HD)\n"
+     "Date: %@\nHost process: %@\nmacOS: %@\n"
+     "Sample rate: %.3f Hz\nOutput buses: %u\n"
+     "Format requests: %llu\nFormat rejections: %llu\n"
+     "Last format scope: %llu, channels: %llu, bits: %llu, flags: 0x%llx\n"
+     "Initialized now: %d\nInitialize calls: %llu\nUninitialize calls: %llu\n"
+     "Render calls: %llu\nEngine blocks admitted: %llu\n"
+     "Blocks with nonzero master output: %llu\nBlocks silenced by state gate: %llu\n"
+     "Concurrent render rejections: %llu\nLast requested frames: %llu\n"
+     "Sidechain errors: %llu\nLast sidechain error (OSStatus): %d\n"
+     "Last render error (OSStatus): %d\nSidechain connected: %d\nLast sidechain audio present: %d\n"
+     "Host callbacks (tempo=1, musical time=2, transport=4): %d\n"
+     "Last host transport flags: 0x%llx\nLast internal PLAY state: %d\nCurrent internal PLAY state: %d\n"
+     "MIDI events received: %llu\nState loads: %llu\n\n"
+     "This report contains counters and host information only. No audio or preset data is included.\n",
+    [NSDate date], process.processName, process.operatingSystemVersionString,
+    DIAG_GET(a->rateMilliHz) / 1000.0, (unsigned)kAUOutputs,
+    (unsigned long long)DIAG_GET(a->formatRequests), (unsigned long long)DIAG_GET(a->formatRejections),
+    (unsigned long long)DIAG_GET(a->formatScope), (unsigned long long)DIAG_GET(a->formatChannels),
+    (unsigned long long)DIAG_GET(a->formatBits), (unsigned long long)DIAG_GET(a->formatFlags),
+    (int)AtomicLoad(&a->running), (unsigned long long)DIAG_GET(a->initializations),
+    (unsigned long long)DIAG_GET(a->uninitializations), (unsigned long long)DIAG_GET(a->renders),
+    (unsigned long long)DIAG_GET(a->processed), (unsigned long long)DIAG_GET(a->audible),
+    (unsigned long long)DIAG_GET(a->gateSilences), (unsigned long long)DIAG_GET(a->busyErrors),
+    (unsigned long long)DIAG_GET(a->lastFrames), (unsigned long long)DIAG_GET(a->sidechainErrors),
+    DIAG_GET(a->lastSidechainError), DIAG_GET(a->lastRenderError), DIAG_GET(a->sidechainConnected), DIAG_GET(a->lastInputPresent),
+    DIAG_GET(a->callbackMask), (unsigned long long)DIAG_GET(a->lastTransport),
+    DIAG_GET(a->lastInternalPlay), (int)AtomicLoad(&a->p->internalPlay), (unsigned long long)DIAG_GET(a->midiEvents),
+    (unsigned long long)DIAG_GET(a->stateLoads)];
+}
+#endif
 extern "C" bool HeistAUOpenEditor(AudioUnit unit, void* owner, void (*resize)(void*, int, int)) {
   auto* a = AUForInstance(unit);
   if (!a || a->editorOwner) return false;

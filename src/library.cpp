@@ -544,6 +544,7 @@ static void SaveIndex(Library& L) {
   put("heistlib 3\n");
   put(Str::fmt("names %d\n", kNameRules).c());   // 10.45: types from names made by this version
   for (int r = 0; r < L.roots.n; r++) { put("root\t"); put(L.roots[r].c()); put("\n"); }
+  for (int r = 0; r < L.rootTrees.n; r++) if (L.rootTrees[r]) put(Str::fmt("tree\t%d\n", r).c());
   char b[160];
   char fx[kFeat * 4 + 2];
   for (int i = 0; i < L.items.n; i++) {
@@ -589,7 +590,8 @@ static void LoadIndex(Library& L) {
     if (len && line[len - 1] == '\r') line[--len] = 0;
     if (!strncmp(line, "heistlib ", 9)) ver = atoi(line + 9);
     else if (!strncmp(line, "names ", 6)) sameNames = atoi(line + 6) == kNameRules;
-    else if (!strncmp(line, "root\t", 5)) L.roots.push(Str(line + 5));
+    else if (!strncmp(line, "root\t", 5)) { L.roots.push(Str(line + 5)); L.rootTrees.push(0); }
+    else if (!strncmp(line, "tree\t", 5)) { int r = atoi(line + 5); if (r >= 0 && r < L.rootTrees.n) L.rootTrees[r] = 1; }
     else if (!strncmp(line, "f\t", 2)) {
       int want = ver >= 2 ? 11 : 6;
       char* f[12];
@@ -699,7 +701,7 @@ static bool Under(const char* path, const char* root) {   // path is root or ins
   return path[n] == 0 || path[n] == '/' || path[n] == '\\' || (n > 0 && (root[n - 1] == '/' || root[n - 1] == '\\'));
 }
 
-void Library::addRoot(const char* path) {
+void Library::addRoot(const char* path, bool keepTree) {
   if (!path || !*path) return;
   Str p(path);
   while (p.len > 1 && (p.c()[p.len - 1] == '/' || p.c()[p.len - 1] == '\\') && !(p.len == 3 && p.c()[1] == ':')) p.set(p.c(), p.len - 1);
@@ -709,6 +711,7 @@ void Library::addRoot(const char* path) {
   for (int i = roots.n - 1; i >= 0; i--)
     if (Under(roots[i].c(), p.c())) removeRoot(i);
   roots.push(p);
+  rootTrees.push(keepTree ? 1 : 0);
   version++;
   SaveIndex(*this);
   rescan(roots.n - 1);
@@ -725,8 +728,16 @@ void Library::removeRoot(int r) {
     }
   items.swapWith(keep);   // (10.75: no copy - can't fail half way)
   roots.removeAt(r);
+  if (r < rootTrees.n) rootTrees.removeAt(r);
   version++;
   if (gLib) gLib->needType = true;
+  SaveIndex(*this);
+}
+
+void Library::setRootTree(int root, bool preserve) {
+  if (root < 0 || root >= roots.n || root >= rootTrees.n || bool(rootTrees[root]) == preserve) return;
+  rootTrees[root] = preserve ? 1 : 0;
+  version++;
   SaveIndex(*this);
 }
 
@@ -1013,6 +1024,15 @@ int LibViewRoot(const char* path) {
   if (!strcmp(path, kFavSounds)) return -3;   // 9.21: favourite sounds
   Library& L = Lib();
   for (int i = 0; i < L.roots.n; i++)
-    if (L.roots[i] == path + 5) return i;
+    if (L.roots[i] == path + 5 || (i < L.rootTrees.n && L.rootTrees[i] && Under(path + 5, L.roots[i].c()))) return i;
   return -2;
+}
+
+bool LibViewContains(const char* view, const LibItem& item) {
+  const int root = LibViewRoot(view);
+  if (root == -1) return true;
+  if (root < 0 || item.root != root) return false;
+  const Library& lib = Lib();
+  if (root >= lib.rootTrees.n || !lib.rootTrees[root]) return true;
+  return Under(item.path.c(), view + 5);
 }

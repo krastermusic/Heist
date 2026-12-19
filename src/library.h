@@ -45,12 +45,14 @@ static const int kSoundConfMin = 60;
 
 struct Library {
   Vec<Str> roots;
+  Vec<u8> rootTrees;  // preserve the folder hierarchy for each imported root
   Vec<LibItem> items;   // sorted by root, then path (natural order)
   int version = 0;      // bumped whenever items / roots change (the browser rebuilds its list)
 
   // main thread
-  void addRoot(const char* path);      // adds and scans it (no-op if it or a folder above it is already there)
+  void addRoot(const char* path, bool keepTree = false);      // adds and scans it (no-op if it or a folder above it is already there)
   void removeRoot(int i);              // forgets it (the files stay where they are)
+  void setRootTree(int root, bool preserve);
   void rescan(int root = -1);          // -1 all
   bool scanning() const;
   int scanFound() const;               // sounds found so far by the running scan
@@ -78,3 +80,6 @@ static const char* const kFavSounds = "\x01" "fav";   // 9.21: the sounds marked
 inline bool IsLibPath(const char* p) { return p && p[0] == '\x01'; }
 Str LibViewPath(int root);                      // -1 all
 int LibViewRoot(const char* path);              // -1 all, -2 a root that is not there any more, -3 the favourite sounds
+
+// Match the current Library view, including descendants of a preserved folder.
+bool LibViewContains(const char* view, const LibItem& item);

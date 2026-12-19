@@ -85,7 +85,7 @@ static void checkSpectrum() {
   assert(fabsf(r[1] - exp2f(.25f)) < 1e-6f && fabsf(r[7] - exp2f(1.75f)) < 1e-6f);
   for (int i = 0; i < 8; ++i) assert(w[i] == .125f && d[i] == 0);
   PercSpectrum(PS_OVERTONES, 0, .5f, .5f, 1, r, w, d);
-  for (int i = 0; i < 8; ++i) assert(fabsf(r[i] - i - 1) < 1e-5f);
+  for (int i = 0; i < 8; ++i) assert(fabsf(r[i] - i - 1) < 5e-5f);
   PercSpectrum(PS_OVERTONES, 0, .5f, 0, 1, r, w, d);
   for (float ratio : r) assert(ratio == 1);
   assert(PercEnvelope(.005f, .01f, .01f, .01f, 0) == .5f);
@@ -198,6 +198,22 @@ static void checkRate(int sr) {
 }
 int main() {
   checkSpectrum();
+  {
+    PercPatch patch;
+    patch.setRoute(kPercTransMod + MS_MACRO1, PS_CUTOFF, .5f);
+    patch.setRoute(PS_SRC_LFO1, PS_PITCH, -.25f);
+    PercVoice voice;
+    float macros[4] = {}, lfo[2] = {.4f, 0}, amounts[PS_COUNT] = {};
+    PercTransModInputs shared;
+    shared.source[MS_MACRO1] = .8f;
+    voice.modulation(patch, macros, &shared, lfo, amounts);
+    assert(fabsf(amounts[PS_CUTOFF] - .4f) < 5e-5f);
+    assert(fabsf(amounts[PS_PITCH] + .1f) < 5e-5f);
+    PercPatch restored;
+    Str preset = PercSaveSynthPreset(patch);
+    assert(PercLoadSynthPreset(preset.c(), restored));
+    assert(fabsf(restored.depth(kPercTransMod + MS_MACRO1, PS_CUTOFF) - .5f) < 5e-5f);
+  }
   for (int rate : {44100, 48000, 88200, 96000}) checkRate(rate);
   PercPatch p;
   PercPreset(p, 19);

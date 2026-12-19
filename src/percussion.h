@@ -47,6 +47,7 @@ extern const PercParam kPercParams[PS_COUNT];
 extern const char* const kPercSources[PS_SOURCES];
 extern const char* const kPercPresets[];
 extern const int kPercPresetCount;
+const char* PercPresetCategory(int index);
 
 struct PercPatch {
   int mode = PS_SAMPLE;

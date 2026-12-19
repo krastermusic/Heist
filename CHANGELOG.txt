@@ -1,3 +1,16 @@
+11.28.55 (macOS)
+- Serialize state restoration across AUv2, VST3 and CLAP. Wait for the current
+  audio block to finish before changing shared engine resources.
+- Isolate AU instances and safely queue AU MIDI and parameter input during
+  state changes. Preserve existing preset formats.
+- Validate the AU with standard, strict and 10-second stress auval tests.
+
+11.28.54 (macOS)
+- Bring Aftershock percussion synthesis and its internal and shared TransMod routing into Heist.
+- Select local and shared modulation sources directly in the synth editor.
+- Add a Library Kit Builder for fixed drum assignments on pads 1–9.
+- Add optional per-root subfolder browsing when importing Library folders.
+
 11.28.53 (macOS)
 - Rebuild Pattern refreshes the current slice boundaries and pattern, preserving locked and unrelated pad assignments.
 - Clicking a step-pattern hit selects its pad and bank. Playback leaves the selection unchanged.

@@ -80,8 +80,8 @@ void App::drawSoundHeader(Rect header) {
   tab(SOUND_MIX, 62, 52, "Mix", "Balance, level, pan and pad amp envelope");
   tab(SOUND_SAMPLES, 122, 75, "Samples", "Edit the selected sample layer");
   drawSoundPower(Rect(header.x + 201, header.y + 3, 25, 19), false);
-  tab(SOUND_SYNTH, 231, 62, "Synth", "Edit the synth patch");
-  drawSoundPower(Rect(header.x + 297, header.y + 3, 25, 19), true);
+  tab(SOUND_SYNTH, 231, 90, "Aftershock", "Edit the Aftershock percussion synth");
+  drawSoundPower(Rect(header.x + 325, header.y + 3, 25, 19), true);
   btnSkipOnce = true;
   if (btn(HashId("sound.play"), Rect(header.r() - 77, header.y + 3, 70, 19), "Audition", false, pad.hasSound(),
           "Audition the enabled sources together")) p->E().post(MSG_TRIGGER, index, 110);
@@ -205,7 +205,7 @@ void App::drawSoundMix(Rect box, bool mixer) {
   const Rect samples = column(0), balance = column(1), synth = column(2);
   SoundCard(cv, samples, "Samples");
   SoundCard(cv, balance, "Balance");
-  SoundCard(cv, synth, "Synth");
+  SoundCard(cv, synth, "Aftershock");
   const int sourceSize = width < 510 ? 32 : 40;
   control(samples, samples.x + samples.w / 4, PS_SAMPLE_LEVEL, "Level", FormatSoundGain, sourceSize);
   control(samples, samples.x + 3 * samples.w / 4, PS_SAMPLE_PAN, "Pan", FmtPan, sourceSize);
@@ -301,10 +301,11 @@ bool App::drawPercDepth(u32 id, Rect hit, PercPatch& patch, int parameter, const
   const float depth = patch.depth(kPercTransMod + modSel, parameter);
   const u32 ink = InkOn(Col.raised);
   cv.rrect(hit, 3, Col.raised);
-  const Rect bar(hit.x + 2, hit.b() - 3, hit.w - 4, 2);
+  const Rect bar(hit.x + 3, hit.b() - 4, hit.w - 6, 3);
   const int centre = bar.x + bar.w / 2;
   const int x = centre + (int)lroundf(bar.w * .5f * depth);
-  cv.fill(Rect(Min(x, centre), bar.y, abs(x - centre), bar.h), MixColor(Col.accent, ink, .25f));
+  cv.fill(Rect(Min(x, centre), bar.y, abs(x - centre), bar.h), Col.accent);
+  cv.fill(Rect(centre, bar.y - 1, 1, bar.h + 1), ink);
   cv.textBox(FONT_SMALL, hit, Str::fmt("%+.0f%%", depth * 100).c(), ink, ALIGN_CENTER);
   if (enabled && ui.mouseIn(hit))
     hint = Str::fmt("%s → %s: %+.0f%%. Drag to set depth. Double-click clears.", srcTipName(modSel), name, depth * 100);
@@ -325,7 +326,14 @@ void App::drawSynthPresets(Rect button, PercPatch& patch, bool locked) {
     add("Save preset...", -2);
     add("-");
     add(locked ? ">!Factory" : ">Factory");
-    for (int i = 0; i < kPercPresetCount; ++i) add(kPercPresets[i], i);
+    static const char* const categories[] = {"Kicks", "Snares", "Hats", "Toms", "Cymbals", "Shakers",
+                                             "Claps and percussion", "Bass and textures"};
+    for (const char* category : categories) {
+      add(Str::fmt(">%s", category).c());
+      for (int i = 0; i < kPercPresetCount; ++i)
+        if (!strcmp(PercPresetCategory(i), category)) add(kPercPresets[i], i);
+      add("<");
+    }
     add("<");
     add(locked ? ">!User" : ">User");
     Vec<DirEntry> files;
@@ -380,393 +388,418 @@ void App::drawSynthPresets(Rect button, PercPatch& patch, bool locked) {
   }
 }
 
+// The Lab faceplate, adapted to the Sound page's theme and modulation workflow.
+static void AftershockKnob(Canvas& cv, int x, int y, int size, float value, bool hot) {
+  const float r = size * .5f, start = -2.35f, sweep = 4.7f;
+  const u32 metal = MixColor(Col.raised, Col.text, .16f);
+  const u32 dark = MixColor(Col.panel, 0xff000000, .65f);
+  cv.circle(x + 1, y + 2, r + 1, dark);
+  for (int i = 0; i <= 10; ++i) {
+    const float a = start + sweep * i / 10;
+    const float reach = r + (i % 5 == 0 ? 4 : 3);
+    cv.line(x + sinf(a) * (r + 1), y - cosf(a) * (r + 1),
+            x + sinf(a) * reach, y - cosf(a) * reach, 1, MixColor(Col.text, Col.panel, .35f));
+  }
+  cv.circle(x, y, r, dark);
+  cv.circle(x, y - 1, r - 1, MixColor(metal, Col.text, .38f));
+  cv.circle(x, y, r - 2, metal);
+  for (int i = 0; i < 24; ++i) {
+    const float a = i * 6.2831853f / 24;
+    cv.line(x + sinf(a) * (r - 3), y + cosf(a) * (r - 3),
+            x + sinf(a) * (r - 5), y + cosf(a) * (r - 5), 1,
+            MixColor(metal, i < 12 ? Col.text : dark, .32f));
+  }
+  for (int i = 0; i < 3; ++i)
+    cv.circle(x, y - i * .4f, r - 5 - i * .5f, MixColor(metal, dark, .12f + i * .06f));
+  const float a = start + sweep * Clamp(value, 0.f, 1.f);
+  cv.line(x + sinf(a) * r * .25f, y - cosf(a) * r * .25f,
+          x + sinf(a) * (r - 3), y - cosf(a) * (r - 3), hot ? 2.5f : 2, Col.accent);
+}
+
+static const char* AftershockLabel(int p) {
+  switch (p) {
+    case PS_PITCH: return "Pitch"; case PS_FINE: return "Fine"; case PS_SHAPE: return "Shape";
+    case PS_WIDTH: return "PWM"; case PS_SYNC: return "Sync"; case PS_FM: return "FM";
+    case PS_PHASE: return "Phase"; case PS_SPECTRUM: return "Mode"; case PS_PEAK_PART: return "Peak";
+    case PS_DAMP: return "Decay"; case PS_CLOUD: return "Osc"; case PS_SUB_OCT: return "Oct";
+    case PS_NOISE_TONE: return "Tone"; case PS_NOISE_BW: return "Width";
+    case PS_PRE_MODE: case PS_POST_MODE: case PS_MODEL: case PS_FILTER: return "Mode";
+    case PS_PRE: case PS_POST: case PS_FILTER_DRIVE: return "Drive";
+    case PS_CUTOFF: return "Cutoff"; case PS_RESO: return "Res";
+    case PS_AMP_A: case PS_FAST_A: case PS_SLOW_A: return "A";
+    case PS_AMP_H: case PS_FAST_H: case PS_SLOW_H: return "H";
+    case PS_AMP_D: case PS_FAST_D: case PS_SLOW_D: return "D";
+    case PS_AMP_C: case PS_FAST_C: case PS_SLOW_C: return "Curve";
+    case PS_AMP_V: case PS_FAST_V: case PS_SLOW_V: return "Vel";
+    case PS_LFO1_RATE: case PS_LFO2_RATE: case PS_SH_RATE: return "Rate";
+    case PS_LFO1_WAVE: case PS_LFO2_WAVE: return "Wave";
+    case PS_LFO1_PHASE: case PS_LFO2_PHASE: return "Phase";
+    case PS_LFO1_SYNC: case PS_LFO2_SYNC: case PS_SH_SYNC: return "Sync";
+    case PS_LFO1_FREE: case PS_LFO2_FREE: return "Free";
+    case PS_LFO1_UNI: case PS_LFO2_UNI: return "Uni";
+    case PS_SH_SLEW: return "Slew"; case PS_INTERVAL: return "Time";
+    case PS_REPEATS: return "Rpts"; case PS_QUALITY: return "OS";
+    case PS_LEVEL: return "Level"; case PS_PAN: return "Pan";
+    case PS_NOISE: return "Noise"; case PS_SUB: return "Sub"; case PS_STEREO: return "Stereo";
+    case PS_ROLL: return "Roll"; case PS_SPACE: return "Space";
+    default:
+      if (p >= PS_PART_PITCH && p < PS_PART_GAIN) return "Pitch";
+      if (p >= PS_PART_GAIN && p < PS_PART_DAMP) return "Level";
+      if (p >= PS_PART_DAMP && p < PS_PART_PHASE) return "Damp";
+      if (p >= PS_PART_PHASE && p < PS_SAMPLE_PAN) return "Phase";
+      return kPercParams[p].name;
+  }
+}
+
 void App::drawPercussion(Rect box) {
   const int padIndex = Clamp(p->selPad, 0, Engine::kPads - 1);
   Pad& pad = p->E().pads[padIndex];
   auto& patch = pad.percussion;
   const bool locked = pad.p.dlock != 0;
-  const auto& monitor = p->E().percussionMonitor;
-  const bool sounding = AtomicLoad(&monitor.pad) == padIndex;
   cv.fill(box, Col.panel);
-  auto panelButton = [&](u32 id, Rect r, const char* text, bool on = false, const char* tip = nullptr) {
-    btnSkipOnce = true;
-    return btn(id, r, text, on, true, tip);
-  };
-  const int x = box.x + 6, y = box.y + 5, width = box.w - 12;
-  static const char* const tabs[] = {"Oscillator", "Noise & Mix", "Drive & Filter", "Envelopes", "LFO & S+H", "Trigger", "Partials"};
-  static const char* const shortTabs[] = {"Osc", "Mix", "Filter", "Env", "LFO", "Trigger", "Partials"};
-  const bool compact = width < 610;
-  const int tabW = width / int(sizeof tabs / sizeof *tabs);
-  for (int i = 0; i < int(sizeof tabs / sizeof *tabs); ++i)
-    if (panelButton(HashId("perc.page", i), Rect(x + i * tabW, y, tabW - 3, 22), (compact ? shortTabs : tabs)[i], percPage == i))
-      percPage = i;
+  const int x = box.x + 6, toolbar = box.y + 4, width = box.w - 12;
+  if (width < 100 || box.h < 55) return;
 
-  const int toolsY = y + 29;
-  cv.fill(Rect(x, toolsY - 2, width, 25), Col.panel2);
-  drawSynthPresets(Rect(x + 3, toolsY, 131, 20), patch, locked);
-  cv.textBox(FONT_SMALL, Rect(x + 147, toolsY, 77, 20), "Edit controls", Col.text);
-  const char* sources[PS_SOURCES + 1];
+  // Internal modulators are stored in the patch. Shared TransMod sources
+  // remain available in the same selector through the existing route system.
+  cv.fill(Rect(x, toolbar - 2, width, 26), Col.panel2);
+  drawSynthPresets(Rect(x + 3, toolbar, 104, 20), patch, locked);
+  char sourceText[PS_SOURCES + MS_COUNT][48] = {};
+  const char* sources[PS_SOURCES + MS_COUNT] = {};
   sources[0] = "Base values";
   for (int i = 0; i < PS_SOURCES; ++i) sources[i + 1] = kPercSources[i];
-  const Rect learn(box.r() - 70, toolsY, 61, 20);
-  const int src = dropdown(HashId("perc.source"), Rect(x + 224, toolsY, Min(132, learn.x - x - 230), 20),
-                           modSel != MS_NONE ? srcLabel(modSel, true) : sources[percSource + 1],
-                           sources, PS_SOURCES + 1, modSel == MS_NONE);
-  if (src >= 0) percSource = src - 1;
-  if (panelButton(HashId("perc.learn"), learn, "Learn", p->learnOn,
-                  "Map a synth control to MIDI or a host parameter")) {
-    p->learnOn = !p->learnOn;
-    AtomicStore(&p->learnTarget, -1);
+  for (int i = 1; i < MS_COUNT; ++i) {
+    snprintf(sourceText[PS_SOURCES + i], 48, "Shared: %s", srcLabel(i, false));
+    sources[PS_SOURCES + i] = sourceText[PS_SOURCES + i];
+  }
+  const int selected = modSel != MS_NONE ? PS_SOURCES + modSel : percSource + 1;
+  const int picked = dropdown(HashId("perc.face.source"), Rect(x + 113, toolbar, Min(150, Max(80, width - 260)), 20),
+                              sources[selected], sources, PS_SOURCES + MS_COUNT);
+  if (picked >= 0) {
+    if (picked <= PS_SOURCES) { modSel = MS_NONE; percSource = picked - 1; }
+    else { modSel = picked - PS_SOURCES; percSource = -1; }
+  }
+  auto button = [&](u32 id, Rect r, const char* name, bool on) {
+    btnSkipOnce = true;
+    return btn(id, r, name, on, true, nullptr, FONT_CAP);
+  };
+  if (width >= 760) {
+    static const char* const quick[] = {"Amp", "Fast", "Slow", "LFO 1", "LFO 2", "S+H"};
+    for (int i = 0; i < 6; ++i)
+      if (button(HashId("perc.face.quick", i), Rect(x + 272 + i * 44, toolbar, 41, 20), quick[i],
+                 modSel == MS_NONE && percSource == i)) {
+        modSel = MS_NONE; percSource = percSource == i ? -1 : i;
+      }
+  }
+  if (button(HashId("perc.face.learn"), Rect(box.r() - 69, toolbar, 60, 20), "Learn", p->learnOn)) {
+    p->learnOn = !p->learnOn; AtomicStore(&p->learnTarget, -1);
   }
 
-  static const char* const spectrum[] = {"Membrane", "Harmonic cluster", "Overtones"};
-  static const char* const octave[] = {"1 octave down", "2 octaves down", "3 octaves down"};
-  static const char* const octaveCompact[] = {"-1 oct", "-2 oct", "-3 oct"};
-  static const char* const drive[] = {"Off", "Diode", "OTA", "Op-amp", "Half-wave", "Fold", "Clip", "Biased"};
-  static const char* const models[] = {"Clean", "Fat"};
-  static const char* const filter[] = {"Bypass", "LP 12 dB", "LP 24 dB", "HP 12 dB", "HP 24 dB", "Bandpass", "Notch", "Peak", "Low + Band", "High + Band"};
+  const Rect view(x, toolbar + 28, width, Max(1, box.b() - toolbar - 36));
+  const int faceW = Max(880, view.w - 4), faceH = Max(252, view.h - 4);
+  const int maxX = Max(0, faceW - view.w + 4), maxY = Max(0, faceH - view.h + 4);
+  percFaceScrollX = Clamp(percFaceScrollX, 0, maxX);
+  percFaceScrollY = Clamp(percFaceScrollY, 0, maxY);
+  if (ui.mouseIn(view) && in.wheel && !ui.hot && !ui.active) {
+    if (in.shift && maxX) percFaceScrollX = Clamp(percFaceScrollX - (int)(in.scrollY() * 40), 0, maxX);
+    else if (maxY) percFaceScrollY = Clamp(percFaceScrollY - (int)(in.scrollY() * 32), 0, maxY);
+    else if (maxX) percFaceScrollX = Clamp(percFaceScrollX - (int)(in.scrollY() * 40), 0, maxX);
+  }
+  const int fx = view.x + 2 - percFaceScrollX, fy = view.y + 2 - percFaceScrollY;
+  const int rowH = faceH / 3;
+  const u32 face = MixColor(Col.panel2, Col.panel, .35f);
+  const u32 rule = SoundOutline(face), ink = IcOn(face);
+  cv.pushClip(view);
+  cv.fill(Rect(fx, fy, faceW, faceH), face);
+  for (int yy = 2; yy < faceH; yy += 4)
+    cv.fill(Rect(fx + 3, fy + yy, faceW - 6, 1), MixColor(face, Col.text, .025f));
+  cv.fill(Rect(fx, fy, 3, faceH), Col.accent);
+  cv.fill(Rect(fx + faceW - 3, fy, 3, faceH), rule);
+
+  static const char* const onOff[] = {"Off", "On"};
+  static const char* const spectra[] = {"Membrane", "Cluster", "Overtones"};
+  static const char* const drives[] = {"Off", "Diode", "OTA", "Op-amp", "Half", "Fold", "Clip", "Biased"};
+  static const char* const filters[] = {"Bypass", "LP 12", "LP 24", "HP 12", "HP 24", "BP", "Notch", "Peak", "Low+Band", "High+Band"};
   static const char* const waves[] = {"Sine", "Triangle", "Rise", "Fall", "Square"};
-  static const char* const quality[] = {"Auto", "1×", "2×", "4×"};
-  static const char* const toggle[] = {"Off", "On"};
-
-  auto field = [&](int parameter, Rect column, int ypos, const char* label = nullptr) {
+  static const char* const octaves[] = {"-1 oct", "-2 oct", "-3 oct"};
+  static const char* const quality[] = {"Auto", "1x", "2x", "4x"};
+  static const char* const models[] = {"Clean", "Fat"};
+  auto control = [&](Rect tile, int parameter) {
     const auto& d = kPercParams[parameter];
-    const int labelW = Min(126, (column.w - 16) / 2);
-    const Rect control(column.x + 8 + labelW, ypos, column.w - 16 - labelW, 19);
-    cv.pushClip(Rect(column.x + 8, ypos, labelW - 2, 19));
-    cv.textBox(tabW < 89 ? FONT_CAP : FONT_SMALL, Rect(column.x + 8, ypos, labelW - 2, 19), label ? label : d.name, Col.text);
-    cv.popClip();
-    if (ui.mouseIn(control)) hint = label ? label : d.name;
-    const u32 id = HashId("perc.param", parameter);
-    if (drawPercDepth(id, control, patch, parameter, label ? label : d.name, !locked)) return;
-    if (percSource >= 0) {
-      float depth = patch.depth(percSource, parameter);
-      if (!locked && ui.hslider(HashId("perc.depth", parameter), control, &depth, -1, 1, 0, FmtPct))
-        patch.setRoute(percSource, parameter, depth);
-      else if (locked)
-        cv.textBox(FONT_SMALL, control, Str::fmt("%+.0f%%", depth * 100).c(), Col.text, ALIGN_CENTER);
-      return;
-    }
-    if (!locked && p->learnOn)
-      learnSpot(control, Plugin::PercTargetId(p->cur, padIndex, parameter), label ? label : d.name, 0, 1);
-    if (d.option && parameter != PS_REPEATS) {
-      auto names = toggle;
-      switch (parameter) {
-        case PS_SPECTRUM: names = spectrum; break;
-        case PS_SUB_OCT: names = compact ? octaveCompact : octave; break;
-        case PS_PRE_MODE: case PS_POST_MODE: names = drive; break;
-        case PS_MODEL: names = models; break;
-        case PS_FILTER: names = filter; break;
-        case PS_LFO1_WAVE: case PS_LFO2_WAVE: names = waves; break;
-        case PS_QUALITY: names = quality; break;
-        default: break;
-      }
-      const int current = (int)(patch.get(parameter) - d.lo);
-      const int picked = dropdown(id, control, names[current], names, (int)(1 + d.hi - d.lo), !locked);
-      if (picked >= 0) patch.set(parameter, d.lo + picked);
-      return;
-    }
-    if (locked) {
-      cv.textBox(FONT_SMALL, control, Str::fmt("%.3g%s", patch.get(parameter), d.unit).c(), Col.text, ALIGN_CENTER);
-      return;
-    }
+    const int cx = tile.x + tile.w / 2, cy = tile.y + (tile.h - 14) / 2 + 3;
+    const int size = Min(38, Min(tile.w - 10, tile.h - 32));
+    if (size < 16 || !view.contains(cx, cy)) return;
+    const Rect hit(cx - size / 2 - 2, cy - size / 2 - 2, size + 4, size + 4);
+    const u32 id = HashId("perc.face.control", parameter);
     float v = PercToUnit(parameter, patch.get(parameter));
-    percSliderParam = &d;
-    percSliderSync = (parameter == PS_LFO1_RATE && patch.get(PS_LFO1_SYNC)) ||
-                     (parameter == PS_LFO2_RATE && patch.get(PS_LFO2_SYNC)) ||
-                     (parameter == PS_SH_RATE && patch.get(PS_SH_SYNC));
-    if (parameter == PS_REPEATS) {
-      int count = (int)patch.get(parameter);
-      if (ui.stepper(id, control, &count, 0, 12, FormatPercRepeat)) patch.set(parameter, (float)count);
-    } else if (ui.hslider(id, control, &v, 0, 1, PercToUnit(parameter, d.initial), FormatPercSlider)) {
-      patch.set(parameter, PercFromUnit(parameter, v));
+    if (!locked && p->learnOn && percSource < 0 && modSel == MS_NONE)
+      learnSpot(hit, Plugin::PercTargetId(p->cur, padIndex, parameter), d.name, 0, 1);
+    if (drawPercDepth(id, hit, patch, parameter, d.name, !locked)) {
+      // Shared TransMod depth is handled by the normal destination control.
+    } else if (percSource >= 0) {
+      float depth = patch.depth(percSource, parameter);
+      const bool tight = ui.knobTight, noMenu = ui.knobNoMenu;
+      ui.knobTight = ui.knobNoMenu = true;
+      if (!locked && ui.knob(HashId("perc.face.depth", parameter), cx, cy, nullptr, &depth,
+                              -1, 1, 0, true, FmtPct, 1, size))
+        patch.setRoute(percSource, parameter, depth);
+      ui.knobTight = tight; ui.knobNoMenu = noMenu;
+      AftershockKnob(cv, cx, cy, size, (depth + 1) * .5f, ui.mouseIn(hit));
+    } else if (d.option && parameter != PS_REPEATS) {
+      const char* const* names = onOff;
+      if (parameter == PS_SPECTRUM) names = spectra;
+      else if (parameter == PS_SUB_OCT) names = octaves;
+      else if (parameter == PS_PRE_MODE || parameter == PS_POST_MODE) names = drives;
+      else if (parameter == PS_FILTER) names = filters;
+      else if (parameter == PS_MODEL) names = models;
+      else if (parameter == PS_LFO1_WAVE || parameter == PS_LFO2_WAVE) names = waves;
+      else if (parameter == PS_QUALITY) names = quality;
+      const int current = Clamp((int)(patch.get(parameter) - d.lo), 0, (int)(d.hi - d.lo));
+      const Rect r(tile.x + 1, cy - 9, tile.w - 2, 19);
+      const int choice = dropdown(id, r, names[current], names, (int)(d.hi - d.lo + 1), !locked, d.name);
+      // The full names remain in the menu. Compact captions keep the faceplate readable.
+      static const char* const filterShort[] = {"Off", "LP12", "LP24", "HP12", "HP24", "BP", "Not", "Pk", "L+B", "H+B"};
+      static const char* const driveShort[] = {"Off", "Dio", "OTA", "Op", "Half", "Fold", "Clip", "Bias"};
+      static const char* const waveShort[] = {"Sin", "Tri", "Rise", "Fall", "Sqr"};
+      static const char* const spectrumShort[] = {"Mem", "Clus", "Over"};
+      static const char* const octaveShort[] = {"-1", "-2", "-3"};
+      static const char* const qualityShort[] = {"A", "1x", "2x", "4x"};
+      const char* caption = names == filters ? filterShort[current] :
+        names == drives ? driveShort[current] : names == waves ? waveShort[current] :
+        names == spectra ? spectrumShort[current] : names == octaves ? octaveShort[current] :
+        names == quality ? qualityShort[current] : names[current];
+      cv.fill(Rect(r.x, r.y + 2, r.w, r.h - 4), Col.panel2);
+      cv.rrectStroke(r, 2, 1, rule);
+      cv.textBox(FONT_CAP, Rect(r.x + 1, r.y, r.w - 6, r.h), caption, ink, ALIGN_CENTER);
+      SmallDownTri(cv, r.r() - 7, r.y + r.h / 2 - 2, ink);
+      if (choice >= 0) patch.set(parameter, d.lo + choice);
+    } else {
+      const bool tight = ui.knobTight, noMenu = ui.knobNoMenu;
+      ui.knobTight = ui.knobNoMenu = true;
+      if (parameter == PS_REPEATS) {
+        int count = (int)patch.get(parameter);
+        const Rect r(tile.x + 1, cy - 9, tile.w - 2, 19);
+        if (!locked) {
+          if (ui.stepper(id, r, &count, 0, 12, FormatPercRepeat)) patch.set(parameter, (float)count);
+        } else cv.textBox(FONT_CAP, r, Str::fmt("%d", count).c(), ink, ALIGN_CENTER);
+      } else {
+        if (!locked && ui.knob(id, cx, cy, nullptr, &v, 0, 1, PercToUnit(parameter, d.initial),
+                                d.lo < 0, FmtPct, 1, size))
+          patch.set(parameter, PercFromUnit(parameter, v));
+        AftershockKnob(cv, cx, cy, size, v, ui.mouseIn(hit));
+      }
+      ui.knobTight = tight; ui.knobNoMenu = noMenu;
+    }
+    cv.pushClip(Rect(tile.x, tile.y, tile.w, tile.h));
+    cv.textBox(FONT_CAP, Rect(tile.x, tile.b() - 15, tile.w, 14), AftershockLabel(parameter), ink, ALIGN_CENTER);
+    cv.popClip();
+    if (ui.mouseIn(hit)) {
+      percSliderParam = &d;
+      percSliderSync = (parameter == PS_LFO1_RATE && patch.get(PS_LFO1_SYNC)) ||
+                       (parameter == PS_LFO2_RATE && patch.get(PS_LFO2_SYNC)) ||
+                       (parameter == PS_SH_RATE && patch.get(PS_SH_SYNC));
+      char value[32]; FormatPercSlider(PercToUnit(parameter, patch.get(parameter)), value);
+      hint = Str::fmt("%s · %s", d.name, value).c();
     }
   };
 
-  const int top = toolsY + 28, gap = 22;
-  auto card = [&](int col, int count, const char* title) {
-    const int left = x + (width + 6) * col / count;
-    const int right = x + (width + 6) * (col + 1) / count - 6;
-    Rect r(left, top, right - left, box.b() - top - 7);
-    SoundCard(cv, r, title);
-    return r;
-  };
-  auto fields = [&](Rect section, std::initializer_list<int> parameters, int start = 32) {
-    for (int parameter : parameters) {
-      field(parameter, section, section.y + start);
-      start += gap;
+  struct Group { const char* name; std::initializer_list<int> params; };
+  auto row = [&](int index, std::initializer_list<Group> groups) {
+    int total = 0, used = 0;
+    for (const auto& g : groups) total += (int)g.params.size();
+    for (const auto& g : groups) {
+      const int left = fx + 8 + used * (faceW - 16) / total;
+      used += (int)g.params.size();
+      const int right = fx + 8 + used * (faceW - 16) / total;
+      const int top = fy + index * rowH;
+      cv.fill(Rect(left, top + 3, 1, rowH - 6), rule);
+      int detail = -1;
+      if (!strcmp(g.name, "OSCILLATOR")) detail = 6;
+      else if (!strcmp(g.name, "HARMONICS")) detail = 7;
+      else if (!strcmp(g.name, "PARTIAL")) detail = 8;
+      else if (!strcmp(g.name, "AMP ENV")) detail = 0;
+      else if (!strcmp(g.name, "FAST ENV")) detail = 1;
+      else if (!strcmp(g.name, "SLOW ENV")) detail = 2;
+      else if (!strcmp(g.name, "LFO 1")) detail = 3;
+      else if (!strcmp(g.name, "LFO 2")) detail = 4;
+      else if (!strcmp(g.name, "S+H")) detail = 5;
+      if (detail >= 0) {
+        const Rect title(left + 3, top + 1, right - left - 5, 16);
+        if (button(HashId("perc.face.detail", detail), title, g.name, false)) percDetail = detail;
+        if (title.w > 44) cv.textBox(FONT_CAP, Rect(title.r() - 10, title.y, 9, title.h), ">", ink, ALIGN_CENTER);
+      } else cv.textBox(FONT_BOLD, Rect(left + 4, top + 2, right - left - 7, 15), g.name, ink);
+      cv.fill(Rect(left + 4, top + 17, right - left - 8, 1), rule);
+      int j = 0;
+      const int count = (int)g.params.size();
+      for (int parameter : g.params) {
+        const int a = left + 3 + j * (right - left - 6) / count;
+        const int b = left + 3 + (j + 1) * (right - left - 6) / count;
+        control(Rect(a, top + 19, b - a, rowH - 21), parameter);
+        ++j;
+      }
     }
   };
-
-  // Graphs use the same patch values, modulation destinations and Learn targets
-  // as the controls above them. The drag span stays fixed until release.
-  auto plot = [&](Rect section, int topY, const char* title) {
-    const int bottom = section.b() - 9;
-    if (bottom - (section.y + topY) < 15) return Rect();
-    Rect g(section.x + 8, section.y + topY, section.w - 16, 1);
-    g.h = bottom - g.y;
-    if (g.h >= 40)
-      cv.textBox(FONT_CAP, Rect(g.x, g.y - 17, g.w, 15), title, IcOn(Col.studio ? Col.panel : Col.panel2));
+  if (percDetail < 0) {
+  row(0, {{"REPEAT", {PS_REPEATS, PS_INTERVAL, PS_QUALITY}},
+          {"OSCILLATOR", {PS_PITCH, PS_FINE, PS_SHAPE, PS_WIDTH, PS_SYNC, PS_FM, PS_PHASE}},
+          {"HARMONICS", {PS_SPECTRUM, PS_PEAK_PART, PS_ROLL, PS_SPACE, PS_DAMP}},
+          {"MIXER", {PS_CLOUD, PS_NOISE, PS_SUB, PS_SUB_OCT, PS_NOISE_TONE, PS_NOISE_BW, PS_STEREO}}});
+  row(1, {{"PRE", {PS_PRE_MODE, PS_PRE}}, {"FILTER", {PS_MODEL, PS_FILTER, PS_CUTOFF, PS_RESO, PS_FILTER_DRIVE}},
+          {"POST", {PS_POST_MODE, PS_POST}}, {"AMP ENV", {PS_AMP_A, PS_AMP_H, PS_AMP_D, PS_AMP_C, PS_AMP_V}},
+          {"FAST ENV", {PS_FAST_A, PS_FAST_H, PS_FAST_D, PS_FAST_C, PS_FAST_V}},
+          {"SLOW ENV", {PS_SLOW_A, PS_SLOW_H, PS_SLOW_D, PS_SLOW_C, PS_SLOW_V}}, {"OUT", {PS_LEVEL, PS_PAN}}});
+  row(2, {{"LFO 1", {PS_LFO1_RATE, PS_LFO1_WAVE, PS_LFO1_PHASE, PS_LFO1_SYNC, PS_LFO1_FREE, PS_LFO1_UNI}},
+          {"LFO 2", {PS_LFO2_RATE, PS_LFO2_WAVE, PS_LFO2_PHASE, PS_LFO2_SYNC, PS_LFO2_FREE, PS_LFO2_UNI}},
+          {"S+H", {PS_SH_RATE, PS_SH_SLEW, PS_SH_SYNC}},
+          {"PARTIAL", {PS_PART_PITCH + percPartial, PS_PART_GAIN + percPartial,
+                       PS_PART_DAMP + percPartial, PS_PART_PHASE + percPartial}}});
+  } else {
+    static const char* const titles[] = {"Amp envelope", "Fast envelope", "Slow envelope", "LFO 1", "LFO 2", "S+H",
+                                         "Oscillator", "Harmonics", "Selected partial"};
+    const int detail = Clamp(percDetail, 0, 8);
+    const int top = fy + 5;
+    if (button(HashId("perc.face.back"), Rect(fx + 9, top, 105, 21), "Faceplate", false)) percDetail = -1;
+    cv.textBox(FONT_BOLD, Rect(fx + 122, top, 180, 21), titles[detail], ink);
+    const int first = detail < 3 ? PS_AMP_A + detail * 5 : detail < 5 ? PS_LFO1_RATE + (detail - 3) * 6 :
+      detail == 5 ? PS_SH_RATE : detail == 6 ? PS_PITCH : detail == 7 ? PS_SPECTRUM : PS_PART_PITCH + percPartial;
+    const int count = detail < 3 ? 5 : detail < 5 ? 6 : detail == 5 ? 3 : detail == 6 ? 7 : detail == 7 ? 5 : 4;
+    const int knobTop = top + 25, knobH = faceH / 2 - 25;
+    static const int partialParams[] = {PS_PART_PITCH, PS_PART_GAIN, PS_PART_DAMP, PS_PART_PHASE};
+    for (int j = 0; j < count; ++j) {
+      const int left = fx + 10 + j * (faceW - 20) / count;
+      const int right = fx + 10 + (j + 1) * (faceW - 20) / count;
+      const int parameter = detail == 8 ? partialParams[j] + percPartial : first + j;
+      control(Rect(left, knobTop, right - left, knobH), parameter);
+    }
+    const Rect graph(fx + 16, fy + faceH / 2 + 5, faceW - 32, faceH / 2 - 14);
     const u32 bg = SoundGraphBackground(), edge = SoundOutline(bg);
-    cv.fill(g, bg); cv.frame(g, edge);
-    for (int i = 1; i < 4; ++i) {
-      cv.vline(g.x + g.w * i / 4, g.y + 1, g.b() - 1, MixColor(bg, edge, .40f));
-      cv.hline(g.x + 1, g.r() - 1, g.y + g.h * i / 4, MixColor(bg, edge, .40f));
+    cv.fill(graph, bg); cv.frame(graph, edge);
+    const Rect g = graph.inset(8);
+    for (int j = 1; j < 4; ++j) {
+      cv.vline(g.x + g.w * j / 4, g.y, g.b(), MixColor(bg, edge, .5f));
+      cv.hline(g.x, g.r(), g.y + g.h * j / 4, MixColor(bg, edge, .5f));
     }
-    return g.inset(6, 5);
-  };
-  auto handle = [&](Rect g, int parameter, float xh, float yh, bool vertical, float span = 0.f) {
-    const u32 id = HashId("perc.graph", parameter);
-    const int hx = (int)lroundf(xh), hy = (int)lroundf(yh);
-    const Rect hit(hx - 6, hy - 6, 13, 13);
-    const bool hot = ui.mouseIn(hit), active = ui.active == id;
-    const auto& d = kPercParams[parameter];
-    const bool base = percSource < 0 && modSel == MS_NONE;
-    ModT target; target.percussion = &patch; target.dst = parameter;
-    if (!locked && base) {
-      tContext(hit, target);
-      if (p->learnOn) learnSpot(hit, Plugin::PercTargetId(p->cur, padIndex, parameter), d.name, 0, 1);
-      if (hot && in.pressed[0]) {
-        ui.active = id;
-        percGraphDrag = {id, in.mx, in.my, patch.get(parameter), span};
-      }
-      if (active && percGraphDrag.id == id) {
-        if (!in.down[0]) { ui.active = 0; percGraphDrag.id = 0; }
-        else {
-          const float delta = vertical ? float(percGraphDrag.y - in.my) / Max(1, g.h)
-                                       : float(in.mx - percGraphDrag.x) / Max(1, g.w);
-          float value = span > 0 ? percGraphDrag.value + delta * percGraphDrag.span
-            : PercFromUnit(parameter, Clamp(PercToUnit(parameter, percGraphDrag.value) + delta, 0.f, 1.f));
-          patch.set(parameter, value);
+    const u32 trace = MixColor(Col.accent, InkOn(bg), .2f);
+    auto handle = [&](int parameter, float hx, float hy, bool vertical, float span) {
+      const int xx = (int)lroundf(hx), yy = (int)lroundf(hy);
+      const Rect hit(xx - 6, yy - 6, 13, 13);
+      const u32 id = HashId("perc.face.handle", parameter);
+      if (!locked && percSource < 0 && modSel == MS_NONE) {
+        if (ui.mouseIn(hit) && in.pressed[0]) {
+          ui.active = id; percGraphDrag = {id, in.mx, in.my, patch.get(parameter), span};
+        }
+        if (ui.active == id && percGraphDrag.id == id) {
+          if (!in.down[0]) { ui.active = 0; percGraphDrag.id = 0; }
+          else {
+            const float delta = vertical ? float(percGraphDrag.y - in.my) / Max(1, g.h)
+                                         : float(in.mx - percGraphDrag.x) / Max(1, g.w);
+            const float value = span > 0 ? percGraphDrag.value + delta * percGraphDrag.span
+              : PercFromUnit(parameter, Clamp(PercToUnit(parameter, percGraphDrag.value) + delta, 0.f, 1.f));
+            patch.set(parameter, value);
+          }
         }
       }
-    } else if (!locked && modSel != MS_NONE) {
-      tContext(hit, target);
-      tDrag(id, hit, target);
-    }
-    cv.circle(xh, yh, 5.f, MixColor(Col.panel, 0xFF000000, .35f));
-    cv.circle(xh, yh, 3.5f, Col.studio || Col.hifi ? Col.waveFg : hot || active ? Col.accentHi : Col.accent);
-    if (hot) hint = Str::fmt("%s · drag %s", d.name, vertical ? "vertically" : "horizontally").c();
-  };
-
-  if (percPage == 0) {
-    const Rect osc = card(0, 2, "Cloud oscillator");
-    fields(osc, {PS_SHAPE, PS_WIDTH, PS_PITCH, PS_FINE, PS_PHASE, PS_SYNC, PS_FM});
-    static constexpr int steps[] = {-12, -1, 1, 12};
-    static const char* const labels[] = {"−12 st", "−1 st", "+1 st", "+12 st"};
-    static const char* const tips[] = {"Synth pitch down one octave", "Synth pitch down one semitone",
-                                       "Synth pitch up one semitone", "Synth pitch up one octave"};
-    const auto& pitch = kPercParams[PS_PITCH];
-    const float current = patch.get(PS_PITCH);
-    const int stepWidth = (osc.w - 12) / 4;
-    for (int i = 0; i < 4; ++i) {
-      const Rect step(osc.x + 8 + i * stepWidth, osc.y + 186, stepWidth - 4, 18);
-      const float next = Clamp(current + steps[i], pitch.lo, pitch.hi);
-      const bool enabled = !locked && modSel == MS_NONE && percSource < 0 && !p->learnOn && next != current;
-      btnSkipOnce = true;
-      if (btn(HashId("perc.pitch.step", i), step, labels[i], false, enabled, tips[i], FONT_CAP))
-        patch.set(PS_PITCH, next);
-    }
-    const Rect wave(osc.x + 8, osc.y + 223, osc.w - 16, Min(58, osc.h - 231));
-    if (wave.h >= 22) {
-      cv.textBox(FONT_CAP, Rect(wave.x, wave.y - 16, wave.w, 14), "Oscillator shape", IcOn(Col.panel2));
-      DrawOscillatorShape(cv, wave, patch.get(PS_SHAPE), patch.get(PS_WIDTH), patch.get(PS_PHASE));
-      if (ui.mouseIn(wave)) hint = "One oscillator cycle at the base Shape, Pulse width and Phase settings";
-    }
-    const Rect harmonics = card(1, 2, "Harmonics");
-    Rect graph(harmonics.x + 8, harmonics.y + 34, harmonics.w - 16, 77);
-    const u32 background = SoundGraphBackground();
-    cv.fill(graph, background);
-    cv.frame(graph, SoundOutline(background));
-    float ratios[8], weights[8], rates[8];
-    float centre = patch.get(PS_PEAK_PART);
-    PercSpectrum((int)patch.get(PS_SPECTRUM), centre, patch.get(PS_ROLL), patch.get(PS_SPACE), patch.get(PS_DAMP), ratios, weights, rates);
-    for (int i = 0; i < 8; ++i) {
-      ratios[i] *= exp2f(patch.get(PS_PART_PITCH + i) / 12);
-      weights[i] *= patch.get(PS_PART_GAIN + i);
-      rates[i] += patch.get(PS_PART_DAMP + i);
-    }
-    float maxWeight = 1e-8f;
-    for (float a : weights) maxWeight = Max(maxWeight, a);
-    for (int i = 0; i < 8; ++i) {
-      const int left = graph.x + graph.w * i / 8;
-      const int right = graph.x + graph.w * (i + 1) / 8;
-      Rect cell(left, graph.y + 3, right - left, graph.h - 6);
-      const float strength = weights[i] / maxWeight;
-      const int bh = (int)lroundf(strength * 48);
-      const bool peak = fabsf(centre * 7 - i) < .51f;
-      cv.fill(Rect(cell.x + 3, cell.b() - 19 - bh, cell.w - 6, bh), peak ? Col.accent : MixColor(background, InkOn(background), .38f));
-      if (sounding) {
-        const float amount = Engine::PercMonitor::read(monitor.partial[i]);
-        const float py = cell.b() - 19 - 48 * Clamp(amount / maxWeight, 0.f, 1.f);
-        cv.line(cell.x + 2.f, py, cell.r() - 2.f, py, 1.5f, Col.good);
+      cv.circle(hx, hy, 5, edge); cv.circle(hx, hy, 3.5f, trace);
+      if (ui.mouseIn(hit)) hint = Str::fmt("%s · drag %s", kPercParams[parameter].name, vertical ? "vertically" : "horizontally").c();
+    };
+    if (detail < 3) {
+      const float a = patch.get(first), h = patch.get(first + 1), d = patch.get(first + 2), c = patch.get(first + 3);
+      float span = Max(.001f, (a + h + d) * 1.18f);
+      if (percGraphDrag.id && ui.active == percGraphDrag.id && percGraphDrag.span > 0) span = percGraphDrag.span;
+      auto X = [&](float t) { return g.x + Clamp(t / span, 0.f, 1.f) * g.w; };
+      auto Y = [&](float v) { return g.b() - Clamp(v, 0.f, 1.f) * g.h; };
+      float lx = X(0), ly = Y(0);
+      for (int j = 1; j <= 100; ++j) {
+        const float t = span * j / 100, xx = X(t), yy = Y(PercEnvelope(t, a, h, d, c));
+        cv.line(lx, ly, xx, yy, 1.7f, trace); lx = xx; ly = yy;
       }
-      cv.textBox(FONT_CAP, Rect(cell.x, cell.b() - 16, cell.w, 16), Str::fmt("%.2f×", ratios[i]).c(), InkOn(background), ALIGN_CENTER);
-      if (ui.mouseIn(cell))
-        hint = Str::fmt("Partial %d · %.3f× frequency · %.1f%% weight · %.1f/s damping. Click to move Peak.", i + 1, ratios[i], 100 * weights[i], rates[i]);
-      if (!locked && ui.mouseIn(cell) && in.pressed[0]) patch.set(PS_PEAK_PART, i / 7.f);
-    }
-    fields(harmonics, {PS_PEAK_PART, PS_ROLL, PS_SPACE, PS_DAMP, PS_SPECTRUM}, 119);
-  } else if (percPage == 1) {
-    fields(card(0, 3, "Noise"), {PS_NOISE_TONE, PS_NOISE_BW, PS_STEREO});
-    fields(card(1, 3, "Sub oscillator"), {PS_SUB_OCT});
-    fields(card(2, 3, "Mixer"), {PS_CLOUD, PS_NOISE, PS_SUB});
-  } else if (percPage == 2) {
-    fields(card(0, 3, "Pre-drive"), {PS_PRE_MODE, PS_PRE});
-    fields(card(1, 3, "Filter"), {PS_MODEL, PS_FILTER, PS_CUTOFF, PS_RESO, PS_FILTER_DRIVE});
-    fields(card(2, 3, "Post-drive"), {PS_POST_MODE, PS_POST, PS_QUALITY});
-  } else if (percPage == 3) {
-    static const char* const names[] = {"Amplitude envelope", "Fast envelope", "Slow envelope"};
-    static const char* const shortNames[] = {"Amplitude", "Fast envelope", "Slow envelope"};
-    for (int row = 0; row < 3; ++row) {
-      Rect section = card(row, 3, (compact ? shortNames : names)[row]);
-      int start = PS_AMP_A + row * 5;
-      // Skin-aware vertical faders, as in the sample envelope editor.
-      // Synth envelopes retain their attack/hold/decay, curve and velocity model.
-      static const char* const labels[] = {"A", "H", "D", "C", "V"};
-      const int sliderTop = section.y + 32;
-      const int graphSpace = Min(92, Max(34, section.h / 3));
-      const int sliderHeight = Max(20, Min(132, section.h - 82 - graphSpace));
-      const int pitch = Max(16, (section.w - 12) / 5);
-      for (int j = 0; j < 5; ++j) {
-        const int parameter = start + j;
-        const auto& d = kPercParams[parameter];
-        const Rect r(section.x + 6 + j * pitch + (pitch - 12) / 2, sliderTop, 12, sliderHeight);
-        const u32 id = HashId("perc.env.slider", parameter);
-        ModT target; target.percussion = &patch; target.dst = parameter;
-        const Rect hit(r.x - 3, r.y - 6, r.w + 6, r.h + 12);
-        if (!locked) tContext(hit, target);
-        if (!locked && p->learnOn)
-          learnSpot(hit, Plugin::PercTargetId(p->cur, padIndex, parameter), d.name, 0, 1);
-        if (modSel != MS_NONE) {
-          float depth = patch.depth(kPercTransMod + modSel, parameter);
-          if (!locked && tDrag(id, hit, target)) ui.hot = id;
-          if (vslider(id, r, &depth, -1, 1, 0, 1, labels[j], FmtCurvePct, !locked))
-            patch.setRoute(kPercTransMod + modSel, parameter, depth);
-        } else {
-          float value = PercToUnit(parameter, patch.get(parameter));
-          percSliderParam = &d;
-          if (vslider(id, r, &value, 0, 1, PercToUnit(parameter, d.initial), 1, labels[j], FormatPercSlider, !locked))
-            patch.set(parameter, PercFromUnit(parameter, value));
-        }
-        if (ui.mouseIn(hit)) hint = Str::fmt("%s · %s", names[row], d.name).c();
+      handle(first, X(a), Y(1) + 1, false, span);
+      handle(first + 1, X(a + h), Y(1) + 14, false, span);
+      handle(first + 2, X(a + h + d), Y(0) - 1, false, span);
+      handle(first + 3, X(a + h + d * .5f), Y(PercEnvelope(a + h + d * .5f, a, h, d, c)), true, span);
+    } else if (detail < 5) {
+      const float phase = patch.get(first + 2);
+      const int wave = (int)patch.get(first + 1);
+      auto Y = [&](float t) { return g.b() - (.5f + .5f * PercLfoShape(t, wave)) * g.h; };
+      float lx = g.x, ly = Y(phase);
+      for (int j = 1; j <= 100; ++j) {
+        const float xx = g.x + g.w * j / 100.f, yy = Y(phase + 2.f * j / 100);
+        cv.line(lx, ly, xx, yy, 1.7f, trace); lx = xx; ly = yy;
       }
-      const Rect g = plot(section, 32 + sliderHeight + 37, "Envelope · drag A / H / D / curve");
-      if (g.w > 12 && g.h > 8) {
-        const float a = patch.get(start), h = patch.get(start + 1), d = patch.get(start + 2), c = patch.get(start + 3);
-        float span = Max(.001f, (a + h + d) * 1.18f);
-        const u32 activeId = ui.active;
-        for (int j = 0; j < 3; ++j)
-          if (activeId == HashId("perc.graph", start + j) && percGraphDrag.id == activeId)
-            span = percGraphDrag.span;
-        const auto X = [&](float t) { return g.x + Clamp(t / span, 0.f, 1.f) * g.w; };
-        const auto Y = [&](float v) { return g.b() - Clamp(v, 0.f, 1.f) * g.h; };
-        const u32 ink = Col.studio ? Col.waveFg : MixColor(Col.accent, InkOn(SoundGraphBackground()), .20f);
-        float lastX = X(0), lastY = Y(0);
-        for (int i = 1; i <= 80; ++i) {
-          const float t = span * i / 80, xx = X(t), yy = Y(PercEnvelope(t, a, h, d, c));
-          cv.line(lastX, lastY, xx, yy, 1.5f, ink);
-          lastX = xx; lastY = yy;
-        }
-        // Separate coincident attack/hold handles vertically when hold is zero.
-        handle(g, start, X(a), Y(1) + 1, false, span);
-        handle(g, start + 1, X(a + h), Y(1) + 14, false, span);
-        handle(g, start + 2, X(a + h + d), Y(0) - 1, false, span);
-        handle(g, start + 3, X(a + h + d * .5f), Y(PercEnvelope(a + h + d * .5f, a, h, d, c)), true);
-        if (sounding) {
-          const float level = Engine::PercMonitor::read(monitor.envelope[row]);
-          cv.hline(g.x, g.r(), (int)Y(level), WithA(Col.good, 150));
-        }
-      }
-    }
-  } else if (percPage == 4) {
-    for (int lfo = 0; lfo < 2; ++lfo) {
-      const Rect section = card(lfo, 3, lfo ? "LFO 2" : "LFO 1");
-      static const char* const labels[] = {"Rate", "Wave", "Phase", "Sync", "Free", "Unipolar"};
-      // Two columns leave room for the waveform even in shorter editor windows.
-      for (int j = 0; j < 6; ++j) {
-        Rect col(section.x + (j % 2) * section.w / 2, section.y, section.w / 2, section.h);
-        field(PS_LFO1_RATE + lfo * 6 + j, col, section.y + 28 + (j / 2) * 20, labels[j]);
-      }
-      const Rect g = plot(section, 108, "Waveform · drag phase");
-      if (g.w > 12 && g.h > 8) {
-        const int first = PS_LFO1_RATE + lfo * 6;
-        const float phase = patch.get(first + 2);
-        const int wave = (int)patch.get(first + 1);
-        const auto Y = [&](float v) { return g.b() - (.5f + .5f * v) * g.h; };
-        float lx = g.x, ly = Y(PercLfoShape(phase, wave));
-        for (int i = 1; i <= 96; ++i) {
-          const float xx = g.x + g.w * i / 96.f, yy = Y(PercLfoShape(phase + 2.f * i / 96, wave));
-          cv.line(lx, ly, xx, yy, 1.5f, Col.studio ? Col.waveFg : Col.accent); lx = xx; ly = yy;
-        }
-        handle(g, first + 2, g.x + phase * g.w, g.y + 2, false);
-      }
-    }
-    const Rect sh = card(2, 3, "Sample & hold");
-    field(PS_SH_RATE, sh, sh.y + 30, "Rate");
-    field(PS_SH_SLEW, sh, sh.y + 51, "Slew");
-    field(PS_SH_SYNC, sh, sh.y + 72, "Sync");
-    const Rect g = plot(sh, 115, "Steps · drag rate / slew");
-    if (g.w > 12 && g.h > 8) {
+      handle(first + 2, g.x + phase * g.w, g.y + 2, false, 0);
+    } else if (detail == 5) {
       const float rate = PercToUnit(PS_SH_RATE, patch.get(PS_SH_RATE));
       const float slew = PercToUnit(PS_SH_SLEW, patch.get(PS_SH_SLEW));
       const int steps = 4 + (int)(rate * 8);
-      float lastX = g.x, lastY = g.y + g.h * .5f;
       unsigned seed = 1987;
-      for (int i = 0; i < steps; ++i) {
+      float lx = g.x, ly = g.y + g.h * .5f;
+      for (int j = 0; j < steps; ++j) {
         seed = seed * 1664525u + 1013904223u;
-        const float y = g.y + g.h * (.10f + .80f * ((seed >> 8) & 65535) / 65535.f);
-        const float x = g.x + g.w * i / (float)steps, next = g.x + g.w * (i + 1) / (float)steps;
-        const float ramp = (next - x) * slew * .85f;
-        cv.line(lastX, lastY, x + ramp, y, 1.5f, Col.studio ? Col.waveFg : Col.accent);
-        cv.line(x + ramp, y, next, y, 1.5f, Col.studio ? Col.waveFg : Col.accent);
-        lastX = next; lastY = y;
+        const float yy = g.y + g.h * (.1f + .8f * ((seed >> 8) & 65535) / 65535.f);
+        const float next = g.x + g.w * (j + 1) / float(steps);
+        const float ramp = lx + (next - lx) * slew * .85f;
+        cv.line(lx, ly, ramp, yy, 1.7f, trace); cv.line(ramp, yy, next, yy, 1.7f, trace);
+        lx = next; ly = yy;
       }
-      handle(g, PS_SH_RATE, g.x + rate * g.w, g.y + 2, false);
-      handle(g, PS_SH_SLEW, g.x + g.w * .5f, g.b() - slew * g.h, true);
+      handle(PS_SH_RATE, g.x + rate * g.w, g.y + 2, false, 0);
+      handle(PS_SH_SLEW, g.x + g.w * .5f, g.b() - slew * g.h, true, 0);
+    } else if (detail == 7) {
+      float ratios[8], weights[8], rates[8];
+      PercSpectrum((int)patch.get(PS_SPECTRUM), patch.get(PS_PEAK_PART), patch.get(PS_ROLL),
+                   patch.get(PS_SPACE), patch.get(PS_DAMP), ratios, weights, rates);
+      float maximum = 1e-8f;
+      for (int j = 0; j < 8; ++j) {
+        weights[j] *= patch.get(PS_PART_GAIN + j);
+        maximum = Max(maximum, weights[j]);
+      }
+      for (int j = 0; j < 8; ++j) {
+        const Rect cell(g.x + j * g.w / 8, g.y, (j + 1) * g.w / 8 - j * g.w / 8, g.h);
+        const int h = (int)(Max(0.f, weights[j] / maximum) * (cell.h - 19));
+        cv.fill(Rect(cell.x + 4, cell.b() - 18 - h, cell.w - 8, h), trace);
+        cv.textBox(FONT_CAP, Rect(cell.x, cell.b() - 17, cell.w, 16), Str::fmt("%d", j + 1).c(), InkOn(bg), ALIGN_CENTER);
+        if (!locked && percSource < 0 && modSel == MS_NONE && ui.mouseIn(cell) && in.pressed[0])
+          patch.set(PS_PEAK_PART, j / 7.f);
+      }
+    } else {
+      const float cycles = detail == 8 ? exp2f(patch.get(PS_PART_PITCH + percPartial) / 12) : 1.f;
+      const float level = detail == 8 ? Min(1.f, patch.get(PS_PART_GAIN + percPartial)) : 1.f;
+      const float phase = patch.get(PS_PHASE) + (detail == 8 ? patch.get(PS_PART_PHASE + percPartial) : 0.f);
+      auto Y = [&](float t) {
+        return g.y + g.h * .5f - PercOscillatorShape(t, patch.get(PS_SHAPE), patch.get(PS_WIDTH)) * g.h * .35f * level;
+      };
+      float lx = g.x, ly = Y(phase);
+      for (int j = 1; j <= 120; ++j) {
+        const float xx = g.x + g.w * j / 120.f, yy = Y(phase + cycles * j / 120.f);
+        cv.line(lx, ly, xx, yy, 1.7f, trace); lx = xx; ly = yy;
+      }
     }
-  } else if (percPage == 5) {
-    fields(card(0, 2, "Trigger ramp"), {PS_REPEATS, PS_INTERVAL});
-  } else {
-    const Rect section = card(0, 2, "Partial trims");
-    const int w = (section.w - 16) / 8;
-    for (int i = 0; i < 8; ++i)
-      if (panelButton(HashId("perc.pick.partial", i), Rect(section.x + 8 + i * w, section.y + 32, w - 3, 22),
-                      Str::fmt("%d", i + 1).c(), i == percPartial)) percPartial = i;
-    field(PS_PART_PITCH + percPartial, section, section.y + 62, "Pitch offset");
-    field(PS_PART_GAIN + percPartial, section, section.y + 62 + gap, "Level");
-    field(PS_PART_DAMP + percPartial, section, section.y + 62 + 2 * gap, "Extra damping");
-    field(PS_PART_PHASE + percPartial, section, section.y + 62 + 3 * gap, "Phase offset");
-
-    const Rect preview = card(1, 2, Str::fmt("Partial %d preview", percPartial + 1).c());
-    float ratios[8], weights[8], rates[8];
-    PercSpectrum((int)patch.get(PS_SPECTRUM), patch.get(PS_PEAK_PART), patch.get(PS_ROLL),
-                 patch.get(PS_SPACE), patch.get(PS_DAMP), ratios, weights, rates);
-    const float cycles = exp2f(patch.get(PS_PART_PITCH + percPartial) / 12);
-    const float phase = patch.get(PS_PHASE) * (percPartial + 1) + patch.get(PS_PART_PHASE + percPartial);
-    const float level = patch.get(PS_PART_GAIN + percPartial);
-    const float damping = rates[percPartial] + patch.get(PS_PART_DAMP + percPartial);
-    const Rect wave(preview.x + 8, preview.y + 52, preview.w - 16, 63);
-    cv.textBox(FONT_SMALL, Rect(wave.x, wave.y - 20, wave.w, 17),
-               Str::fmt("%.3fx fundamental", ratios[percPartial] * cycles).c(), IcOn(Col.panel2));
-    DrawOscillatorShape(cv, wave, patch.get(PS_SHAPE), patch.get(PS_WIDTH), phase, cycles, level * .5f);
-    if (ui.mouseIn(wave))
-      hint = "Pitch changes the number of cycles, level changes the height, and phase shifts the starting point";
-    const Rect decay(wave.x, wave.b() + 30, wave.w, 57);
-    cv.textBox(FONT_SMALL, Rect(decay.x, decay.y - 20, decay.w, 17),
-               Str::fmt("Damping %.1f/s over 300 ms", damping).c(), IcOn(Col.panel2));
-    const u32 background = OscillatorGraph(cv, decay);
-    const Rect plot = decay.inset(7, 6);
-    cv.hline(plot.x, plot.r(), plot.b(), SoundOutline(background));
-    const u32 ink = MixColor(Col.accent, InkOn(background), .4f);
-    const float scale = plot.h * level * .5f;
-    float last = plot.b() - scale;
-    for (int i = 1; i < plot.w; ++i) {
-      const float y = plot.b() - scale * expf(-.3f * damping * i / (plot.w - 1));
-      cv.line(plot.x + i - 1.f, last, plot.x + i, y, 1.4f, ink);
-      last = y;
+  }
+  cv.popClip();
+  auto scrollBar = [&](Rect track, int& offset, int limit, bool vertical, u32 id) {
+    if (!limit) return;
+    const int length = vertical ? track.h : track.w;
+    const int thumb = Max(10, length * length / (length + limit));
+    const int travel = Max(1, length - thumb);
+    const int at = travel * offset / limit;
+    cv.fill(track, Col.panel2);
+    cv.fill(vertical ? Rect(track.x, track.y + at, track.w, thumb)
+                     : Rect(track.x + at, track.y, thumb, track.h), rule);
+    if (ui.mouseIn(track) && in.pressed[0]) ui.active = id;
+    if (ui.active == id) {
+      if (!in.down[0]) ui.active = 0;
+      else {
+        const int pointer = vertical ? in.my - track.y : in.mx - track.x;
+        offset = Clamp((pointer - thumb / 2) * limit / travel, 0, limit);
+      }
     }
-    if (ui.mouseIn(decay)) hint = "The selected partial's decay from its starting level, including the spectrum damping";
-
+  };
+  if (maxX) scrollBar(Rect(view.x + 3, view.b() - 6, view.w - 10, 5), percFaceScrollX, maxX, false, HashId("perc.face.scrollx"));
+  if (maxY) scrollBar(Rect(view.r() - 6, view.y + 2, 5, view.h - 10), percFaceScrollY, maxY, true, HashId("perc.face.scrolly"));
+  // Partial selection stays on the toolbar and is independent of modulation.
+  const Rect partial(box.r() - 156, toolbar, 80, 20);
+  if (width >= 440) {
+    static const char* const choices[] = {"Partial 1","Partial 2","Partial 3","Partial 4","Partial 5","Partial 6","Partial 7","Partial 8"};
+    const int choice = dropdown(HashId("perc.face.partial"), partial, choices[percPartial], choices, 8);
+    if (choice >= 0) percPartial = choice;
   }
 }

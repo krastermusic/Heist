@@ -627,14 +627,48 @@ void PercVoice::render(const PercPatch& patch, float semitones, float bpm, const
   time += 1.0 / sr;
 }
 
+struct AftershockPreset {
+  const char* name;
+  const char* category;
+  int base;
+  float pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack;
+};
+static constexpr AftershockPreset kAftershockPresets[] = {
+#define AS_PRESET(name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack) \
+  {name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack},
+#include "aftershock_presets.inc"
+#undef AS_PRESET
+};
+static constexpr int kOriginalPercPresets = 20;
 const char* const kPercPresets[] = {
   "Deep Coil", "Long Sub", "Punch Circuit", "Warehouse Kick", "Skin Tension",
   "Wire Snare", "Steel Snare", "Noise Hat", "FM Hat", "Alloy Cymbal",
   "Room Clap", "Short Rim", "Twin Bell", "Circuit Tom", "Hand Drum",
-  "Glass Bell", "Sheet Impact", "Tuned Block", "Pulse Bass", "Moving Metal"
+  "Glass Bell", "Sheet Impact", "Tuned Block", "Pulse Bass", "Moving Metal",
+#define AS_PRESET(name, category, base, pitch, decay, sweep, cutoff, noise, cloud, sub, drive, attack) name,
+#include "aftershock_presets.inc"
+#undef AS_PRESET
 };
 const int kPercPresetCount = sizeof kPercPresets / sizeof *kPercPresets;
+const char* PercPresetCategory(int i) {
+  static const char* const original[] = {
+    "Kicks", "Kicks", "Kicks", "Kicks", "Kicks", "Snares", "Snares", "Hats", "Hats", "Cymbals",
+    "Claps and percussion", "Claps and percussion", "Claps and percussion", "Toms", "Claps and percussion",
+    "Cymbals", "Cymbals", "Claps and percussion", "Bass and textures", "Bass and textures"
+  };
+  if (i < 0 || i >= kPercPresetCount) return "";
+  return i < kOriginalPercPresets ? original[i] : kAftershockPresets[i - kOriginalPercPresets].category;
+}
 void PercPreset(PercPatch& p, int i) {
+  if (i >= kOriginalPercPresets && i < kPercPresetCount) {
+    const auto& v = kAftershockPresets[i - kOriginalPercPresets];
+    PercPreset(p, v.base);
+    p.set(PS_PITCH, v.pitch); p.set(PS_AMP_D, v.decay); p.set(PS_AMP_A, v.attack);
+    p.set(PS_CUTOFF, v.cutoff); p.set(PS_NOISE, v.noise); p.set(PS_CLOUD, v.cloud);
+    p.set(PS_SUB, v.sub); p.set(PS_PRE, v.drive);
+    p.setRoute(PS_SRC_FAST, PS_PITCH, v.sweep / 144.f);
+    return;
+  }
   struct Sound { float pitch, shape, peak, roll, space, damp, cloud, noise, sub, decay, sweep, tone, cutoff, drive;
                  int spectrum, filter, distortion; };
   static constexpr Sound sounds[] = {
@@ -659,7 +693,7 @@ void PercPreset(PercPatch& p, int i) {
     {-20, .5f, .09f, .25f, .17f, .1f, .68f, 0, .51f, 1.1f, 3, 1100, 1560, .19f, 1, PS_LP24, PS_OPAMP},
     {-2, .41f, .47f, .75f, .43f, .37f, .73f, .35f, .12f, 3.3f, 0, 6600, 6800, .2f, 0, PS_PEAK, PS_BIAS}
   };
-  static_assert(sizeof sounds / sizeof *sounds == sizeof kPercPresets / sizeof *kPercPresets);
+  static_assert(sizeof sounds / sizeof *sounds == kOriginalPercPresets);
   if (i < 0 || i >= kPercPresetCount) return;
   auto& v = sounds[i];
   PercPatch next;

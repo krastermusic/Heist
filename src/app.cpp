@@ -2,6 +2,7 @@
 #include <atomic>
 #include <initializer_list>
 #include "app.h"
+#include "kitbuilder.h"
 #include "icons3d.h"
 #include <ctype.h>
 #include <time.h>
@@ -664,6 +665,40 @@ void App::libList(const char* path, Vec<DirEntry>& out) {
     libVer = L.version;
     return;
   }
+  // A preserved root is browsed one folder at a time. Paths remain virtual
+  // Library paths so navigation never changes files on disk.
+  if (r >= 0 && r < L.rootTrees.n && L.rootTrees[r]) {
+    const char* dir = path + 5;
+    const int len = (int)strlen(dir);
+    for (int i = 0; i < L.items.n; i++) {
+      const LibItem& it = L.items[i];
+      if (it.root != r || !LibViewContains(path, it)) continue;
+      const char* rel = it.path.c() + len;
+      if (*rel == '/' || *rel == '\\') rel++;
+      if (!*rel) continue;
+      int part = 0;
+      while (rel[part] && rel[part] != '/' && rel[part] != '\\') part++;
+      if (rel[part]) {
+        Str name; name.set(rel, part);
+        Str full = JoinPath(dir, name.c());
+        Str virtualPath("\x01lib:"); virtualPath += full.c();
+        bool exists = false;
+        for (int j = 0; j < out.n; j++) if (out[j].dir && out[j].path == virtualPath.c()) { exists = true; break; }
+        if (!exists) { DirEntry& e = out.add(); e.name = name; e.path = virtualPath; e.dir = true; }
+      }
+    }
+    for (int i = 0; i < L.items.n; i++) {
+      const LibItem& it = L.items[i];
+      if (it.root != r || !LibViewContains(path, it)) continue;
+      const char* rel = it.path.c() + len;
+      if (*rel == '/' || *rel == '\\') rel++;
+      if (strchr(rel, '/') || strchr(rel, '\\') || !*rel) continue;
+      DirEntry& e = out.add(); e.path = it.path; e.name = it.path.c() + it.nameOff;
+      e.type = it.type; e.tsrc = it.src; e.tconf = it.sconf;
+    }
+    libVer = L.version;
+    return;
+  }
   out.reserve(L.items.n);
   for (int i = 0; i < L.items.n; i++) {
     const LibItem& it = L.items[i];
@@ -704,21 +739,49 @@ void App::libRefresh() {
 }
 
 void App::folderMenu(const char* path, int x, int y) {
-  static const u32 idFolderMenu = HashId("br.foldermenu");
-  menuFolder = path;
-  static char it0[300];
-  Library& L = Lib();
-  int r = LibViewRoot((Str("\x01lib:") += path).c());
-  bool inside = false;
-  for (int i = 0; i < L.roots.n; i++) {
-    int n = L.roots[i].len;
-    if (!strncmp(path, L.roots[i].c(), n) && (path[n] == '/' || path[n] == '\\')) inside = true;
+  if (IsLibPath(path)) {
+    const int root = LibViewRoot(path);
+    if (root >= 0) libraryRootMenu(root, x, y);
+    return;
   }
-  if (r >= 0) snprintf(it0, sizeof it0, "Remove \"%s\" from the Library (the files stay)", PathFileName(path));
-  else if (inside) snprintf(it0, sizeof it0, "!Already in the Library (inside a pack that is in)");
-  else snprintf(it0, sizeof it0, "Add \"%s\" to the Library (with all its sub-folders)", PathFileName(path));
-  static const char* items[3] = {it0, "-", "Open it"};
-  ui.openMenu(idFolderMenu, x, y, items, 3);
+  menuFolder = path;
+  Library& lib = Lib();
+  int root = LibViewRoot((Str("\x01lib:") += path).c());
+  menuFolderTree = root >= 0 && lib.roots[root] == path && root < lib.rootTrees.n
+    ? bool(lib.rootTrees[root]) : settings.keepLibraryFolders;
+  showFolderMenu(x, y);
+}
+
+void App::showFolderMenu(int x, int y) {
+  static char action[300], hierarchy[64];
+  static const char* items[4] = {action, hierarchy, "-", "Open it"};
+  Library& lib = Lib();
+  int root = LibViewRoot((Str("\x01lib:") += menuFolder.c()).c());
+  const bool exact = root >= 0 && lib.roots[root] == menuFolder.c();
+  bool inside = false;
+  for (int i = 0; i < lib.roots.n; ++i) {
+    int n = lib.roots[i].len;
+    if (!strncmp(menuFolder.c(), lib.roots[i].c(), n) &&
+        (menuFolder.c()[n] == '/' || menuFolder.c()[n] == '\\')) inside = true;
+  }
+  if (exact) snprintf(action, sizeof action, "Remove \"%s\" from the Library (the files stay)", PathFileName(menuFolder.c()));
+  else if (inside) snprintf(action, sizeof action, "!Already in the Library (inside an existing pack)");
+  else snprintf(action, sizeof action, "Add \"%s\" to the Library", PathFileName(menuFolder.c()));
+  snprintf(hierarchy, sizeof hierarchy, "%s%sPreserve original hierarchy",
+           inside && !exact ? "!" : "", menuFolderTree ? "\x02" : "");
+  ui.openMenu(HashId("br.foldermenu"), x, y, items, 4);
+}
+
+void App::libraryRootMenu(int root, int x, int y) {
+  static char hierarchy[64];
+  static const char* items[5] = {"Rescan this pack", "Open its folder", hierarchy, "-", "Remove from the Library (the files stay)"};
+  static const char* all[1] = {"Rescan every pack"};
+  Library& lib = Lib();
+  libMenuRoot = root;
+  if (root < 0 || root >= lib.roots.n) { ui.openMenu(HashId("br.libroot"), x, y, all, 1); return; }
+  snprintf(hierarchy, sizeof hierarchy, "%sPreserve original hierarchy",
+           root < lib.rootTrees.n && lib.rootTrees[root] ? "\x02" : "");
+  ui.openMenu(HashId("br.libroot"), x, y, items, 5);
 }
 
 void App::selectEntry(int i, bool preview, bool user) {
@@ -4986,7 +5049,12 @@ void App::libMenus() {
       else if (libMenuRoot < LB.roots.n) {
         if (lm == 0) { LB.rescan(libMenuRoot); p->setStatus(Str::fmt("Rescanning %s...", PathFileName(LB.roots[libMenuRoot].c())).c()); }
         else if (lm == 1) pendingOpen = LB.roots[libMenuRoot];
-        else if (lm == 3) {
+        else if (lm == 2) {
+          const bool preserve = libMenuRoot >= LB.rootTrees.n || !LB.rootTrees[libMenuRoot];
+          LB.setRootTree(libMenuRoot, preserve);
+          if (!preserve && IsLibPath(folder.c()) && LibViewRoot(folder.c()) == -2) pendingOpen = LibViewPath(libMenuRoot);
+          libraryRootMenu(libMenuRoot, in.mx, in.my);
+        } else if (lm == 4) {
           p->setStatus(Str::fmt("Removed %s from the Library (its files are where they were)", PathFileName(LB.roots[libMenuRoot].c())).c());
           LB.removeRoot(libMenuRoot);
         }
@@ -4995,13 +5063,21 @@ void App::libMenus() {
     int fm = ui.menuResult(HashId("br.foldermenu"));
     if (fm == 0 && !menuFolder.empty()) {
       int r = LibViewRoot((Str("\x01lib:") += menuFolder.c()).c());
-      if (r >= 0) { LB.removeRoot(r); p->setStatus(Str::fmt("Removed %s from the Library (the files stay)", PathFileName(menuFolder.c())).c()); }
+      if (r >= 0 && LB.roots[r] == menuFolder.c()) { LB.removeRoot(r); p->setStatus(Str::fmt("Removed %s from the Library (the files stay)", PathFileName(menuFolder.c())).c()); }
       else {
-        LB.addRoot(menuFolder.c());
+        LB.addRoot(menuFolder.c(), menuFolderTree);
         if (LibViewRoot((Str("\x01lib:") += menuFolder.c()).c()) >= 0)
-          p->setStatus(Str::fmt("Added %s to the Library: scanning its sub-folders...", PathFileName(menuFolder.c())).c());
+          p->setStatus(Str::fmt("Added %s to the Library", PathFileName(menuFolder.c())).c());
       }
-    } else if (fm == 2 && !menuFolder.empty()) pendingOpen = menuFolder;
+    } else if (fm == 1 && !menuFolder.empty()) {
+      menuFolderTree = !menuFolderTree;
+      int r = LibViewRoot((Str("\x01lib:") += menuFolder.c()).c());
+      if (r >= 0 && LB.roots[r] == menuFolder.c()) {
+        LB.setRootTree(r, menuFolderTree);
+        if (!menuFolderTree && IsLibPath(folder.c()) && LibViewRoot(folder.c()) == -2) pendingOpen = LibViewPath(r);
+      }
+      showFolderMenu(in.mx, in.my);
+    } else if (fm == 3 && !menuFolder.empty()) pendingOpen = menuFolder;
     int sm = ui.menuResult(HashId("br.sndmenu"));
     if (sm >= 0 && !sndMenuLib) sm = sm == 0 ? 5 : -1;
     if (sm == 5) toggleFavSound(menuEntry);
@@ -5060,7 +5136,7 @@ void App::buildVis(bool libView) {
     visRows.clear();
     for (int i = 0; i < entries.n; i++) {
       const DirEntry& en = entries[i];
-      if (wantType >= 0 && en.type != wantType) continue;
+      if (wantType >= 0 && !en.dir && en.type != wantType) continue;
       if (!(settings.viewMask >> EntryKind(en) & 1) && !libView) continue;   // 9.28: View options
       if (!searchStr.empty() && !ContainsNoCase(en.name.c(), searchStr.c()) &&
           !(libView && (ContainsNoCase(en.sub.c(), searchStr.c()) || (en.type > ST_NONE && ContainsNoCase(SoundTypeName(en.type), searchStr.c())))))
@@ -5316,6 +5392,18 @@ void App::runSearch(SearchDef d, const char* listPath) {
   p->setStatus(Str::fmt("%d found%s%s", searchRes.n, d.sub ? " (with sub-folders)" : "", d.fav ? " (and the favourites)" : "").c());
 }
 Str App::parentOf(const char* f) {
+  if (IsLibPath(f)) {
+    const int r = LibViewRoot(f);
+    if (r >= 0) {
+      const Library& lib = Lib();
+      if (strcmp(f + 5, lib.roots[r].c())) {
+        Str parent = ParentFolder(f + 5);
+        Str view("\x01lib:"); view += parent.c(); return view;
+      }
+      return Str(kLibAll);
+    }
+    return Str("");
+  }
   if (!strcmp(f, "\x02search") || !strncmp(f, "\x02ss:", 4)) return IsVirt(searchFrom.c()) ? Str("") : searchFrom;
   if (IsVirt(f)) return Str("");
   return ParentFolder(f);
@@ -6167,7 +6255,16 @@ void App::drawBrowserMain() {
       int r = LibViewRoot(folder.c());
       if (r == -3) { parts[np] = "Favourite sounds"; paths[np++] = folder; }
       else {
-        if (r >= 0) { parts[np] = PathFileName(Lib().roots[r].c()); paths[np++] = folder; }
+        if (r >= 0) {
+          Str f = folder;
+          while (np < 22 && LibViewRoot(f.c()) == r && f.len > 5) {
+            parts[np] = PathFileName(f.c() + 5); paths[np++] = f;
+            if (!strcmp(f.c() + 5, Lib().roots[r].c())) break;
+            Str parent = ParentFolder(f.c() + 5);
+            if (parent.empty()) break;
+            f = "\x01lib:"; f += parent.c();
+          }
+        }
         parts[np] = "Library"; paths[np++] = kLibAll;
       }
     } else {
@@ -6435,7 +6532,7 @@ void App::drawBrowserMain() {
         if (!folder.empty() && !IsLibPath(folder.c())) {
           int before = LB.roots.n;
           Str f = folder;
-          LB.addRoot(f.c());
+          LB.addRoot(f.c(), settings.keepLibraryFolders);
           if (LB.roots.n > before || LibViewRoot((Str("\x01lib:") += f.c()).c()) >= 0) {
             p->setStatus(Str::fmt("Added %s to the Library: scanning its sub-folders...", PathFileName(f.c())).c());
             treeClick = true;
@@ -6451,13 +6548,9 @@ void App::drawBrowserMain() {
     }
     if (h && in.pressed[1]) {
       if (libItem && LibViewRoot(items[i].path) >= 0) {
-        static const char* rm[4] = {"Rescan this pack", "Open its folder", "-", "Remove from the Library (the files stay)"};
-        libMenuRoot = LibViewRoot(items[i].path);
-        ui.openMenu(HashId("br.libroot"), in.mx, in.my, rm, 4);
+        libraryRootMenu(LibViewRoot(items[i].path), in.mx, in.my);
       } else if (libItem) {
-        static const char* ra[1] = {"Rescan every pack"};
-        libMenuRoot = -1;
-        ui.openMenu(HashId("br.libroot"), in.mx, in.my, ra, 1);
+        libraryRootMenu(-1, in.mx, in.my);
       } else if (items[i].header == 0 && items[i].icon != 6 && items[i].icon != 11 && items[i].icon != 12 && *items[i].path) folderMenu(items[i].path, in.mx, in.my);
     }
   }
@@ -6943,12 +7036,12 @@ void App::drawBrowser() {
   cv.textBox(FONT_BOLD, dots, "..", dh ? Col.accent : Col.text, ALIGN_CENTER);
   if (dh) hint = "Up one folder";
   if (dh && in.pressed[0]) {
-    Str t = ParentFolder(folder.c());
+    Str t = parentOf(folder.c());
     openFolder(t.c());   // 10.12: nothing selected (as designed)
   }
   DrawIcon(&cv, ICON_CHEVRON_RIGHT, LX + 15.f, aB_PATH_Y + 3.f, 14, Col.textDim);
   int libR = IsLibPath(folder.c()) ? LibViewRoot(folder.c()) : -3;
-  const char* title = folder.empty() ? "Places" : libR == -1 ? "Library: all sounds" : libR >= 0 ? PathFileName(Lib().roots[libR].c()) : PathFileName(folder.c());
+  const char* title = folder.empty() ? "Places" : libR == -1 ? "Library: all sounds" : libR >= 0 ? PathFileName(folder.c() + 5) : PathFileName(folder.c());
   if (!*title) title = folder.c();
   cv.textBox(FONT_NORMAL, Rect(LX + 30, aB_PATH_Y, LW - 70, 20), title, Col.text);
   Rect bk(LX + LW - 36, aB_PATH_Y + 2, 16, 16), fw(LX + LW - 18, aB_PATH_Y + 2, 16, 16);
@@ -7003,11 +7096,7 @@ void App::drawBrowser() {
       if (h) hint = k < 0 ? "Library: every pack you added as one list (right-click a folder to add it)" : Str::fmt("%s: all its sub-folders as one list", LB.roots[k].c()).c();
       if (h && in.pressed[0]) pendingOpen = pth;
       if (h && in.pressed[1]) {
-        static const char* rm[4] = {"Rescan this pack", "Open its folder", "-", "Remove from the Library (the files stay)"};
-        static const char* ra[1] = {"Rescan every pack"};
-        libMenuRoot = k;
-        if (k >= 0) ui.openMenu(HashId("br.libroot"), in.mx, in.my, rm, 4);
-        else ui.openMenu(HashId("br.libroot"), in.mx, in.my, ra, 1);
+        libraryRootMenu(k, in.mx, in.my);
       }
     }
   }
@@ -7342,6 +7431,53 @@ int App::diceScopeRoot() {
   if (!IsLibPath(folder.c())) return -1;
   int r = LibViewRoot(folder.c());
   return r >= 0 ? r : -1;   // (the favourites: every pack)
+}
+
+
+// Fixed pad roles for the Library Kit Builder. More specific tom names win
+// over generic toms, and generic hats are used only for the closed-hat slot.
+
+void App::buildLibraryKit() {
+  Library& lib = Lib();
+  const int root = LibViewRoot(folder.c());
+  if (!IsLibPath(folder.c()) || root == -2) {
+    p->setStatus("Kit Builder: open a Library folder, All sounds, or Favourite sounds first");
+    return;
+  }
+  if (lib.scanning()) { p->setStatus("Kit Builder: wait for the Library scan to finish"); return; }
+  Str picks[9];
+  for (int slot = 0; slot < 9; ++slot) {
+    if (p->E().pads[slot].p.dlock) continue;
+    int best = 0, count = 0;
+    for (int i = 0; i < lib.items.n; ++i) {
+      const LibItem& it = lib.items[i];
+      if (root == -3) {
+        bool fav = false;
+        for (int f = 0; f < settings.favSounds.n; ++f) if (settings.favSounds[f] == it.path.c()) { fav = true; break; }
+        if (!fav) continue;
+      } else if (!LibViewContains(folder.c(), it)) continue;
+      bool used = false;
+      for (int k = 0; k < slot; ++k) if (!picks[k].empty() && picks[k] == it.path.c()) { used = true; break; }
+      if (used) continue;
+      const int rank = KitRank(slot, it.type, it.path.c() + it.relOff);
+      if (!rank || rank < best) continue;
+      if (rank > best) { best = rank; count = 0; }
+      if (DiceRand(diceRng) % (u32)(++count) == 0) picks[slot] = it.path;
+    }
+  }
+  int loaded = 0, skipped = 0;
+  for (int slot = 0; slot < 9; ++slot) {
+    if (p->E().pads[slot].p.dlock || picks[slot].empty()) { ++skipped; continue; }
+    if (!p->loadPadFile(slot, picks[slot].c(), 0)) { ++skipped; continue; }
+    AtomicStore(&p->E().pads[slot].percussion.mode, (int)PS_SAMPLE);
+    ++loaded;
+  }
+  if (loaded) {
+    loadWhat = Str::fmt("Build kit from Library (%d pads)", loaded);
+    p->E().setPreview(nullptr);
+    p->bank = 0;
+  }
+  p->setStatus(Str::fmt("Kit Builder: %d pads loaded, %d skipped (locked, missing or unreadable)", loaded, skipped).c());
 }
 
 static u32 DiceRand(u32& s) {   // xorshift
@@ -8110,8 +8246,8 @@ void App::diceButtons(int x, int xBack, int xSim) {
   }
   if (dh && in.pressed[0]) { pressT = (float)NowSeconds(); dice(in.shift); in.pressed[0] = false; }
   if (dh && in.pressed[1]) {
-    static const char* items[8] = {"Dice the unlocked pads", "Dice the selected pad", "-", "Lock every pad", "Unlock every pad", "Dice type of the selected pad...", "-", "Back: undo the last roll"};
-    ui.openMenu(idMenu, in.mx, in.my, items, 8);
+    static const char* items[10] = {"Dice the unlocked pads", "Dice the selected pad", "-", "Lock every pad", "Unlock every pad", "Dice type of the selected pad...", "-", "Back: undo the last roll", "-", "Build kit from current Library view"};
+    ui.openMenu(idMenu, in.mx, in.my, items, 10);
   }
   int m = ui.menuResult(idMenu);
   if (m >= 0) {
@@ -8124,6 +8260,7 @@ void App::diceButtons(int x, int xBack, int xSim) {
       p->setStatus(m == 3 ? "Every pad shown is locked: the dice leaves them alone" : "Every pad shown is unlocked");
     } else if (m == 5) diceTypeMenu(p->selPad, dr.x, dr.b() + 2);
     else if (m == 7) diceBack();
+    else if (m == 9) buildLibraryKit();
   }
   if (showBack) {
     // back: a curved arrow
@@ -9953,6 +10090,7 @@ void App::drawPrefs() {
       {"Use Y-axis pad velocity mode", &settings.yVelPads},                    // on: the click's height in a pad sets the velocity
       {"Hide the pointer while dragging knobs", &settings.hidePtr},
       {"Reverse scroll direction", &settings.reverseScroll},
+      {"Keep subfolders when adding Library roots", &settings.keepLibraryFolders},
       {"Show tooltips", &settings.showTips},                                  // 11.27: off - no tips (a knob / slider being turned still shows its value)
   };
   const int nRows = (int)(sizeof rows / sizeof rows[0]);

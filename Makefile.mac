@@ -48,6 +48,19 @@ $(OBJ)/editor_headless.o: src/editor_headless.cpp Makefile.mac
 	mkdir -p $(OBJ)
 	$(COMPILE) -c $< -o $@
 
+# Diagnostic AU only. Shared engine objects are identical to the release AU.
+$(OUT)/HeistDiag.component/Contents/MacOS/HeistDiag: $(COMMON) $(OBJ)/au_diag_entry.o $(OBJ)/editor_au_diag.o
+	mkdir -p $(@D)
+	$(LINK) -framework AudioToolbox -framework AudioUnit -framework CoreMIDI -Wl,-exported_symbol,_AUPluginFactory $^ -o $@
+
+$(OBJ)/au_diag_entry.o: src/au_entry.mm Makefile.mac
+	mkdir -p $(OBJ)
+	$(COMPILE) -DHEIST_AU_DIAGNOSTICS=1 -DHEIST_AU_SUBTYPE_CODE=0x48734431 -Wno-deprecated-declarations -c $< -o $@
+
+$(OBJ)/editor_au_diag.o: src/editor_mac.mm Makefile.mac
+	mkdir -p $(OBJ)
+	$(COMPILE) -Wno-deprecated-declarations -DHEIST_AU_EDITOR=1 -DHEIST_AU_DIAGNOSTICS=1 -DHeistNativeView=HeistNativeView_au_diag -DHeistAUViewContainer=HeistDiagViewContainer -DHeistAUCocoaViewFactory=HeistDiagCocoaViewFactory -c $< -o $@
+
 .SECONDARY:
 -include $(wildcard $(OBJ)/*.d)
 

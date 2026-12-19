@@ -7,11 +7,40 @@
 #include "song.h"
 #include "sampler.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+// Only control threads take this mutex. Recursion supports nested preset operations.
+struct StateWriterMutex {
+#ifdef _WIN32
+  CRITICAL_SECTION mutex;
+  StateWriterMutex() { InitializeCriticalSection(&mutex); }
+  ~StateWriterMutex() { DeleteCriticalSection(&mutex); }
+  void lock() { EnterCriticalSection(&mutex); }
+  void unlock() { LeaveCriticalSection(&mutex); }
+#else
+  pthread_mutex_t mutex;
+  StateWriterMutex() {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+  }
+  ~StateWriterMutex() { pthread_mutex_destroy(&mutex); }
+  void lock() { pthread_mutex_lock(&mutex); }
+  void unlock() { pthread_mutex_unlock(&mutex); }
+#endif
+};
+
 #define PLUG_NAME "Heist"
 #define PLUG_VENDOR "Heist"
 #define HEIST_VER_MAJOR 11
 #define HEIST_VER_MINOR 28
-#define HEIST_MAC_BUILD 53
+#define HEIST_MAC_BUILD 55
 #define HEIST_STRINGIFY_DETAIL(x) #x
 #define HEIST_STRINGIFY(x) HEIST_STRINGIFY_DETAIL(x)
 #define HEIST_BASE_VERSION HEIST_STRINGIFY(HEIST_VER_MAJOR) "." HEIST_STRINGIFY(HEIST_VER_MINOR)
@@ -443,6 +472,7 @@ struct Plugin {
   float parkPar[PARAM_TOTAL] = {};
   u8 parkOn[PARAM_TOTAL] = {};
   int parked = 0;
+  void queueHostParam(int id, float v);
   void hostParam(int id, float v);   // the host's audio thread: setParam now, or parked while an export renders
   int dirtyReq = 0;                 // 10.45: Heist's own change (an edit, its undo / redo, a load from its browser): the host
   int hostLoadSerial = -1;          //   is told on its main thread; a load the host made itself (stateSerial) is not told back
@@ -452,17 +482,29 @@ struct Plugin {
   void* loadProgressCtx = nullptr;
   int progDone = 0, progTotal = 0;
   void progStep() { if (loadProgress && progTotal > 0) loadProgress(loadProgressCtx, (float)++progDone / progTotal); }
-  int loadPause = 0;                // 10.45: ... and while a preset / kit / state loads (a count: loads inside loads)
-  struct AudioPause {               // 10.45: held for a load - the audio thread never plays a half-loaded kit
+  int loadPause = 0;
+  // Bit 0 admits one render reader. Bit 1 closes admission for a state writer.
+  // The writer closes admission atomically before waiting for the current reader.
+  int renderGate = 0;
+  StateWriterMutex stateWriter;
+  void beginAudioPause();
+  void endAudioPause();
+  bool beginRender();
+  void endRender();
+  struct AudioPause {
     Plugin* p;
-    explicit AudioPause(Plugin* q) : p(q) {
-      if (__atomic_add_fetch(&p->loadPause, 1, __ATOMIC_SEQ_CST) == 1) {   // (the outermost waits for a block in flight)
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);   // (pairs with hostProcess's fence, as the export's)
-        double t0 = NowSeconds();
-        while (AtomicLoad(&p->inProcess) && NowSeconds() - t0 < 0.4) SleepMs(1);
-      }
-    }
-    ~AudioPause() { __atomic_sub_fetch(&p->loadPause, 1, __ATOMIC_SEQ_CST); }
+    explicit AudioPause(Plugin* q) : p(q) { p->beginAudioPause(); }
+    ~AudioPause() { p->endAudioPause(); }
+    AudioPause(const AudioPause&) = delete;
+    AudioPause& operator=(const AudioPause&) = delete;
+  };
+  struct RenderAccess {
+    Plugin* p;
+    bool acquired;
+    explicit RenderAccess(Plugin* q) : p(q), acquired(q->beginRender()) {}
+    ~RenderAccess() { if (acquired) p->endRender(); }
+    RenderAccess(const RenderAccess&) = delete;
+    RenderAccess& operator=(const RenderAccess&) = delete;
   };
   void pausedMidi();                // 10.45: a block played as silence while a load runs keeps its note-offs for the next
   bool offlineClock = false;
@@ -502,7 +544,7 @@ struct Plugin {
   void endEdit(int i) { if (hif) hif->endEdit(i); }
   void automate(int i, float v) { setParam(i, v); if (hif) hif->automate(i, v); }
   // 10.27: shared by every format
-  void hostProcess(float** in, float** out, int nOuts, int n);    // a block, or silence while an export renders
+  void hostProcess(float** in, float** out, int nOuts, int n, bool renderHeld = false);    // a block, or silence while an export renders
   void midiIn(int delta, u8 st, u8 d1, u8 d2);                   // one incoming MIDI message (call sortMidiIn after a block's)
   void sortMidiIn();
   void paramName(int idx, char* out, int max);

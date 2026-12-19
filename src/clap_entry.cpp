@@ -264,6 +264,16 @@ static clap_process_status ClapProcess(const clap_plugin_t* pl, const clap_proce
   ClapHeist* c = CH(pl);
   Plugin* p = c->p;
   int n = (int)pr->frames_count;
+  Plugin::RenderAccess access(p);
+  if (!access.acquired) {
+    for (uint32_t b = 0; b < pr->audio_outputs_count; ++b) {
+      auto& bus = pr->audio_outputs[b];
+      if (bus.data32) for (uint32_t c = 0; c < bus.channel_count; ++c)
+        if (bus.data32[c]) memset(bus.data32[c], 0, sizeof(float) * Max(0, n));
+      bus.constant_mask = 0;
+    }
+    return CLAP_PROCESS_CONTINUE;
+  }
   // the host's transport, as the VST2 time info the core reads
   c->tiValid = false;
   if (const clap_event_transport_t* tr = pr->transport) {
@@ -290,8 +300,6 @@ static clap_process_status ClapProcess(const clap_plugin_t* pl, const clap_proce
     }
     c->tiValid = true;
   }
-  AtomicStore(&p->inProcess, 1);   // (before the events are read: an export starting now waits for this block)
-  __atomic_thread_fence(__ATOMIC_SEQ_CST);
   ClapInEvents(c, pr->in_events);
   c->outEv = pr->out_events;
   c->sendQueued(pr->out_events);
@@ -313,8 +321,7 @@ static clap_process_status ClapProcess(const clap_plugin_t* pl, const clap_proce
     }
   if (spare) {
     for (int k = 0; k < kClapOutPorts * 2; k++) if (out[k]) memset(out[k], 0, sizeof(float) * n);
-  } else p->hostProcess(in[0] ? in : nullptr, out, kClapOutPorts * 2, n);   // (it ends the block: inProcess back to 0)
-  if (spare) AtomicStore(&p->inProcess, 0);
+  } else p->hostProcess(in[0] ? in : nullptr, out, kClapOutPorts * 2, n, true);   // (it ends the block: inProcess back to 0)
   for (uint32_t k = 0; k < pr->audio_outputs_count; k++) pr->audio_outputs[k].constant_mask = 0;
   c->sendOwnChanges(pr->out_events, (uint32_t)Max(0, n - 1));   // (after the block's MIDI out: the events stay in time order)
   if (!AtomicLoad(&p->offline) && !AtomicLoad(&p->loadPause)) p->nev = 0;   // (as the VST2: a block's events are used by that block; 10.45: a paused block's releases wait for the next)
@@ -369,14 +376,13 @@ static bool ClapParamsFromText(const clap_plugin_t*, clap_id id, const char* tex
 }
 static void ClapParamsFlush(const clap_plugin_t* pl, const clap_input_events_t* in, const clap_output_events_t* out) {
   ClapHeist* c = CH(pl);
-  AtomicStore(&c->p->inProcess, 1);   // (as a block: an export starting now waits for it)
-  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  Plugin::RenderAccess access(c->p);
+  if (!access.acquired) return;
   const bool offline = AtomicLoad(&c->p->offline) != 0;
   ClapInEvents(c, in);
   if (!offline) c->p->nev = 0;   // (notes need a block to play in: none here)
   c->sendQueued(out);
   c->sendOwnChanges(out, 0);
-  AtomicStore(&c->p->inProcess, 0);
 }
 static const clap_plugin_params_t kClapParams = {ClapParamsCount, ClapParamsInfo, ClapParamsValue, ClapParamsToText,
                                                  ClapParamsFromText, ClapParamsFlush};

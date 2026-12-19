@@ -266,6 +266,7 @@ struct App {
   int padDiceType(int pad, int* src = nullptr);   // ST_* (src: TS_USER set by hand, TS_NAME / TS_SOUND from the Library or the name)
   int diceScopeRoot();
   bool soundOf(Sample* s, float* f);              // its measurements (sound.h)                            // the pack the dice takes from (-1 all): the one open in the browser
+  void buildLibraryKit();
   int dice(bool onlySel);                         // pads changed
   void diceBack();
   void diceButtons(int x, int xBack, int xSim);
@@ -294,7 +295,10 @@ struct App {
   double genRowFlashT = 0;
   void buildVis(bool libView);       // the index changed: rebuild the open Library list, keeping the selection
   void folderMenu(const char* path, int x, int y);   // right-click on a folder: Add to Library ...
+  void showFolderMenu(int x, int y);
+  void libraryRootMenu(int root, int x, int y);
   Str menuFolder;          // the folder that menu is about
+  bool menuFolderTree = false;
   int libMenuRoot = -1;    // the pack the Library right-click menu is about (-1 all)
   Str previewPath;
   Str pendingOpen;
@@ -352,6 +356,7 @@ struct App {
   enum { SOUND_SAMPLES, SOUND_SYNTH, SOUND_MIX };
   int soundTab = SOUND_SAMPLES;
   int percPage = 0, percSource = -1, percPartial = 0;
+  int percFaceScrollX = 0, percFaceScrollY = 0, percDetail = -1;
   struct PercGraphDrag {
     u32 id = 0;
     int x = 0, y = 0;

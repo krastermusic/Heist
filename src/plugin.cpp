@@ -17,31 +17,65 @@ static VstIntPtr VSTCALLBACK_dispatch(AEffect* e, VstInt32 op, VstInt32 idx, Vst
 static void VSTCALLBACK_process(AEffect* e, float** in, float** out, VstInt32 n) {
   ((Plugin*)e->object)->hostProcess(in, out, e->numOutputs, n);
 }
-void Plugin::hostProcess(float** in, float** out, int nOuts, int n) {
+void Plugin::beginAudioPause() {
+  stateWriter.lock();
+  if (__atomic_add_fetch(&loadPause, 1, __ATOMIC_SEQ_CST) == 1) {
+    __atomic_fetch_or(&renderGate, 2, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&renderGate, __ATOMIC_SEQ_CST) & 1) SleepMs(1);
+  }
+}
+void Plugin::endAudioPause() {
+  if (__atomic_sub_fetch(&loadPause, 1, __ATOMIC_SEQ_CST) == 0)
+    __atomic_fetch_and(&renderGate, ~2, __ATOMIC_SEQ_CST);
+  stateWriter.unlock();
+}
+bool Plugin::beginRender() {
+  int expected = 0;
+  if (!__atomic_compare_exchange_n(&renderGate, &expected, 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return false;
   AtomicStore(&inProcess, 1);
-  __atomic_thread_fence(__ATOMIC_SEQ_CST);   // (10.27: seen before offline is read - pairs with the export's fence)
-  if (AtomicLoad(&offline) || AtomicLoad(&loadPause)) {   // (10.45: a load going on too)
+  return true;
+}
+void Plugin::endRender() {
+  AtomicStore(&inProcess, 0);
+  __atomic_fetch_and(&renderGate, ~1, __ATOMIC_SEQ_CST);
+}
+void Plugin::hostProcess(float** in, float** out, int nOuts, int n, bool renderHeld) {
+  const bool acquired = renderHeld || beginRender();
+  if (!acquired || AtomicLoad(&offline)) {
     for (int k = 0; k < nOuts; k++) if (out[k]) memset(out[k], 0, sizeof(float) * Max(0, n));
-    if (!AtomicLoad(&offline)) pausedMidi();
-    AtomicStore(&inProcess, 0);
+    if (acquired && !renderHeld) endRender();
     return;
   }
-  if (AtomicLoad(&parked)) hostParam(-1, 0);   // 10.74: the moves that waited for the export
+  if (AtomicLoad(&parked)) hostParam(-1, 0);
   process(in, out, n);
-  AtomicStore(&inProcess, 0);
+  if (!renderHeld) endRender();
 }
 // 10.74: the host's parameter moves - while an export renders they wait (applying them then raced the render on the editor's
 // thread); the next block puts them in. id -1: only the waiting ones
+void Plugin::queueHostParam(int id, float v) {
+  if (id < 0 || id >= PARAM_TOTAL) return;
+  __atomic_store(&parkPar[id], &v, __ATOMIC_RELAXED);
+  AtomicStore(&parkOn[id], (u8)1);
+  AtomicStore(&parked, 1);
+}
+static float parkedValue(const float* ptr) {
+  float v; __atomic_load(ptr, &v, __ATOMIC_RELAXED); return v;
+}
 void Plugin::hostParam(int id, float v) {
   if (AtomicLoad(&offline)) {
-    if (id >= 0 && id < PARAM_TOTAL) { parkPar[id] = v; AtomicStore(&parkOn[id], (u8)1); AtomicStore(&parked, 1); }
+    queueHostParam(id, v);
     return;
   }
   if (__atomic_exchange_n(&parked, 0, __ATOMIC_ACQ_REL))
-    for (int i = 0; i < PARAM_TOTAL; i++) if (__atomic_exchange_n(&parkOn[i], (u8)0, __ATOMIC_ACQ_REL)) setParam(i, parkPar[i]);
+    for (int i = 0; i < PARAM_TOTAL; i++) if (__atomic_exchange_n(&parkOn[i], (u8)0, __ATOMIC_ACQ_REL)) setParam(i, parkedValue(&parkPar[i]));
   if (id >= 0) setParam(id, v);
 }
-static void VSTCALLBACK_setParam(AEffect* e, VstInt32 i, float v) { ((Plugin*)e->object)->hostParam(i, v); }
+static void VSTCALLBACK_setParam(AEffect* e, VstInt32 i, float v) {
+  auto* p = (Plugin*)e->object;
+  Plugin::RenderAccess access(p);
+  if (access.acquired) p->hostParam(i, v);
+  else p->queueHostParam(i, v);
+}
 static float VSTCALLBACK_getParam(AEffect* e, VstInt32 i) {
   Plugin* p = (Plugin*)e->object;
   if (i >= PARAM_HOST1 && i < PARAM_HOST1 + kHostParams) {   // 9.27: a bound host parameter reads its control (10.27: only the pool - Master and the macros read their own values, as setParam since 9.64)
@@ -67,12 +101,15 @@ Str FxPresetFolder(int type, bool create) {
 }
 // Save as default: read once per run (every instance shares them)
 void LoadFxUserDefaults() {
-  static bool done = false;
-  if (done) return;
-  done = true;
+  static int state = 0;
+  int expected = 0;
+  if (!__atomic_compare_exchange_n(&state, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    while (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != 2) SleepMs(1);
+    return;
+  }
   for (int t = 1; t < FX_TYPES; t++) {
     Str dir = FxPresetFolder(t, false);
-    if (dir.empty()) return;
+    if (dir.empty()) break;
     Vec<u8> b;
     if (!ReadWholeFile(JoinPath(dir.c(), ".default.phfx").c(), b)) continue;
     b.push(0);
@@ -86,6 +123,7 @@ void LoadFxUserDefaults() {
     memcpy(u.p, tmp.p, sizeof u.p);
     u.set = true;
   }
+  __atomic_store_n(&state, 2, __ATOMIC_RELEASE);
 }
 
 void Plugin::init(bool createEditor) {
@@ -554,6 +592,7 @@ bool Plugin::drainPitchedTakes() {
 }
 
 Str Plugin::save() {
+  AudioPause pause(this);
   drainPitchedTakes();
   Str s(Str::fmt("HEIST 2 %d\n", PLUG_VERSION).c());   // (11.4: the version follows - older builds read "HEIST 2" alone)
   s += Str::fmt("master2 %.9g\n", params[PARAM_MASTER]).c();
@@ -1086,17 +1125,18 @@ static void ConvertV1(PadParams& p, const V1Extra& x) {
 
 bool Plugin::load(const char* text, int mode) {
   if (!StateHeader(text)) return false;
+  AudioPause pause(this);
   if (hostLoading) hostLoadSerial = stateSerial + 1;   // 10.45: (set before the serial moves: the editor never sees it as Heist's own)
   stateSerial++;   // the editor starts a new undo history
   // 9.27: Lock mappings: a preset doesn't replace them (Open Mappings and Reset still do)
   bool keepMaps = mode == LOAD_PRESET && mapLock;
-  static MidiMap keptMaps[kMaps];
-  static GraphMap keptG[kGraphMaps];
+  MidiMap keptMaps[kMaps];
+  GraphMap keptG[kGraphMaps];
   int keptN = nMaps, keptNG = nGmaps;
   if (keepMaps) { memcpy((void*)keptMaps, (const void*)maps, sizeof maps); memcpy((void*)keptG, (const void*)gmaps, sizeof gmaps); }
   // 9.27: Restore outputs on preset load off: the output assignments stay as they are
   bool keepOuts = mode == LOAD_PRESET && !prefs.restoreOuts;
-  static signed char keptOut[kEngines][64][Pad::kLayers + 1];
+  signed char keptOut[kEngines][64][Pad::kLayers + 1];
   int keptEOut[kEngines], keptAOut[kAuxes];
   if (keepOuts) {
     for (int e = 0; e < kEngines; e++) {
@@ -1193,7 +1233,7 @@ bool Plugin::load(const char* text, int mode) {
   dragLane = LANE_VEL;
   seq.current = 0;
   shareLoaded = true;
-  static LoadCtx x;   // main thread only
+  LoadCtx x;
   x.v1 = StateHeader(text) == 1;
   x.ver = StateHeader(text);
   memset(x.v1seen, 0, sizeof(x.v1seen));
@@ -2068,6 +2108,7 @@ void Plugin::restoreLocks(int e, LockKeep* k) {
 
 bool Plugin::loadEngineText(int e, const char* text, bool kitOnly) {
   if (!StateHeader(text)) return false;
+  AudioPause pause(this);
   LockKeep* lk = keepLocks(e, true, !kitOnly);
   bool ok = loadEngineTextRaw(e, text, kitOnly);
   restoreLocks(e, lk);
@@ -2110,7 +2151,7 @@ bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
     for (int k = 0; k < kXRoutes; k++) d.xr[k] = XRoute();
   } else resetEngine(e);
   setContext(e);
-  static LoadCtx x;
+  LoadCtx x;
   x.v1 = false;
   x.ver = StateHeader(text);
   x.missing = 0;
@@ -2300,6 +2341,7 @@ Str Plugin::saveInstrument(int e, int pad) {
 
 bool Plugin::loadPart(int kind, int e, int idx, const char* text) {
   if (!StateHeader(text)) return false;
+  AudioPause pause(this);
   int instrumentRoot = 0, instrumentKey = 0, instrumentScale = 0, instrumentMono = 0, instrumentGlide = 0;
   const char* instrument = kind == PART_PAD ? strstr(text, "\nminstrument ") : nullptr;
   if (instrument) {
@@ -2371,7 +2413,7 @@ bool Plugin::loadPart(int kind, int e, int idx, const char* text) {
   } else if (kind == PART_MAPS) nMaps = 0;
   int keep = cur;
   setContext(e);
-  static LoadCtx x;
+  LoadCtx x;
   x.v1 = false;
   x.ver = StateHeader(text);
   x.missing = 0;
@@ -4068,18 +4110,16 @@ bool Plugin::loadPadFileTo(int engine, int pad, const char* path, int layer) {
 //      thread while the host's process calls get silence. Playback stops; the engines' sound and effects start clean.
 // 10.74: an export's clean start (the host's process calls stopped, what it changes kept, voices off, the effects forgetting
 // their tails) and its way back (stopped) - renderOffline's, shared with renderShot
-static bool HoldHost(Plugin* p) {   // stop the host's process calls and wait for one in flight (false: still in it after 2 s)
+static bool HoldHost(Plugin* p) {
+  p->beginAudioPause();
   AtomicStore(&p->offline, 1);
-  __atomic_thread_fence(__ATOMIC_SEQ_CST);   // (10.27: seen before inProcess is read - pairs with the CLAP block's own fence)
-  for (int i = 0; i < 400 && AtomicLoad(&p->inProcess); i++) SleepMs(5);
-  if (AtomicLoad(&p->inProcess)) { AtomicStore(&p->offline, 0); return false; }   // 10.74: not now
   return true;
 }
-static void ReleaseHost(Plugin* p) {   // the host's moves that waited go in, its blocks play again
-  // (the host's block is kept out while offline is set; one that parks a move after this gets it applied by its next block)
+static void ReleaseHost(Plugin* p) {
   if (__atomic_exchange_n(&p->parked, 0, __ATOMIC_ACQ_REL))
-    for (int i = 0; i < PARAM_TOTAL; i++) if (__atomic_exchange_n(&p->parkOn[i], (u8)0, __ATOMIC_ACQ_REL)) p->setParam(i, p->parkPar[i]);
+    for (int i = 0; i < PARAM_TOTAL; i++) if (__atomic_exchange_n(&p->parkOn[i], (u8)0, __ATOMIC_ACQ_REL)) p->setParam(i, parkedValue(&p->parkPar[i]));
   AtomicStore(&p->offline, 0);
+  p->endAudioPause();
 }
 bool Plugin::batchBegin() {
   if (!HoldHost(this)) return false;
@@ -5545,6 +5585,7 @@ void Plugin::destroy() {
   delete this;
 }
 void Plugin::setRate(double rate) {
+  AudioPause pause(this);
   sr = rate > 0 ? rate : 44100;
   for (int e = 0; e < kEngines; e++) engs[e].setRate(sr);
   rebuildFx();

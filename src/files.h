@@ -89,6 +89,7 @@ struct Settings {
   bool resetLayerOnLoad = false;   // a sample loaded into a layer resets the layer's settings
   bool activeSensing = false;      // MIDI out: active sensing every 300 ms
   bool restoreOutputs = true;      // presets set the output selectors
+  bool keepLibraryFolders = false;  // preserve subfolders when adding a Library root
   bool reverseScroll = false; // reverse scroll input throughout the editor
   int patternSplit = 0;
   bool patternMax = false;

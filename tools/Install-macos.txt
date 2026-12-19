@@ -1,0 +1,20 @@
+Heist 11.28-macos.55 — Universal macOS
+=====================================
+
+VST3, CLAP and AUv2 support Apple Silicon and Intel Macs.
+Minimum macOS version is 11.0.
+
+Quit your DAW before installing. Copy the entire bundle for each format
+you use to the appropriate folder:
+
+  Heist.vst3       ~/Library/Audio/Plug-Ins/VST3/
+  Heist.clap       ~/Library/Audio/Plug-Ins/CLAP/
+  Heist.component  /Library/Audio/Plug-Ins/Components/
+
+In Finder, use Go > Go to Folder to open these locations. Create a
+user-level folder if it does not exist. The system Components folder
+may ask for an administrator password.
+
+Reopen your DAW and rescan plug-ins if necessary. In AU hosts, look
+under Heist Audio > Heist. Back up older bundles before replacing them.
+Your existing presets and projects remain compatible.

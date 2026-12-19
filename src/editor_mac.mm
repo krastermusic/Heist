@@ -545,18 +545,59 @@ struct MacEditor : Editor {
 extern "C" bool HeistAUOpenEditor(AudioUnit, void*, void (*)(void*, int, int));
 extern "C" void HeistAUCloseEditor(AudioUnit, void*);
 extern "C" void HeistAUIdleEditor(AudioUnit, void*);
+#if defined(HEIST_AU_DIAGNOSTICS)
+extern "C" NSString* HeistAUDiagnosticReport(AudioUnit);
+static constexpr CGFloat kDiagnosticBarHeight = 32;
+#endif
 @interface HeistAUViewContainer : NSView {
   AudioUnit _unit;
   NSTimer* _timer;
+#if defined(HEIST_AU_DIAGNOSTICS)
+  NSButton* _exportButton;
+#endif
 }
 - (BOOL)attachUnit:(AudioUnit)unit;
+#if defined(HEIST_AU_DIAGNOSTICS)
+- (void)resizeEditorWidth:(int)width height:(int)height;
+- (void)exportDiagnostics:(id)sender;
+#endif
 @end
 @implementation HeistAUViewContainer
+#if defined(HEIST_AU_DIAGNOSTICS)
+- (void)resizeEditorWidth:(int)width height:(int)height {
+  [self setFrameSize:NSMakeSize(width, height + kDiagnosticBarHeight)];
+  if (_exportButton) [_exportButton setFrame:NSMakeRect(8, height + 3, 210, 26)];
+}
+- (void)exportDiagnostics:(id)sender {
+  (void)sender;
+  NSString* report = _unit ? HeistAUDiagnosticReport(_unit) : nil;
+  if (!report) { NSBeep(); return; }
+  NSSavePanel* panel = [NSSavePanel savePanel];
+  panel.title = @"Save Heist AU diagnostic report";
+  panel.nameFieldStringValue = @"Heist-AU-Diagnostics.txt";
+  panel.allowedFileTypes = @[@"txt"];
+  if ([panel runModal] != NSModalResponseOK) return;
+  NSError* error = nil;
+  if (![report writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+    NSAlert* alert = [NSAlert alertWithError:error];
+    [alert runModal];
+  }
+}
+#endif
 - (BOOL)attachUnit:(AudioUnit)unit {
   if (!HeistAUOpenEditor(unit, self, [](void* owner, int w, int h) {
+#if defined(HEIST_AU_DIAGNOSTICS)
+    [(HeistAUViewContainer*)owner resizeEditorWidth:w height:h];
+#else
     [(NSView*)owner setFrameSize:NSMakeSize(w, h)];
+#endif
   })) return NO;
   _unit = unit;
+#if defined(HEIST_AU_DIAGNOSTICS)
+  _exportButton = [NSButton buttonWithTitle:@"Export AU Diagnostic Report…" target:self action:@selector(exportDiagnostics:)];
+  [_exportButton setFrame:NSMakeRect(8, self.bounds.size.height - kDiagnosticBarHeight + 3, 210, 26)];
+  [self addSubview:_exportButton];
+#endif
   return YES;
 }
 - (void)viewDidMoveToWindow {

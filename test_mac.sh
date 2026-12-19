@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ./build_mac.sh --no-install
 clang++ -O2 -arch arm64 -std=c++17 tools/check_percussion.cpp src/percussion.cpp -o build/mac/check_percussion
+clang++ -O2 -arch arm64 -std=c++17 tools/check_kitbuilder.cpp -o build/mac/check_kitbuilder
+build/mac/check_kitbuilder
 build/mac/check_percussion
 clang++ -O2 -arch arm64 -std=c++17 -ffunction-sections -fdata-sections tools/check_ideas.cpp src/melody.cpp src/base.cpp -Wl,-dead_strip -o build/mac/check_ideas
 build/mac/check_ideas

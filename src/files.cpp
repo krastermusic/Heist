@@ -639,6 +639,7 @@ void Settings::load() {
         else if (!strcmp(k, "sensing")) activeSensing = iv != 0;
         else if (!strcmp(k, "restoreouts")) restoreOutputs = iv != 0;
         else if (!strcmp(k, "hideptr")) hidePtr = iv != 0;
+        else if (!strcmp(k, "librarytree")) keepLibraryFolders = iv != 0;
         else if (!strcmp(k, "reversescroll") || !strcmp(k, "reversemixscroll")) reverseScroll = iv != 0;
         else if (!strcmp(k, "tips")) showTips = iv != 0;
         else if (!strcmp(k, "patternsplit")) patternSplit = Clamp(iv, -90, 800);
@@ -770,7 +771,7 @@ void Settings::save() {
   s += Str::fmt("pref uipct %d\npref defpreset %s\n", uiPct, defaultPreset.c()).c();
   s += Str::fmt("pref hideptr %d\npref keyctl %d\npref extkeys %d\npref yvel %d\n", hidePtr ? 1 : 0, keyControls ? 1 : 0, extKeys ? 1 : 0, yVelPads ? 1 : 0).c();
   s += Str::fmt("pref tips %d\npref brtext %d\n", showTips ? 1 : 0, browserText).c();
-  s += Str::fmt("pref reversescroll %d\n", reverseScroll ? 1 : 0).c();
+  s += Str::fmt("pref reversescroll %d\npref librarytree %d\n", reverseScroll ? 1 : 0, keepLibraryFolders ? 1 : 0).c();
   s += Str::fmt("pref patternsplit %d\npref patternmax %d\n", patternSplit, patternMax).c();
   s += Str::fmt("pref sampler3 %d %d %d %d %.3f %d %.3f %.3f %d %d %d %.3f\npref slbeats %d\n", smpSource, smpChan, smpTrig, smpAssign, smpGain,
                 smpMonitor ? 1 : 0, smpStart, smpStop, smpLenSecs ? 1 : 0, smpBars, smpBeats, smpSecs, slBeats ? 1 : 0).c();

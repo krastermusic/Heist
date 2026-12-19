@@ -2245,11 +2245,11 @@ int main(int argc, char** argv) {
     const int editorTop = a.H - 851 + 447, editorLeft = 437;
     auto& synthPad = p->E().pads[32];
     assert(AtomicLoad(&synthPad.percussion.mode) == PS_SAMPLE);
-    click(editorLeft + 304, editorTop + 12);
+    click(editorLeft + 332, editorTop + 12);
     assert(a.soundTab == App::SOUND_SYNTH && AtomicLoad(&synthPad.percussion.mode) == PS_HYBRID);
     click(editorLeft + 212, editorTop + 12);
     assert(AtomicLoad(&synthPad.percussion.mode) == PS_SYNTH);
-    click(editorLeft + 304, editorTop + 12);
+    click(editorLeft + 332, editorTop + 12);
     assert(AtomicLoad(&synthPad.percussion.mode) == PS_SILENT);
     auto silentState = p->save();
     assert(strstr(silentState.c(), "psyn 32 2 3") && p->load(silentState.c(), LOAD_PRESET));
@@ -2356,7 +2356,7 @@ int main(int argc, char** argv) {
       // Render both new synth modulation pages and both Ideas modes in every skin.
       a.soundTab = App::SOUND_SYNTH;
       for (int page = 3; page <= 4; ++page) {
-        a.percPage = page; a.firstFrame = true; move(800, 170);
+        a.percDetail = page == 3 ? 0 : 3; a.firstFrame = true; move(800, 170);
         if (theme == THEME_STUDIO) {
           [v displayIfNeeded];
           auto shot = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
@@ -2365,6 +2365,7 @@ int main(int argc, char** argv) {
             writeToFile:(page == 3 ? @"build/mac/studio-envelopes.png" : @"build/mac/studio-lfo.png") atomically:YES];
         }
       }
+      a.percDetail = -1;
       const bool oldGen = a.genOpen;
       a.genOpen = true;
       for (int view = 1; view <= 2; ++view) {
@@ -2580,57 +2581,50 @@ int main(int argc, char** argv) {
       writeToFile:@"build/mac/sound-mix.png" atomically:YES];
     click(editorLeft + 258, editorTop + 12);
     assert(a.soundTab == App::SOUND_SYNTH && synthPad.percussion.get(PS_BALANCE) == padMixerBalance);
-    click(editorLeft + 304, editorTop + 12);
+    click(editorLeft + 332, editorTop + 12);
     assert(AtomicLoad(&synthPad.percussion.mode) == PS_SYNTH);
-    click(editorLeft + 700, editorTop + 42);
-    assert(a.percPage == 5);
-    click(a.W - 42, editorTop + 68);
+    // The Aftershock faceplate exposes its internal modulators in the toolbar.
+    a.percDetail = -1;
+    click(a.W - 42, editorTop + 36);
     assert(p->learnOn && a.soundTab == App::SOUND_SYNTH);
-    click(a.W - 42, editorTop + 68);
+    click(a.W - 42, editorTop + 36);
     assert(!p->learnOn);
-    click(editorLeft + 60, editorTop + 42);
-    assert(a.percPage == 0 && !a.waveVisible && a.waveEngine == -1);
-    move(editorLeft + 100, editorTop + 323);
-    assert(strstr(a.hint.c(), "One oscillator cycle"));
-    const float synthPitch = synthPad.percussion.get(PS_PITCH);
-    click(editorLeft + 415, editorTop + 281);
-    assert(synthPad.percussion.get(PS_PITCH) == synthPitch + 12);
-    click(editorLeft + 185, editorTop + 281);
-    assert(synthPad.percussion.get(PS_PITCH) == synthPitch + 11);
-    click(editorLeft + 300, editorTop + 281);
-    click(editorLeft + 70, editorTop + 281);
-    assert(synthPad.percussion.get(PS_PITCH) == synthPitch);
-    click(editorLeft + 195, editorTop + 42);
-    assert(a.percPage == 1);
-    a.in.down[0] = a.in.pressed[0] = true;
-    move(editorLeft + 535, editorTop + 129);
-    assert(a.ui.menu.open && a.ui.menu.items.n == 3 && a.ui.menu.items[0] == "1 octave down");
+    click(editorLeft + 272 + 44 + 20, editorTop + 36);
+    assert(a.percSource == PS_SRC_FAST && a.modSel == MS_NONE);
+    const int faceW = 1393 - editorLeft - 12 - 4;
+    const int faceX = editorLeft + 8;
+    const int oscLeft = faceX + 8 + 3 * (faceW - 16) / 22;
+    const int oscRight = faceX + 8 + 10 * (faceW - 16) / 22;
+    const int pitchX = oscLeft + 3 + (oscRight - oscLeft - 6) / 14;
+    const int pitchY = editorTop + 60 + 19 + (98 - 21 - 14) / 2 + 3;
+    const float oldPitch = synthPad.percussion.get(PS_PITCH);
+    synthPad.percussion.setRoute(PS_SRC_FAST, PS_PITCH, 0);
+    a.in.wheel = 60;
+    move(pitchX, pitchY);
+    assert(synthPad.percussion.depth(PS_SRC_FAST, PS_PITCH) > .25f);
+    assert(synthPad.percussion.get(PS_PITCH) == oldPitch);
+    click(editorLeft + 272 + 44 + 20, editorTop + 36);
+    assert(a.percSource == -1);
+    click(editorLeft + 120, editorTop + 36);
+    assert(a.ui.menu.open && a.ui.menu.owner == HashId("perc.face.source"));
     a.in.down[0] = false;
     a.ui.menu.resultOwner = a.ui.menu.owner;
-    a.ui.menu.result = 1;
+    a.ui.menu.result = PS_SRC_SH + 1;
     a.ui.menu.open = false;
-    move(editorLeft + 535, editorTop + 129);
-    assert(synthPad.percussion.get(PS_SUB_OCT) == 2);
-    click(editorLeft + 866, editorTop + 42);
-    assert(a.percPage == 6);
-    move(editorLeft + 600, editorTop + 171);
-    assert(strstr(a.hint.c(), "Pitch changes the number of cycles"));
-    move(editorLeft + 600, editorTop + 257);
-    assert(strstr(a.hint.c(), "partial's decay"));
-    [v displayIfNeeded];
-    auto partialPreview = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
-    [v cacheDisplayInRect:v.bounds toBitmapImageRep:partialPreview];
-    [[partialPreview representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
-      writeToFile:@"build/mac/synth-partials.png" atomically:YES];
-    fprintf(stderr, "Cloud oscillator and partial previews and Sub Oscillator labels passed\n");
+    move(editorLeft + 120, editorTop + 36);
+    assert(a.percSource == PS_SRC_SH);
+    a.percSource = -1;
     a.modSel = MS_MACRO1;
-    a.percPage = 2;
     a.in.wheel = 15;
-    move(editorLeft + 210, editorTop + 128);
-    assert(synthPad.percussion.depth(kPercTransMod + MS_MACRO1, PS_PRE_MODE) > .25f);
-    assert(synthPad.percussion.get(PS_PRE_MODE) == kPercParams[PS_PRE_MODE].initial);
+    move(pitchX, pitchY);
+    assert(synthPad.percussion.depth(kPercTransMod + MS_MACRO1, PS_PITCH) > .25f);
+    assert(synthPad.percussion.get(PS_PITCH) == oldPitch);
     a.modSel = MS_NONE;
-    a.percPage = 0;
+    a.percDetail = 0;
+    move(800, 170);
+    a.percDetail = 3;
+    move(800, 170);
+    a.percDetail = -1;
     move(800, 170);
     [v displayIfNeeded];
     auto soundPreview = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
@@ -2643,7 +2637,7 @@ int main(int argc, char** argv) {
     synthPad.percussion.setRoute(PS_SRC_FAST, PS_PITCH, .37f);
     const auto savedSynth = synthPad.percussion;
     const auto presetItem = [&](const char* title) {
-      click(editorLeft + 58, editorTop + 69);
+      click(editorLeft + 58, editorTop + 36);
       assert(a.ui.menu.open && a.ui.menu.owner == HashId("perc.presets"));
       int item = -1;
       for (int i = 0; i < a.ui.menu.items.n; ++i)
@@ -2652,7 +2646,7 @@ int main(int argc, char** argv) {
       a.ui.menu.resultOwner = a.ui.menu.owner;
       a.ui.menu.result = item;
       a.ui.menu.open = false;
-      move(editorLeft + 58, editorTop + 69);
+      move(editorLeft + 58, editorTop + 36);
     };
     const auto saveMySynth = [&] {
       presetItem("Save preset...");
