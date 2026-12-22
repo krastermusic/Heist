@@ -432,6 +432,10 @@ static void SavePercussion(Str& text, int pad, const PercPatch& patch) {
     if (patch.routeAt(i, source, dst, depth))
       text += Str::fmt("psmod %d 1 %d %d %.9g\n", pad, source, dst, depth).c();
   }
+  for (int i = 0; i < 4; ++i) {
+    const PercGraph graph = patch.getGraph(i);
+    if (graph.length) text += Str::fmt("psgraph %d %d %s\n", pad, i, PercGraphText(graph).c()).c();
+  }
 }
 
 void Plugin::selectEngine(int engine) {
@@ -453,15 +457,22 @@ void Plugin::setKeyboardPitch(int engine, int pitch) {
 
 void Plugin::setKeyboardArp(int engine, const KeyboardArp& settings) {
   auto& arp = seqs[engine].keyboardArp;
-  if (arp.enabled == settings.enabled && !memcmp(&arp.settings, &settings.settings, sizeof(MelodyArp))) return;
+  if (arp.enabled == settings.enabled && !memcmp(&arp.settings, &settings.settings, sizeof(MelodyArp)) &&
+      !memcmp(&arp.shape, &settings.shape, sizeof(ArpShape))) return;
   AudioPause pause(this);
+  if (arp.settings.keepBass && !settings.settings.keepBass) {
+    engs[engine].noteOff(900);
+    keyboardArpRun[engine].bassPitch = -1;
+  }
   if (arp.enabled != settings.enabled) {
+    engs[engine].noteOff(900);
     engs[engine].releaseKeyboard();
     engs[engine].releaseMelody();
     auto& run = keyboardArpRun[engine];
     for (auto& tone : run.pattern) tone.hit.melodicPitch = -1;
     run.next = -1;
     run.step = 0;
+    run.subdivision = 0; run.lastChordAt = -1;
     arpPowerChanged[engine] = true;
   }
   arp = settings;
@@ -596,6 +607,10 @@ Str Plugin::save() {
   AudioPause pause(this);
   drainPitchedTakes();
   Str s(Str::fmt("HEIST 2 %d\n", PLUG_VERSION).c());   // (11.4: the version follows - older builds read "HEIST 2" alone)
+  for (int i = 0; i < kProjectChordSlots; ++i) if (chordSlots[i].name[0]) {
+    const Str data = EncodeChordIdeasPreset(chordSlots[i].preset);
+    s += Str::fmt("chordslot %d %s|%s\n", i, chordSlots[i].name, data.c()).c();
+  }
   s += Str::fmt("master2 %.9g\n", params[PARAM_MASTER]).c();
   s += Str::fmt("masterlim %d\n", AtomicLoad(&mix.limiterOn)).c();
   s += Str::fmt("padsoloscope %d\n", AtomicLoad(&globalPadSoloScope)).c();
@@ -639,7 +654,7 @@ Str Plugin::save() {
     if (r.src <= MS_NONE || (r.kind != XK_AUX && r.kind != XK_MASTER) || r.depth == 0) continue;
     s += Str::fmt("gxr %d %d %d %d %g\n", r.src, r.kind, r.a, r.par, r.depth).c();
   }
-  s += Str::fmt("gmix m %.9g\n", mix.master.pitch).c();
+  s += Str::fmt("gmix m %.9g %.9g\n", mix.master.pitch, mix.master.pan).c();
   // effect chains: "chain <scope> <a> <b> power mix" then "fx <scope> <a> <b> <slot> <device ...>"
   {
     auto chain = [&](const char* scope, int a, int b, const FxChain& c) {
@@ -707,14 +722,29 @@ Str Plugin::save() {
     for (int i = 0; i < Sequencer::kPatterns && !any; i++) any = !seq.pats[i].empty();
     if (!any) continue;
     s += Str::fmt("engine %d\n", e).c();
+    for (int l = 0; l < 2; ++l) {
+      const auto& g = eng.percussionGlfo;
+      s += Str::fmt("asglfo %d %.9g %.9g %.9g %.9g %d\n", l, g.get(l, 0), g.get(l, 1), g.get(l, 2), g.get(l, 3), AtomicLoad(&g.imported)).c();
+    }
     s += Str::fmt("seq cur=%d swing=%d depth=%g power=%d swtpl=%d\n", seq.current, seq.swingOn ? 1 : 0, seq.swingDepth, seq.power ? 1 : 0, seq.swingTpl).c();
     if (seq.editorView) s += Str::fmt("mview %d\n", seq.editorView).c();
     if (int pitch = AtomicLoad(&seq.keyboardPitch)) s += Str::fmt("mkeys %d\n", pitch).c();
     const auto& arp = seq.keyboardArp.settings;
     if (seq.keyboardArp.enabled)
-      s += Str::fmt("marp %d %d %d %d\n", arp.mode, arp.rate, arp.octaves, arp.gate).c();
-    else if (arp.mode != ARP_UP || arp.rate || arp.octaves != 1 || arp.gate != 75)
-      s += Str::fmt("marp 0 %d %d %d %d\n", arp.rate, arp.octaves, arp.gate, arp.mode).c();
+      s += Str::fmt("marp %d %d %d %d %d %d %d\n", arp.mode, arp.rate, arp.octaves, arp.gate, arp.mode, arp.gateVariation, arp.keepBass).c();
+    else if (arp.mode != ARP_UP || arp.rate || arp.octaves != 1 || arp.gate != 75 || arp.gateVariation || arp.keepBass)
+      s += Str::fmt("marp 0 %d %d %d %d %d %d\n", arp.rate, arp.octaves, arp.gate, arp.mode, arp.gateVariation, arp.keepBass).c();
+    {
+      const auto& shape = seq.keyboardArp.shape;
+      const ArpShape defaults = {};
+      if (memcmp(&shape, &defaults, sizeof shape)) {
+        char steps[33];
+        for (int j = 0; j < 32; ++j) steps[j] = char('0' + (shape.steps[j] & 7));
+        steps[32] = 0;
+        s += Str::fmt("marps %d %d %d %d %d %d %s\n", shape.envelope, shape.swing, shape.length,
+                      shape.reset, shape.velocityVariation, shape.accentAmount, steps).c();
+      }
+    }
     if (seq.tmNum != 1 || seq.tmDen != 1) s += Str::fmt("tmod %d %d\n", seq.tmNum, seq.tmDen).c();
     if (seq.swingName[0]) {   // 9.24: a template made by Extract timing / Import MIDI template travels with the engine
       Str t = Str::fmt("swt %s|", seq.swingName);
@@ -797,6 +827,9 @@ Str Plugin::save() {
         char data[kRhythmCells * 2 + 1];
         for (int j = 0; j < kRhythmCells; ++j) snprintf(data + j * 2, 3, "%02x", rhythm.length[j]);
         s += Str::fmt("mrhy %d %d %d %d %d %s\n", i, kind, rhythm.enabled, rhythm.rate, rhythm.steps, data).c();
+        if (rhythm.pitchMode) s += Str::fmt("mrshape %d %d -1 %d 0\n", i, kind, rhythm.pitchMode).c();
+        for (int j = 0; j < rhythm.steps; ++j) if (rhythm.velocityOffset[j] || rhythm.pitchOffset[j])
+          s += Str::fmt("mrshape %d %d %d %d %d\n", i, kind, j, int(rhythm.velocityOffset[j]), int(rhythm.pitchOffset[j])).c();
         if (rhythm.snap) s += Str::fmt("mrtime %d %d -1 %d\n", i, kind, rhythm.snap).c();
         for (int j = 0; j < rhythm.steps; ++j) if (rhythm.duration[j])
           s += Str::fmt("mrtime %d %d %d %d\n", i, kind, j, rhythm.duration[j]).c();
@@ -813,6 +846,11 @@ Str Plugin::save() {
           s += Str::fmt("mcbx %d %d %d %d %d %d %d %d %d %d\n", i, j, b.degree, b.octave, b.inversion,
                         b.spread, b.voices, b.bass, b.lead, b.voiced).c();
           if (b.extension || b.strum || b.tie) s += Str::fmt("mcext %d %d %d %d %d\n", i, j, b.extension, b.strum, b.tie).c();
+          if (b.customCount > 0) {
+            s += Str::fmt("mccustom %d %d %d", i, j, Clamp(b.customCount, 1, kMelodyTones)).c();
+            for (int t = 0; t < Clamp(b.customCount, 1, kMelodyTones); ++t) s += Str::fmt(" %d", int(b.custom[t])).c();
+            s += "\n";
+          }
         }
       }
       for (int j = 0; j < ml.rangeCount; ++j)
@@ -849,6 +887,9 @@ Str Plugin::save() {
           char hex[kRhythmCells * 2 + 1];
           for (int k = 0; k < kRhythmCells; ++k) snprintf(hex + k * 2, 3, "%02x", rhythm.length[k]);
           s += Str::fmt("mcrhy %d %u %d %d %d %s\n", i, note.id, rhythm.enabled, rhythm.rate, rhythm.steps, hex).c();
+          if (rhythm.pitchMode) s += Str::fmt("mcrshape %d %u -1 %d 0\n", i, note.id, rhythm.pitchMode).c();
+          for (int k = 0; k < rhythm.steps; ++k) if (rhythm.velocityOffset[k] || rhythm.pitchOffset[k])
+            s += Str::fmt("mcrshape %d %u %d %d %d\n", i, note.id, k, int(rhythm.velocityOffset[k]), int(rhythm.pitchOffset[k])).c();
           if (rhythm.snap) s += Str::fmt("mcrtime %d %u -1 %d\n", i, note.id, rhythm.snap).c();
           for (int k = 0; k < rhythm.steps; ++k) if (rhythm.duration[k])
             s += Str::fmt("mcrtime %d %u %d %d\n", i, note.id, k, rhythm.duration[k]).c();
@@ -1158,6 +1199,7 @@ bool Plugin::load(const char* text, int mode) {
   AudioPause pause(this);
   if (hostLoading) hostLoadSerial = stateSerial + 1;   // 10.45: (set before the serial moves: the editor never sees it as Heist's own)
   stateSerial++;   // the editor starts a new undo history
+  previewChordEngine = previewChordPattern = -1;
   // 9.27: Lock mappings: a preset doesn't replace them (Open Mappings and Reset still do)
   bool keepMaps = mode == LOAD_PRESET && mapLock;
   MidiMap keptMaps[kMaps];
@@ -1178,6 +1220,7 @@ bool Plugin::load(const char* text, int mode) {
     }
     for (int a = 0; a < kAuxes; a++) keptAOut[a] = mix.aux[a].out;
   }
+  for (auto& slot : chordSlots) slot = {};
   // reset to defaults, then apply what the text says
   if (mode != LOAD_PRESET) AtomicStore(&midiSelectedEngine, 0);  // older sessions use channel routing
   cur = bank = selPad = 0;
@@ -1258,7 +1301,7 @@ bool Plugin::load(const char* text, int mode) {
       for (int k = 0; k < kAuxes; k++) g.send[k] = 0;
     }
     for (int a = 0; a < kAuxes; a++) { GlobalChan& g = mix.aux[a]; g.level = 0; g.mute = g.solo = 0; g.pre = prefs.auxPre; g.out = OUT_MASTER; }
-    mix.master.pitch = 0;
+    mix.master.pitch = mix.master.pan = 0;
   }
   for (int k = 0; k < Engine::kPads; k++) rowLane[k] = 0;
   memset(rowLaneX, 0, sizeof rowLaneX);
@@ -1342,7 +1385,22 @@ bool Plugin::load(const char* text, int mode) {
 
 // one line of a project / engine / kit text (in the context engine)
 void Plugin::loadLine(const char* c, LoadCtx& x) {
-  if (!strncmp(c, "padsoloscope ", 13)) {
+  if (!strncmp(c, "chordslot ", 10)) {
+    char* end = nullptr;
+    long i = strtol(c + 10, &end, 10);
+    if (end != c + 10 && i >= 0 && i < kProjectChordSlots && *end == ' ') {
+      const char* name = end + 1;
+      const char* sep = strchr(name, '|');
+      if (sep && sep > name && sep - name < 32) {
+        ChordIdeasPreset preset;
+        if (DecodeChordIdeasPreset(sep + 1, preset)) {
+          memcpy(chordSlots[i].name, name, sep - name);
+          chordSlots[i].name[sep - name] = 0;
+          chordSlots[i].preset = preset;
+        }
+      }
+    }
+  } else if (!strncmp(c, "padsoloscope ", 13)) {
     AtomicStore(&globalPadSoloScope, atoi(c + 13) != 0 ? 1 : 0);
   } else if (!strncmp(c, "masterlim ", 10)) {
     AtomicStore(&mix.limiterOn, atoi(c + 10) != 0 ? 1 : 0);
@@ -1362,7 +1420,10 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
       sscanf(r, "%f %d %d %d %d", &g.level, &g.mute, &g.solo, &g.out, &g.pre);
       g.out = Clamp(g.out, 0, OUT_COUNT - 1);
     } else if (k == 'm') {
-      mix.master.pitch = Clamp((float)atof(c + 7), -12.f, 12.f);
+      float pitch = 0, pan = 0;
+      sscanf(c + 7, "%f %f", &pitch, &pan);
+      mix.master.pitch = Clamp(pitch, -12.f, 12.f);
+      mix.master.pan = Clamp(pan, -1.f, 1.f);
     }
   } else if (!strncmp(c, "chain ", 6) || !strncmp(c, "fx ", 3)) {
     bool isFx = c[0] == 'f';
@@ -1636,13 +1697,27 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
     seq.editorView = Clamp(atoi(c + 6), 0, 2);
   } else if (!strncmp(c, "mkeys ", 6)) {
     setKeyboardPitch(eng.index, Clamp(atoi(c + 6), -128, 128));
+  } else if (!strncmp(c, "marps ", 6)) {
+    int env, swing, length, reset, velocity, accent, used = 0;
+    if (sscanf(c + 6, "%d %d %d %d %d %d%n", &env, &swing, &length, &reset, &velocity, &accent, &used) == 6) {
+      auto arp = seq.keyboardArp;
+      auto& shape = arp.shape;
+      shape.envelope = Clamp(env, 0, ARP_ENV_COUNT - 1); shape.swing = Clamp(swing, 0, 100);
+      shape.length = Clamp(length, 1, 32); shape.reset = !!reset;
+      shape.velocityVariation = Clamp(velocity, 0, 100); shape.accentAmount = Clamp(accent, 0, 100);
+      const char* text = c + 6 + used;
+      while (*text == ' ') ++text;
+      const size_t count = strlen(text);
+      for (int j = 0; j < 32; ++j) shape.steps[j] = size_t(j) < count && text[j] >= '0' && text[j] <= '7' ? text[j] - '0' : 0;
+      setKeyboardArp(eng.index, arp);
+    }
   } else if (!strncmp(c, "marp ", 5)) {
-    int mode, rate, octaves, gate, savedDirection = ARP_UP;
-    if (sscanf(c + 5, "%d %d %d %d %d", &mode, &rate, &octaves, &gate, &savedDirection) >= 4) {
+    int mode, rate, octaves, gate, savedDirection = ARP_UP, variation = 0, bass = 0;
+    if (sscanf(c + 5, "%d %d %d %d %d %d %d", &mode, &rate, &octaves, &gate, &savedDirection, &variation, &bass) >= 4) {
       const bool enabled = mode > ARP_OFF && mode < ARP_MODES;
       const int direction = enabled ? mode : Clamp(savedDirection, (int)ARP_UP, (int)ARP_MODES - 1);
       setKeyboardArp(eng.index, {{(u8)direction, (u8)Clamp(rate, 0, kArpRates - 1),
-                                 (u8)Clamp(octaves, 1, 4), (u8)Clamp(gate, 1, 100)}, enabled});
+                                 (u8)Clamp(octaves, 1, 4), (u8)Clamp(gate, 1, 100), (u8)Clamp(variation, 0, 100), (u8)!!bass}, enabled});
     }
   } else if (!strncmp(c, "tcol ", 5)) {
     const char* q = c + 5;
@@ -1715,6 +1790,29 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
         lane.chordRoot = Clamp(atoi(root + 5), 0, 12);
       if (const char* lead = strstr(data, "lead=")) lane.chordKeyVoicing.lead = atoi(lead + 5) != 0;
       if (const char* strum = strstr(data, "strum=")) lane.chordKeyVoicing.strum = Clamp(atoi(strum + 6), -240, 240);
+    }
+  } else if (!strncmp(c, "mrshape ", 8)) {
+    int i, kind, cell, a, b;
+    if (sscanf(c + 8, "%d %d %d %d %d", &i, &kind, &cell, &a, &b) == 5 &&
+        i >= 0 && i < Sequencer::kPatterns && kind >= 0 && kind < 2) {
+      auto& r = seq.pats[i].melody.rhythm[kind];
+      if (cell == -1) r.pitchMode = Clamp(a, 0, 2);
+      else if (cell >= 0 && cell < kRhythmCells) {
+        r.velocityOffset[cell] = Clamp(a, -127, 127); r.pitchOffset[cell] = Clamp(b, -24, 24);
+      }
+    }
+  } else if (!strncmp(c, "mcrshape ", 9)) {
+    int i, cell, a, b; unsigned id;
+    if (sscanf(c + 9, "%d %u %d %d %d", &i, &id, &cell, &a, &b) == 5 && i >= 0 && i < Sequencer::kPatterns) {
+      auto& lane = seq.pats[i].melody;
+      for (int j = 0; j < lane.count; ++j) if (lane.events[j].id == id && lane.events[j].tones) {
+        auto& r = lane.events[j].chordRhythm;
+        if (cell == -1) r.pitchMode = Clamp(a, 0, 2);
+        else if (cell >= 0 && cell < kRhythmCells) {
+          r.velocityOffset[cell] = Clamp(a, -127, 127); r.pitchOffset[cell] = Clamp(b, -24, 24);
+        }
+        break;
+      }
     }
   } else if (!strncmp(c, "mrstep ", 7)) {
     int i, kind, j, enabled, length, tie;
@@ -1806,6 +1904,20 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
       ci.chordCount = Clamp(count, 1, 32); ci.voicingVariation = Clamp(variation, 0, 100);
       ci.style = Clamp(style, 0, kChordStylesCount - 1);
       ci.masterOctave = Clamp(octave, -3, 3); ci.closeLead = !!lead;
+    }
+  } else if (!strncmp(c, "mccustom ", 9)) {
+    int i, j, count, used = 0;
+    if (sscanf(c + 9, "%d %d %d%n", &i, &j, &count, &used) == 3 &&
+        i >= 0 && i < Sequencer::kPatterns && j >= 0 && j < kChordIdeaBlocks) {
+      auto& b = seq.pats[i].melody.chordIdeas.blocks[j];
+      b.customCount = 0;
+      const char* text = c + 9 + used;
+      for (int t = 0; t < Clamp(count, 0, kMelodyTones); ++t) {
+        int value, consumed = 0;
+        if (sscanf(text, "%d%n", &value, &consumed) != 1) break;
+        b.custom[b.customCount++] = (signed char)Clamp(value, -127, 127);
+        text += consumed;
+      }
     }
   } else if (!strncmp(c, "mcext ", 6)) {
     int i, j, ext, strum = 0, tie = 0;
@@ -2043,6 +2155,14 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
     }
   } else if (!strncmp(c, "folder ", 7)) {
     lastFolder = c + 7;
+  } else if (!strncmp(c, "asglfo ", 7)) {
+    int l;
+    float v[4];
+    int imported = 0;
+    if (sscanf(c + 7, "%d %f %f %f %f %d", &l, &v[0], &v[1], &v[2], &v[3], &imported) >= 5 && l >= 0 && l < 2) {
+      AtomicStore(&eng.percussionGlfo.imported, imported ? 1 : 0);
+      for (int j = 0; j < 4; ++j) eng.percussionGlfo.set(l, j, v[j]);
+    }
   } else if (!strncmp(c, "psyn ", 5)) {
     int pad, version, mode, read = 0;
     if (sscanf(c + 5, "%d %d %d%n", &pad, &version, &mode, &read) == 3 && (version == 1 || version == 2) &&
@@ -2060,6 +2180,13 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
       }
       AtomicStore(&patch.mode, Clamp(mode, int(PS_SAMPLE), version == 2 ? int(PS_SILENT) : int(PS_HYBRID)));
     }
+  } else if (!strncmp(c, "psgraph ", 8)) {
+    int pad, index, used = 0;
+    PercGraph graph;
+    if (sscanf(c + 8, "%d %d %n", &pad, &index, &used) == 2 && used &&
+        pad >= 0 && pad < Engine::kPads && index >= 0 && index < 4 &&
+        PercParseGraph(c + 8 + used, graph))
+      eng.pads[pad].percussion.setGraph(index, graph);
   } else if (!strncmp(c, "psmod ", 6)) {
     int pad, version, source, dest;
     float depth;
@@ -2243,7 +2370,7 @@ bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
   if (!StateHeader(text)) return false;
   loadSerial++;   // 9.27: an undo step in the editor (was: a new history)
   static const char* global[] = {"master", "padsoloscope ", "gmix ", "auxname ", "gxr ", "ui ", "ename ", "scenecfg ", "scene ", "scenename ", "scenestart ", "song ", "clip ", "folder ", "lanes", "edit", "drag ", "engine "};
-  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "p ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord ", "mrhy ", "mrstep ", "mrtime ", "mcrhy ", "mcrtime ", "mrender ", "mci ", "mcix ", "mcb ", "mcbx ", "mcext "};
+  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "p ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord ", "mrhy ", "mrstep ", "mrtime ", "mrshape ", "mcrhy ", "mcrtime ", "mcrshape ", "mrender ", "mci ", "mcix ", "mcb ", "mcbx ", "mcext "};
   int keep = cur;
   // 10.16 (as designed): an engine file brings the engine's name, kit name and Global Mixer channel (reset first, then
   // the file's), while the engine's current pattern and Pattern power stay as they are
@@ -2261,6 +2388,9 @@ bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
     setKeyboardArp(e, {});
     int ep = AtomicLoad(&engs[0].epoch);
     Engine& d = engs[e];
+    AtomicStore(&d.percussionGlfo.imported, 0);
+    for (int l = 0; l < 2; ++l) for (int j = 0; j < 4; ++j)
+      d.percussionGlfo.set(l, j, j == 0 ? 1.f : 0.f);
     for (int i = 0; i < Engine::kPads; i++) {
       d.clearPad(i);
       d.pads[i].percussion = PercPatch();
@@ -2335,8 +2465,8 @@ bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
 }
 
 // ---- parts: which lines belong to a pad / pattern, and where their index sits
-static const char* const kPadKeys[] = {"psyn ", "psmod ", "pad ", "file ", "layer ", "lfile ", "chain l ", "chain p ", "fx l ", "fx p ", "padname ", "layername ", "lmark "};
-static const char* const kPatKeys[] = {"pat ", "pname ", "row ", "lane ", "var ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mchord ", "mrhy ", "mrstep ", "mrtime ", "mcrhy ", "mcrtime ", "mrender ", "mci ", "mcix ", "mcb ", "mcbx ", "mcext "};
+static const char* const kPadKeys[] = {"psyn ", "psmod ", "psgraph ", "pad ", "file ", "layer ", "lfile ", "chain l ", "chain p ", "fx l ", "fx p ", "padname ", "layername ", "lmark "};
+static const char* const kPatKeys[] = {"pat ", "pname ", "row ", "lane ", "var ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mchord ", "mrhy ", "mrstep ", "mrtime ", "mrshape ", "mcrhy ", "mcrtime ", "mcrshape ", "mrender ", "mci ", "mcix ", "mcb ", "mcbx ", "mcext "};
 // the index token of a part line: [*a, *b); -1 when the line isn't one
 static int PartIndex(const char* c, bool pad, int* a, int* b) {
   const char* const* keys = pad ? kPadKeys : kPatKeys;
@@ -2777,13 +2907,14 @@ void Plugin::patternToMidi(int e, int pat, Vec<u8>& out) {
         const bool monoNote = lane.mono != 0 && !note.expandedNote &&
                               !(note.tones && (sq.editorView == 2 || (note.hasExpandedNotes && lane.renderedPlayback == 1)));
         const MelodyRhythm noRhythm = {};
-        const auto& rhythm = (note.expandedNote || note.rhythmBypass) ? noRhythm : note.tones ? ChordRhythm(lane, note) : lane.rhythm[0];
+        const auto& rhythm = note.rhythmBypass ? noRhythm : note.tones ? ChordRhythm(lane, note) : lane.rhythm[0];
         RhythmSlices slices(rhythm, note.start, note.start + len, 0, limitTicks,
                             note.tones && note.chordRhythm.steps ? note.start : 0);
         int sliceStart, sliceEnd;
         while (n < kMaxEv - 1 && slices.next(sliceStart, sliceEnd)) {
         MelodyEvent shaped = note;
         if (rhythm.enabled && rhythm.steps > 0) { shaped.start = sliceStart; shaped.length = sliceEnd - sliceStart; }
+        ShapeRhythmEvent(lane, shaped, rhythm, slices.lastCell);
         MelodyTones tones(shaped, monoNote, sliceEnd - sliceStart, 0, limitTicks, false);
         MelodyTone tone;
         while (n < kMaxEv - 1 && tones.next(tone)) {
@@ -3049,7 +3180,7 @@ Str Plugin::saveEngineText(int e, bool kitOnly) {
   char mark[16];
   sprintf(mark, "engine %d", e);
   bool in = false;
-  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord ", "mrhy ", "mrstep ", "mrtime ", "mcrhy ", "mcrtime ", "mrender ", "mci ", "mcix ", "mcb ", "mcbx ", "mcext "};
+  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord ", "mrhy ", "mrstep ", "mrtime ", "mrshape ", "mcrhy ", "mcrtime ", "mcrshape ", "mrender ", "mci ", "mcix ", "mcb ", "mcbx ", "mcext "};
   while (*t) {
     const char* eol = strchr(t, '\n');
     int len = eol ? (int)(eol - t) : (int)strlen(t);
@@ -3237,7 +3368,13 @@ void Plugin::publishMelodies() {
       melodyPending[e][pat] = true;
       AtomicStore(&melodyPublished, 1);
     };
-    if (e == previewRhythmEngine && pat == previewRhythmPattern) {
+    if (e == previewChordEngine && pat == previewChordPattern) {
+      if (e == previewRhythmEngine && pat == previewRhythmPattern && !previewRhythmChord && previewRhythmKind == 1) {
+        Melody preview = previewChordMelody;
+        preview.rhythm[1] = previewRhythm;
+        publish(preview);
+      } else publish(previewChordMelody);
+    } else if (e == previewRhythmEngine && pat == previewRhythmPattern) {
       Melody preview = src;
       if (previewRhythmChord) {
         for (int i = 0; i < preview.count; ++i) if (preview.events[i].id == previewRhythmChord) {
@@ -3246,7 +3383,11 @@ void Plugin::publishMelodies() {
           if (preview.renderedPlayback == 2) preview.renderedPlayback = 1;
           break;
         }
-      } else preview.rhythm[previewRhythmKind] = previewRhythm;
+      } else {
+        preview.rhythm[previewRhythmKind] = previewRhythm;
+        if (previewRhythmKind == 0 && previewRhythm.enabled)
+          for (int i = 0; i < preview.count; ++i) if (!preview.events[i].tones) preview.events[i].rhythmBypass = false;
+      }
       publish(preview);
     } else publish(src);
   }
@@ -3896,9 +4037,14 @@ void Plugin::processBlock(float** in, float** out, int n) {
                                 (!hostPlay || inputBeat >= hostRecordReady - 1e-8);
         recordPitchedInput(ch, ev.d1, velocity, inputBeat, inputReady);
         auto& arp = keyboardArpRun[ch];
+        if (velocity && !arp.held[ev.d1]) arp.order[ev.d1] = ++arp.orderCounter;
         arp.held[ev.d1] = velocity;
         if (seqs[ch].keyboardArp.enabled) {
-          if (velocity && arp.next < 0) { arp.next = clkBlock + pos; arp.step = 0; }
+          const double at = clkBlock + pos;
+          if (velocity && seqs[ch].keyboardArp.shape.reset && arp.lastChordAt != at) {
+            arp.step = arp.subdivision = 0; arp.next = at; arp.lastChordAt = at;
+          }
+          if (velocity && arp.next < 0) { arp.next = at; arp.subdivision = 0; }
         } else if (velocity) {
           const int key = Engine::kKeyboardKey + ev.d1;
           engs[ch].noteOff(key);
@@ -3971,6 +4117,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
           if (sh.melodicPitch >= 0 && seqs[e].keyboardArp.enabled) {
             auto& run = keyboardArpRun[e];
             auto& tone = run.pattern[sh.melodicPitch];
+            if (tone.hit.melodicPitch < 0) run.order[sh.melodicPitch] = ++run.orderCounter;
             const bool overlaps = tone.hit.melodicPitch >= 0 && tone.end > beat0 + pos / spb;
             tone.end = overlaps ? Max(tone.end, sh.melodicEnd) : sh.melodicEnd;
             tone.hit = sh;
@@ -3978,7 +4125,11 @@ void Plugin::processBlock(float** in, float** out, int n) {
               tone.edits = *sh.mods.melodyEdits;
               tone.hit.mods.melodyEdits = &tone.edits;
             }
-            if (run.next < 0) { run.next = clkBlock + pos; run.step = 0; }
+            const double at = clkBlock + pos;
+            if (seqs[e].keyboardArp.shape.reset && run.lastChordAt != at) {
+              run.step = run.subdivision = 0; run.next = at; run.lastChordAt = at;
+            }
+            if (run.next < 0) { run.next = at; run.subdivision = 0; }
             continue;
           }
           if (sh.melodicPitch >= 0) engs[e].triggerMelody(sh, beat0 + pos / spb, spb);
@@ -4027,6 +4178,8 @@ void Plugin::processBlock(float** in, float** out, int n) {
       }
       if (!active) {
         run.next = -1;
+        engs[e].noteOff(900);
+        run.bassPitch = -1;
         engs[e].releaseKeyboard();
         continue;
       }
@@ -4049,16 +4202,68 @@ void Plugin::processBlock(float** in, float** out, int n) {
           }
         for (int note = 0; note < 128; ++note) if (included[note]) pitches[count++] = note;
         const double interval = Max(1.0, spb * kArpRateTicks[arp.settings.rate] / kMelodyPPQ);
+        const auto& shape = arp.shape;
+        const int cycleStep = run.step % Clamp(int(shape.length), 1, 32);
+        const int cell = shape.steps[cycleStep];
+        if (!run.subdivision) {
+          run.divisions = (cell & 3) + 1;
+          const double swing = Clamp(int(shape.swing), 0, 100) * .005;
+          run.stepDuration = Max(1.0, interval * (run.step % 2 ? 1 - swing : 1 + swing));
+        }
+        const double pulseDuration = run.stepDuration / run.divisions;
+        auto advance = [&]() {
+          run.next += pulseDuration;
+          if (++run.subdivision >= run.divisions) { run.subdivision = 0; ++run.step; }
+        };
+        if (!count) { run.next = -1; engs[e].noteOff(900); run.bassPitch = -1; continue; }
+        if (arp.settings.keepBass) {
+          const int bass = pitches[0], original = source[bass];
+          if (bass != run.bassPitch) {
+            engs[e].noteOff(900);
+            if (run.pattern[original].hit.melodicPitch >= 0) {
+              auto hit = run.pattern[original].hit;
+              hit.mods.pitch += bass - original;
+              hit.mods.pitchedNote = bass;
+              const int gate = Max(1, (int)lround((run.pattern[original].end - now) * spb));
+              engs[e].triggerPad(hit.pad, hit.vel / 127.f, gate, &hit.mods, 900);
+            } else triggerKeyboard(e, keyboardPitch[e] - 1, bass, liveVelocity[original], 900);
+            run.bassPitch = bass;
+          }
+          for (int i = 1; i < count; ++i) pitches[i - 1] = pitches[i];
+          --count;
+        }
+        if (arp.settings.mode == ARP_AS_PLAYED) {
+          for (int i = 1; i < count; ++i) {
+            int pitch = pitches[i], j = i;
+            while (j > 0 && run.order[source[pitches[j - 1]]] > run.order[source[pitch]]) {
+              pitches[j] = pitches[j - 1]; --j;
+            }
+            pitches[j] = pitch;
+          }
+        }
+        if (!count) { advance(); next = Min(next, Max(pos + 1, (int)Min((double)n, ceil(run.next - clkBlock)))); continue; }
         auto direction = arp.settings;
         direction.octaves = 1;
-        const int pitch = ArpPitch(pitches, count, direction, run.step++);
+        const int pitch = ArpPitch(pitches, count, direction, run.step);
         const int original = source[pitch];
-        const int gate = Max(1, (int)lround(interval * arp.settings.gate / 100));
+        const int pulse = run.step * 4 + run.subdivision;
+        double gateRatio = ArpGate(arp.settings, pulse) / 100.0;
+        if (shape.envelope == ARP_ENV_SHORT) gateRatio *= .5;
+        if (shape.envelope == ARP_ENV_LEGATO) {
+          auto legato = arp.settings; legato.gate = 100;
+          gateRatio = 1.05 * ArpGate(legato, pulse) / 100.0;
+        }
+        const int gate = Max(1, (int)lround(pulseDuration * gateRatio));
+        auto velocity = [&](int v) {
+          return ArpVelocity(v, shape.velocityVariation, shape.accentAmount, (cell & 4) && !run.subdivision, pulse);
+        };
         if (run.pattern[original].hit.melodicPitch >= 0) {
           SeqHit hit = run.pattern[original].hit;
+          hit.vel = velocity(hit.vel);
           hit.melodicPitch = hit.mods.pitchedNote = pitch;
           hit.mods.pitch += pitch - original;
-          hit.melodicMono = 1;
+          // Arp gates send note-offs. Let each voice finish its own amp release.
+          hit.melodicMono = 0;
           hit.glideMs = 0;
           hit.melodicEnd = Min(run.pattern[original].end, now + gate / spb);
           hit.gate = Max(1, (int)lround((hit.melodicEnd - now) * spb));
@@ -4068,15 +4273,14 @@ void Plugin::processBlock(float** in, float** out, int n) {
             if (nOutNotes < 256) {
               int note = Clamp(pitch + (int)lroundf(hit.mods.melodyPitchOffset), 0, 127);
               midiOut(pos, 0x90 | e, note, hit.vel);
-              outNotes[nOutNotes++] = {pos + hit.gate, (u8)e, (u8)note, true, true, hit.melodicEnd};
+              outNotes[nOutNotes++] = {pos + hit.gate, (u8)e, (u8)note, true, false, hit.melodicEnd};
             }
           }
         } else {
           const int key = Engine::kKeyboardKey + pitch;
-          engs[e].noteOff(key);
-          triggerKeyboard(e, keyboardPitch[e] - 1, pitch, liveVelocity[original], key, gate);
+          triggerKeyboard(e, keyboardPitch[e] - 1, pitch, velocity(liveVelocity[original]), key, gate);
         }
-        run.next += interval;
+        advance();
       }
       next = Min(next, Max(pos + 1, (int)Min((double)n, ceil(run.next - clkBlock))));
     }
@@ -4978,7 +5182,7 @@ float Plugin::mapNorm(const MidiMap& m) const {
     if (param == PERC_SAMPLE_SWITCH) return PercSamplesEnabled(mode);
     if (param == PERC_SYNTH_SWITCH) return PercSynthEnabled(mode);
     if (param == PERC_LEGACY_MODE) return mode == PS_SILENT ? 0.f : mode / 2.f;
-    return PercToUnit(param, patch.get(param));
+    return patch.toUnit(param, patch.get(param));
   }
   if (t >= MAPT_ESET && t < MAPT_ESET_END) return esetNorm(t);   // 9.79
   if (t >= MAPT_GVAL && t < MAPT_GVAL_END) return m.gv;           // 9.79: what it was last set to
@@ -5082,7 +5286,7 @@ void Plugin::setTargetNorm(const MidiMap& m, int t, float v) {
     auto& patch = engs[engine].pads[pad].percussion;
     if (param == PERC_SAMPLE_SWITCH || param == PERC_SYNTH_SWITCH) patch.setSourceEnabled(param == PERC_SYNTH_SWITCH, v >= .5f);
     else if (param == PERC_LEGACY_MODE) AtomicStore(&patch.mode, (int)lroundf(2 * Clamp(v, 0.f, 1.f)));
-    else patch.set(param, PercFromUnit(param, v));
+    else patch.set(param, patch.fromUnit(param, v));
     return;
   }
   if (t >= MAPT_ESET && t < MAPT_ESET_END) { esetSet(t, v); return; }   // 9.79: an engine setting
@@ -5543,6 +5747,9 @@ void Plugin::copyEngine(Engine& d, Sequencer& dq, Engine& s, Sequencer& sq) {
 }
 void Plugin::resetEngine(int e) {
   Engine& d = engs[e];
+  AtomicStore(&d.percussionGlfo.imported, 0);
+  for (int l = 0; l < 2; ++l) for (int j = 0; j < 4; ++j)
+    d.percussionGlfo.set(l, j, j == 0 ? 1.f : 0.f);
   Sequencer& q = seqs[e];
   int ep = AtomicLoad(&engs[0].epoch);
   for (int i = 0; i < Engine::kPads; i++) {

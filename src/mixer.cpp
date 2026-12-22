@@ -107,7 +107,9 @@ void Mixer::process(MixBus& b, int n, float** out, int nOut, int off, double tem
   if (b.duckCapture) b.triggers.advance(n);
   b.followPrevious = b.followNow;
   const float prevL = master.run.meter[0], prevR = master.run.meter[1];
-  Gain(L, R, n, master.run, g, g);
+  float balanceL, balanceR;
+  BalancePan(master.pan, &balanceL, &balanceR);
+  Gain(L, R, n, master.run, g * balanceL, g * balanceR);
   if (AtomicLoad(&limiterOn)) {
     // Stereo-linked sample-peak limiter, after the master fader. Instant attack,
     // smooth release, no lookahead or added latency.

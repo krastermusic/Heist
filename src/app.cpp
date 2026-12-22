@@ -1,14 +1,17 @@
 // Heist editor - classic layout, DAW-style pattern grid, themed.
 #include <atomic>
+#include <algorithm>
 #include <initializer_list>
 #include "app.h"
 #include "kitbuilder.h"
+#include "batteryimport.h"
 #include "icons3d.h"
 #include <ctype.h>
 #include <time.h>
 #include "slice.h"
 #include "soundid.h"
 #include "synthkit.h"
+#include "tremor.h"
 #include "genre.h"
 
 // ---------------------------------------------------------------- layout (pixels, 1400 x 851 - the classic default size)
@@ -89,7 +92,7 @@ static int SW = 898;                         // steps: x 474 .. 1371 (+ gExtW)
 static int NAV_Y = 425, FOOT_Y = 425;        // the bar under the grid (+ gExtH)
 // pad editor
 static int ED_Y = 447;                        // 9.35: moves up as the waveform grows (the divider dragged up)
-static const int ED_LW = 120;                // left column (pad + layers)
+static const int ED_LW = 148;                // left column (pad + layers)
 static const int WX = 437, SOUND_HEADER_H = 26;
 static int WR = 1393;                        // waveform / sections (+ gExtW)
 static int RULER_Y = 449 + SOUND_HEADER_H, WAVE_Y = 470 + SOUND_HEADER_H;       // (+ the same)
@@ -596,10 +599,159 @@ App::App(Plugin* plug) : p(plug) {
 }
 
 // ---------------------------------------------------------------- browser logic
+static const char* const kAfterDrum = "\x02" "after:drum";
+static const char* const kAfterKit = "\x02" "after:kit";
+static const char* const kAfterPreset = "\x02" "after:preset";
+static const char* const kAfterFlat = "\x02" "after:flat";
+static const char* const kAfterFolder = "\x02" "after:folder";
+static const char* const kAfterPatterns = "\x02" "after:patterns";
+static const char* const kAfterFx = "\x02" "after:fx";
+static const char* const kAfterMaster = "\x02" "after:master";
+static int AfterKind(const char* path) {
+  return !strcmp(path, kAfterDrum) ? 1 : !strcmp(path, kAfterKit) ? 2 : !strcmp(path, kAfterPreset) ? 3 : 0;
+}
+static const char* const kAfterDir = "\x02" "after:dir:";
+static Str AfterDir(int kind, const char* path) {
+  Str s = Str::fmt("%s%d:", kAfterDir, kind); s += path; return s;
+}
+static const char* AfterDirPath(const char* view, int* kind = nullptr) {
+  const int n = (int)strlen(kAfterDir);
+  if (strncmp(view, kAfterDir, n) || view[n] < '1' || view[n] > '3' || view[n+1] != ':') return nullptr;
+  if (kind) *kind = view[n] - '0';
+  return view + n + 2;
+}
+static int AfterRoot(const Settings& settings, const char* path) {
+  int best = -1;
+  for (int i = 0; i < settings.tremorFolders.n; ++i) {
+    const Str& root = settings.tremorFolders[i]; int n = root.len;
+    if (!strncmp(path, root.c(), n) && (!path[n] || path[n] == '/' || path[n] == '\\') &&
+        (best < 0 || n > settings.tremorFolders[best].len)) best = i;
+  }
+  return best;
+}
+static void FindTremorFiles(const char* folder, int kind, Vec<DirEntry>& out, int depth = 0) {
+  if (!folder || !*folder || depth > 24 || out.n >= 50000) return;
+  Vec<DirEntry> files;
+  if (!ListFolder(folder, files)) return;
+  for (int i = 0; i < files.n; ++i) {
+    const DirEntry& e = files[i];
+    if (e.dir) FindTremorFiles(e.path.c(), kind, out, depth + 1);
+    else if (TremorFileKind(e.name.c()) == kind) out.push(e);
+    if (out.n >= 50000) break;
+  }
+}
+// Factory libraries keep each file type in a separate child folder.
+// Resolve that child when present, while retaining custom folder layouts.
+static Str AfterTypeFolder(const char* root, int kind) {
+  const char* names[] = {"", "Drums", "Kits", "Presets"};
+  if (!root || kind < 1 || kind > 3) return Str("");
+  Vec<DirEntry> entries;
+  if (!ListFolder(root, entries)) return Str("");
+  for (int i = 0; i < entries.n; ++i)
+    if (entries[i].dir && !strcasecmp(entries[i].name.c(), names[kind]))
+      return entries[i].path;
+  return Str("");
+}
+static void AfterList(const Settings& settings, int kind, const char* dir, Vec<DirEntry>& out) {
+  if (!dir && settings.tremorFlat) {
+    for (int i = 0; i < settings.tremorFolders.n; ++i)
+      FindTremorFiles(settings.tremorFolders[i].c(), kind, out);
+    return;
+  }
+  if (!dir && settings.tremorFolders.n == 1 &&
+      (!settings.tremorTrees.n || settings.tremorTrees[0])) {
+    Str typed = AfterTypeFolder(settings.tremorFolders[0].c(), kind);
+    if (!typed.empty()) {
+      AfterList(settings, kind, typed.c(), out);
+      return;
+    }
+  }
+  if (!dir) {
+    for (int i = 0; i < settings.tremorFolders.n; ++i) {
+      const Str& root = settings.tremorFolders[i];
+      if (i < settings.tremorTrees.n && !settings.tremorTrees[i]) {
+        FindTremorFiles(root.c(), kind, out);
+      } else {
+        DirEntry& e = out.add(); e.name = PathFileName(root.c()); e.path = AfterDir(kind, root.c()); e.dir = true;
+      }
+    }
+    return;
+  }
+  int root = AfterRoot(settings, dir);
+  if (root < 0) return;
+  if (root < settings.tremorTrees.n && !settings.tremorTrees[root]) { FindTremorFiles(dir, kind, out); return; }
+  Vec<DirEntry> files;
+  if (!ListFolder(dir, files)) return;
+  for (int i = 0; i < files.n; ++i) {
+    DirEntry e = files[i];
+    if (e.dir) { e.path = AfterDir(kind, e.path.c()); out.push(e); }
+    else if (TremorFileKind(e.name.c()) == kind) out.push(e);
+  }
+}
+static bool AddAfterRoot(Settings& settings, const char* path) {
+  Str chosen(path);
+  while (chosen.len > 1 && (chosen.c()[chosen.len-1] == '/' || chosen.c()[chosen.len-1] == '\\'))
+    chosen.set(chosen.c(), chosen.len-1);
+  if (chosen.empty() || AfterRoot(settings, chosen.c()) >= 0) return false;
+  for (int i = settings.tremorFolders.n-1; i >= 0; --i) {
+    const Str& r = settings.tremorFolders[i]; int n = chosen.len;
+    if (!strncmp(r.c(), chosen.c(), n) && (r.c()[n] == '/' || r.c()[n] == '\\')) {
+      settings.tremorFolders.removeAt(i); settings.tremorTrees.removeAt(i);
+    }
+  }
+  settings.tremorFolders.push(chosen); settings.tremorTrees.push(1); settings.save();
+  return true;
+}
+void App::openAftershockBrowser(const char* action) {
+  if (!strcmp(action, kAfterFlat)) {
+    int kind = AfterKind(folder.c());
+    if (!kind) AfterDirPath(folder.c(), &kind);
+    if (!kind) kind = 1;
+    settings.tremorFlat = !settings.tremorFlat;
+    if (!settings.tremorFlat) {
+      // The main folder view must show every root's hierarchy, including
+      // roots previously configured as flat in their context menus.
+      while (settings.tremorTrees.n < settings.tremorFolders.n) settings.tremorTrees.push(1);
+      for (int i = 0; i < settings.tremorTrees.n; ++i) settings.tremorTrees[i] = 1;
+    }
+    settings.save();
+    // Rebuild the listing immediately, keeping the current extension filter.
+    openFolder(kind == 1 ? kAfterDrum : kind == 2 ? kAfterKit : kAfterPreset, nullptr, false);
+    p->setStatus(settings.tremorFlat ? "Aftershock: flat list" : "Aftershock: folder view");
+  } else if (!strcmp(action, kAfterFolder)) {
+    Str chosen;
+    if (folderDialog && folderDialog(platform, "Add a Tremor presets folder", "", &chosen)) {
+      if (!AddAfterRoot(settings, chosen.c())) {
+        p->setStatus("This folder is already in the Aftershock browser"); return;
+      }
+      openFolder(kAfterDrum);
+      p->setStatus("Added Aftershock folder with original hierarchy");
+    }
+  } else if (!strcmp(action, kAfterPatterns)) {
+    settings.tremorPatterns = !settings.tremorPatterns; settings.save();
+    p->setStatus(settings.tremorPatterns ? "Tremor presets: import patterns to current engine" : "Tremor presets: preserve patterns");
+  } else if (!strcmp(action, kAfterMaster)) {
+    settings.tremorMasterFx = !settings.tremorMasterFx; settings.save();
+    p->setStatus(settings.tremorMasterFx ? "Replace master FX and mixer settings on Tremor kit/preset import" : "Keep existing master FX and mixer settings");
+  } else if (!strcmp(action, kAfterFx)) {
+    settings.tremorFx = !settings.tremorFx; settings.save();
+    p->setStatus(settings.tremorFx ? "Import Tremor sound FX" : "Import Tremor sounds without FX");
+  }
+}
 void App::openFolder(const char* path, const char* selectName, bool history) {
   Str target(path);
   Vec<DirEntry> list;
+  if (!strcmp(target.c(), kAfterFlat) || !strcmp(target.c(), kAfterFolder) || !strcmp(target.c(), kAfterPatterns) || !strcmp(target.c(), kAfterFx) || !strcmp(target.c(), kAfterMaster)) {
+    openAftershockBrowser(target.c()); return;
+  }
   if (target.empty()) ListPlaces(list, settings.favourites);
+  else if (int kind = AfterKind(target.c())) {
+    AfterList(settings, kind, nullptr, list);
+    if (!settings.tremorFolders.n) p->setStatus("Choose Add folder under Aftershock to browse Tremor files");
+  }
+  else if (int kind = 0; AfterDirPath(target.c(), &kind)) {
+    AfterList(settings, kind, AfterDirPath(target.c()), list);
+  }
   else if (IsVirt(target.c())) {   // 9.28: search results, a shortlist, a saved search (run again)
     if (!strncmp(target.c(), "\x02short:", 7)) {
       int k = atoi(target.c() + 7);
@@ -751,6 +903,18 @@ void App::libRefresh() {
 }
 
 void App::folderMenu(const char* path, int x, int y) {
+  int kind = 0;
+  if (const char* dir = AfterDirPath(path, &kind)) {
+    int r = AfterRoot(settings, dir);
+    if (r < 0) return;
+    menuFolder = path;
+    static char hierarchy[64];
+    static const char* items[] = {"Open folder", hierarchy, "Remove root (files stay)"};
+    snprintf(hierarchy, sizeof hierarchy, "%sPreserve original hierarchy",
+             r < settings.tremorTrees.n && settings.tremorTrees[r] ? "\x02" : "");
+    ui.openMenu(HashId("br.afterroot"), x, y, items, 3);
+    return;
+  }
   if (IsLibPath(path)) {
     const int root = LibViewRoot(path);
     if (root >= 0) libraryRootMenu(root, x, y);
@@ -766,7 +930,7 @@ void App::folderMenu(const char* path, int x, int y) {
 
 void App::showFolderMenu(int x, int y) {
   static char action[300], hierarchy[64];
-  static const char* items[4] = {action, hierarchy, "-", "Open it"};
+  static const char* items[5] = {action, hierarchy, "-", "Open it", "Add to Aftershock"};
   Library& lib = Lib();
   int root = LibViewRoot((Str("\x01lib:") += menuFolder.c()).c());
   const bool exact = root >= 0 && lib.roots[root] == menuFolder.c();
@@ -781,7 +945,7 @@ void App::showFolderMenu(int x, int y) {
   else snprintf(action, sizeof action, "Add \"%s\" to the Library", PathFileName(menuFolder.c()));
   snprintf(hierarchy, sizeof hierarchy, "%s%sPreserve original hierarchy",
            inside && !exact ? "!" : "", menuFolderTree ? "\x02" : "");
-  ui.openMenu(HashId("br.foldermenu"), x, y, items, 4);
+  ui.openMenu(HashId("br.foldermenu"), x, y, items, 5);
 }
 
 void App::libraryRootMenu(int root, int x, int y) {
@@ -817,6 +981,12 @@ void App::selectEntry(int i, bool preview, bool user) {
   scrollShow(visPos(sel));   // (by its row in the filtered list: clicking a sound in a searched list no longer jumps away)
   const DirEntry& e = entries[i];
   if (e.dir || !preview) return;
+  if (int tk = TremorFileKind(e.name.c())) {
+    p->setStatus(tk == 1 ? "Tremor drum: double-click to load onto the selected pad" :
+                 tk == 3 && settings.tremorPatterns ? "Tremor preset: double-click to load sounds and patterns" :
+                 "Tremor kit or preset: double-click to load sounds and their FX");
+    return;
+  }
   if (int pk = HeistFileKind(e.name.c())) {
     if (user && !settings.melodicBrowse && settings.autoLoad && pk >= 2) {
       Str path = e.path;
@@ -829,7 +999,8 @@ void App::selectEntry(int i, bool preview, bool user) {
     static const char* fkinds[8] = {"", "Preset (the classic format): all engines, mixers, scenes and song", "Engine (the classic format): pads, patterns, engine effects",
                                     "Kit (the classic format): pads (keeps the patterns)", "Pad (the classic format)", "Pattern (the classic format)",
                                     "Pattern bank (the classic format)", "Mappings (the classic format)"};
-    const char* kd = ForeignFileKind(e.name.c()) ? fkinds[Clamp(pk, 0, 7)] : kinds[Clamp(pk, 0, 7)];
+    const char* kd = IsBatteryKit(e.name.c()) ? "Battery 4 kit: sample assignments" :
+                     ForeignFileKind(e.name.c()) ? fkinds[Clamp(pk, 0, 7)] : kinds[Clamp(pk, 0, 7)];
     previewInfo = kd;
     p->setStatus(Str::fmt("%s  -  double-click to load", kd).c());
     return;
@@ -938,7 +1109,8 @@ void App::browserKeys() {
       if (entries[sel].dir) { Str pth = entries[sel].path; openFolder(pth.c()); }
       else if (key == KEY_ENTER) {
         Str pth = entries[sel].path;
-        if (HeistFileKind(pth.c())) openHeistFile(pth.c());
+        if (TremorFileKind(pth.c())) openTremorFile(pth.c());
+        else if (HeistFileKind(pth.c())) openHeistFile(pth.c());
         else if (IsSynthKitFile(pth.c())) openSynthKit(pth.c());
         else if (IsMidiFile(pth.c())) openMidiFile(pth.c());
         else if (settings.melodicBrowse) p->setStatus("Double-click an audio file to import it melodically.");
@@ -1596,7 +1768,7 @@ int App::padAt(int x, int y) {
       if (cy >= rowTop(r) && cy < rowTop(r) + rowH()) return rowPad(r);
   }
   // the waveform and the first layer stand for the selected pad
-  if ((soundTab == SOUND_SAMPLES && Rect(WX, RULER_Y, WR - WX, WFOOT_B - RULER_Y).contains(x, y - gExtH)) || Rect(RX, LAYER_Y, ED_LW, LAYER_H).contains(x, y - gExtH)) return p->selPad;
+  if ((soundTab == SOUND_SAMPLES && Rect(WX + 28, RULER_Y, WR - WX - 28, WFOOT_B - RULER_Y).contains(x, y - gExtH)) || Rect(RX, LAYER_Y, ED_LW, LAYER_H).contains(x, y - gExtH)) return p->selPad;
   return -1;
 }
 
@@ -2161,7 +2333,8 @@ bool App::frame() {
         p->S().editorView != rhythmPreviewKind + 1 || p->stateSerial != rhythmPreviewSerial)
       cancelRhythmPreview();
   }
-  if (chordIdeaAudition && (!genOpen || rightTab != 0 || p->S().editorView != 2 || sl.open || editorFull || p->cur != chordIdeaAuditionEngine))
+  if (chordIdeaAudition && (!genOpen || rightTab != 0 || p->S().editorView != 2 || sl.open || editorFull ||
+      p->cur != chordIdeaAuditionEngine || p->stateSerial != chordIdeaAuditionSerial || (chordIdeaSync && p->previewChordPattern >= 0 && p->S().current != p->previewChordPattern)))
     stopChordIdeaAudition();
   if (settings.reverseScroll) { in.wheel = -in.wheel; in.hwheel = -in.hwheel; }
   in.reverseScroll = false;
@@ -2431,9 +2604,13 @@ bool App::frame() {
         {
           const bool pop = melodyVoicingPanel && melodyView == 2;
           const bool rhythmPop = chordRhythmPanel && melodyView == 2;
+          const bool arpPop = melodyArpPanel && melodyView != 0;
+          const bool insideArp = arpPop && arpPanelRect().contains(in.mx, in.my);
           const bool insideVoice = pop && voicingRect().contains(in.mx, in.my);
           const bool insideRhythm = rhythmPop && chordRhythmRect().contains(in.mx, in.my);
-          const bool inside = insideVoice || insideRhythm;
+          const bool inside = insideVoice || insideRhythm || insideArp;
+          if (arpPop && !insideArp && !ui.menu.open && in.pressed[0] && (in.my < 153 || in.my >= 171)) melodyArpPanel = false;
+          if (!melodyView) melodyArpPanel = false;
           if (pop && !insideVoice && !ui.menu.open && in.pressed[0] && (in.my < 171 || in.my >= 189)) melodyVoicingPanel = false;
           if (rhythmPop && !insideRhythm && !ui.menu.open && in.pressed[0] && (in.my < 171 || in.my >= 189)) cancelRhythmPreview();
           const int mx = in.mx, my = in.my;
@@ -2451,6 +2628,7 @@ bool App::frame() {
           }
           if (melodyVoicingPanel && melodyView == 2) drawVoicingPanel();
           if (chordRhythmPanel && melodyView == 2) drawChordRhythmPanel();
+          if (melodyArpPanel && melodyView) drawArpPanel();
         }
       } else if (rightTab == 4) drawScenes();
       else if (rightTab == 5) drawSong();
@@ -2694,7 +2872,8 @@ bool App::frame() {
       const char* f = in.drops[i].c();
       if (FolderExists(f)) { Str fo(f); openFolder(fo.c()); leftTab = 0; continue; }   // 9.28: a folder shows in the Browser
       if (onKey >= 0 && dropOnKey(onKey, f)) continue;   // 9.24: a pattern / .mid file dropped on a pattern key
-      if (HeistFileKind(f)) openHeistFile(f);
+      if (TremorFileKind(f)) openTremorFile(f);
+      else if (HeistFileKind(f)) openHeistFile(f);
       else if (IsSynthKitFile(f)) openSynthKit(f);   // 9.34
       else if (IsMidiFile(f)) {   // (10.41: where its box was)
         const int b = midiDropAt(f);
@@ -2807,7 +2986,7 @@ bool App::frame() {
       firstFrame = true;
     } else if (drag == DRAG_FILE && dragMoved && IsAudioFile(dragPath.c())) {
       int la = layerAt(in.mx, in.my);
-      bool onWave = soundTab == SOUND_SAMPLES && Rect(WX, RULER_Y, WR - WX, WFOOT_B - RULER_Y).contains(in.mx - gMainDx, in.my - gExtH);
+      bool onWave = soundTab == SOUND_SAMPLES && Rect(WX + 28, RULER_Y, WR - WX - 28, WFOOT_B - RULER_Y).contains(in.mx - gMainDx, in.my - gExtH);
       int pad = padAt(in.mx, in.my);
       if (!dragFiles.n) dragFiles.push(dragPath);
       if (la >= 0) {   // onto the layer list: consecutive layers from there
@@ -3076,7 +3255,8 @@ const char* App::undoWhat(const UndoState& u) {
   bool sq = u.power != p->S().power || u.swingOn != p->S().swingOn || u.swingDepth != p->S().swingDepth ||
             u.keyboardPitch != AtomicLoad(&p->S().keyboardPitch) ||
             u.keyboardArp.enabled != p->S().keyboardArp.enabled ||
-            memcmp(&u.keyboardArp.settings, &p->S().keyboardArp.settings, sizeof(MelodyArp)) != 0;
+            memcmp(&u.keyboardArp.settings, &p->S().keyboardArp.settings, sizeof(MelodyArp)) != 0 ||
+            memcmp(&u.keyboardArp.shape, &p->S().keyboardArp.shape, sizeof(ArpShape)) != 0;
   // the classic history names: "Loaded BD MH 10", "Changed Voice Gain on E 1 P 1 L 1", "Changed pattern"
   int fp = -1, fl = 0;   // the first pad layer that changed
   for (int i = 0; i < Engine::kPads && fp < 0; i++)
@@ -5122,6 +5302,27 @@ void App::sortBySimilar(int entry) {
 void App::libMenus() {
   Library& LB = Lib();
 
+    int am = ui.menuResult(HashId("br.afterroot"));
+    if (am >= 0) {
+      int kind = 0;
+      const char* dir = AfterDirPath(menuFolder.c());
+      int r = dir ? AfterRoot(settings, dir) : -1;
+      if (r >= 0) {
+        AfterDirPath(menuFolder.c(), &kind);
+        if (am == 0) pendingOpen = menuFolder;
+        else if (am == 1) {
+          if (r < settings.tremorTrees.n) settings.tremorTrees[r] = !settings.tremorTrees[r];
+          settings.save();
+          pendingOpen = (r < settings.tremorTrees.n && settings.tremorTrees[r])
+            ? AfterDir(kind, settings.tremorFolders[r].c())
+            : Str(kind == 1 ? kAfterDrum : kind == 2 ? kAfterKit : kAfterPreset);
+        } else if (am == 2) {
+          settings.tremorFolders.removeAt(r); settings.tremorTrees.removeAt(r); settings.save();
+          pendingOpen = Str(kind == 1 ? kAfterDrum : kind == 2 ? kAfterKit : kAfterPreset);
+          p->setStatus("Removed Aftershock folder (files stay on disk)");
+        }
+      }
+    }
     int lm = ui.menuResult(HashId("br.libroot"));
     if (lm >= 0) {
       if (libMenuRoot < 0) { LB.rescan(); p->setStatus("Rescanning every pack in the Library..."); }
@@ -5157,6 +5358,10 @@ void App::libMenus() {
       }
       showFolderMenu(in.mx, in.my);
     } else if (fm == 3 && !menuFolder.empty()) pendingOpen = menuFolder;
+    else if (fm == 4 && !menuFolder.empty()) {
+      bool added = AddAfterRoot(settings, menuFolder.c());
+      p->setStatus(added ? "Added folder to Aftershock with original hierarchy" : "Folder already in Aftershock");
+    }
     int sm = ui.menuResult(HashId("br.sndmenu"));
     if (sm >= 0 && !sndMenuLib) sm = sm == 0 ? 5 : -1;
     if (sm == 5) toggleFavSound(menuEntry);
@@ -5471,6 +5676,18 @@ void App::runSearch(SearchDef d, const char* listPath) {
   p->setStatus(Str::fmt("%d found%s%s", searchRes.n, d.sub ? " (with sub-folders)" : "", d.fav ? " (and the favourites)" : "").c());
 }
 Str App::parentOf(const char* f) {
+  int kind = 0;
+  if (const char* dir = AfterDirPath(f, &kind)) {
+    int r = AfterRoot(settings, dir);
+    if (r >= 0 && strcmp(dir, settings.tremorFolders[r].c())) {
+      Str typed = AfterTypeFolder(settings.tremorFolders[r].c(), kind);
+      if (settings.tremorFolders.n == 1 && !typed.empty() && typed == dir)
+        return Str(kind == 1 ? kAfterDrum : kind == 2 ? kAfterKit : kAfterPreset);
+      Str parent = ParentFolder(dir); return AfterDir(kind, parent.c());
+    }
+    return Str(kind == 1 ? kAfterDrum : kind == 2 ? kAfterKit : kAfterPreset);
+  }
+  if (!strcmp(f, kAfterDrum) || !strcmp(f, kAfterKit) || !strcmp(f, kAfterPreset)) return Str("");
   if (IsLibPath(f)) {
     const int r = LibViewRoot(f);
     if (r >= 0) {
@@ -6320,6 +6537,24 @@ void App::drawBrowserMain() {
     bool plainSearch = !strcmp(folder.c(), "\x02search") && !curSearch.adv && !curSearch.sub && !curSearch.fav &&
                        !searchFrom.empty() && !IsVirt(searchFrom.c()) && !IsLibPath(searchFrom.c());
     if (folder.empty()) { parts[0] = "Places"; paths[0] = ""; np = 1; }
+    else if (int kind = 0; AfterDirPath(folder.c(), &kind) || !strcmp(folder.c(), kAfterDrum) ||
+             !strcmp(folder.c(), kAfterKit) || !strcmp(folder.c(), kAfterPreset)) {
+      if (!kind) kind = AfterKind(folder.c());
+      const char* dir = AfterDirPath(folder.c());
+      int r = dir ? AfterRoot(settings, dir) : -1;
+      if (r >= 0) {
+        Str f(dir);
+        while (np < 22) {
+          parts[np] = PathFileName(f.c()); paths[np++] = AfterDir(kind, f.c());
+          if (f == settings.tremorFolders[r].c()) break;
+          Str parent = ParentFolder(f.c());
+          if (parent.empty() || parent == f.c()) break;
+          f = parent;
+        }
+      }
+      parts[np] = kind == 1 ? "Drums" : kind == 2 ? "Kits" : "Presets";
+      paths[np++] = kind == 1 ? kAfterDrum : kind == 2 ? kAfterKit : kAfterPreset;
+    }
     else if (IsVirt(folder.c()) && !plainSearch) {   // 9.28: search results, a shortlist, a saved search
       if (!strncmp(folder.c(), "\x02short:", 7)) {
         Vec<Str> f;
@@ -6445,7 +6680,7 @@ void App::drawBrowserMain() {
   // 9.28: kind (the sidebar context menu): 0 a place, 1 Content, 2 a drive, 3 a favourite, 4 the Library, 5 a saved search,
   // 6 a shortlist; col: a colour label (1 - 8)
   struct TI { const char* name; const char* path; int icon; int header; int kind = 0, idx = -1, col = 0; };   // icon -1 = header line
-  TI items[160];
+  TI items[170];
   int ni = 0;
   static Str heistPath;
   heistPath = HeistFolder("", false);
@@ -6506,6 +6741,14 @@ void App::drawBrowserMain() {
     items[ni++] = {slNames[k].c(), slPaths[k].c(), 9, 0, 6, k, f.n > 1 ? atoi(f[1].c()) : 0};
   }
   if ((renameTarget == 3000 || renameTarget == 3002) && ni < 159) items[ni++] = {"", "", 9, 0, 98};   // 10.14: a new shortlist's name
+  items[ni++] = {"Aftershock", "", -1, 9};
+  items[ni++] = {"Drum (.tremordrum)", kAfterDrum, 6, 0, 99};
+  items[ni++] = {"Kit (.tremorkit)", kAfterKit, 6, 0, 99};
+  items[ni++] = {"Preset (.tremor)", kAfterPreset, 6, 0, 99};
+  items[ni++] = {settings.tremorFlat ? "View: Flat list" : "View: Folder tree", kAfterFlat, 7, 0, 99};
+  items[ni++] = {"Add folder...", kAfterFolder, 7, 0, 99};
+  items[ni++] = {settings.tremorFx ? "Sound FX: On" : "Sound FX: Off", kAfterFx, 7, 0, 99};
+  items[ni++] = {settings.tremorMasterFx ? "Master FX + Mix: Replace" : "Master FX + Mix: Keep", kAfterMaster, 7, 0, 99};
   treeDropKind = -1;
   treeDropIdx = -1;
   Rect tree(LX, TREE_Y, Max(0, 115 + d), Max(0, ROWS_B - TREE_Y));
@@ -6523,7 +6766,7 @@ void App::drawBrowserMain() {
     int rr = 0, sec = 0, at = -1;
     for (int i = 0; i < ni && at < 0; i++) {
       if (items[i].icon < 0) sec = items[i].header;
-      else if (treeShut[sec & 7]) continue;
+      else if (treeShut[sec]) continue;
       if (items[i].kind == 98) at = rr;
       rr++;
     }
@@ -6539,7 +6782,7 @@ void App::drawBrowserMain() {
   int row = 0, section = 0;
   for (int i = 0; i < ni; i++) {
     if (items[i].icon < 0) section = items[i].header;
-    else if (treeShut[section & 7]) continue;   // a closed section hides its places
+    else if (treeShut[section]) continue;   // a closed section hides its places
     cv.si = siBig;
     int ty = TREE_Y + row++ * RH - treeScrollY;   // 9.28: the sidebar scrolls (wheel) when its sections don't fit
     if (items[i].kind == 98) {   // 10.14 (as designed): the new entry's name field, drawn over the row (after the tree)
@@ -6557,7 +6800,7 @@ void App::drawBrowserMain() {
     }
     int x0 = LX - treeScrollX;
     if (items[i].icon < 0) {   // a section: a triangle (down = open, right = closed) that opens / closes it, then its name
-      bool shut = treeShut[section & 7];
+      bool shut = treeShut[section];
       float tyc = ty + 11.5f;
       // 11.14 (as designed, measured on Windows at 100 %): 8 px wide, 8 tall, as tall as the capitals, black on the light
       // skins (the text colour on the dark ones)
@@ -6566,7 +6809,7 @@ void App::drawBrowserMain() {
       if (shut) cv.tri(x0 + 8.2f, ty + 6.f, x0 + 8.2f, ty + 14.06f, x0 + 12.23f, ty + 10.03f, triC);
       else cv.tri(x0 + 7.19f, ty + 6.f, x0 + 15.25f, ty + 6.f, x0 + 11.22f, ty + 14.06f, triC);
       Rect tri(x0 + 2, ty, 18, RH);
-      if (ui.mouseIn(tri.intersect(tree))) { hint = shut ? "Show this section" : "Hide this section"; if (in.pressed[0]) { treeShut[section & 7] = !shut; in.pressed[0] = false; } }
+      if (ui.mouseIn(tri.intersect(tree))) { hint = shut ? "Show this section" : "Hide this section"; if (in.pressed[0]) { treeShut[section] = !shut; in.pressed[0] = false; } }
       cv.text(FONT_NORMAL, x0 + 23.f, ty + 3, items[i].name, dark);
       if (items[i].header == 7 && (LB.listening() || LB.scanning())) {   // 9.17: the listener's progress
         int tot = LB.listenTotal(), dn = LB.listenDone();
@@ -6630,7 +6873,7 @@ void App::drawBrowserMain() {
         libraryRootMenu(LibViewRoot(items[i].path), in.mx, in.my);
       } else if (libItem) {
         libraryRootMenu(-1, in.mx, in.my);
-      } else if (items[i].header == 0 && items[i].icon != 6 && items[i].icon != 11 && items[i].icon != 12 && *items[i].path) folderMenu(items[i].path, in.mx, in.my);
+      } else if (items[i].kind != 99 && items[i].header == 0 && items[i].icon != 6 && items[i].icon != 11 && items[i].icon != 12 && *items[i].path) folderMenu(items[i].path, in.mx, in.my);
     }
   }
   cv.si = siBase;   // (back to the UI's own text)
@@ -6995,14 +7238,15 @@ void App::drawBrowserMain() {
       if ((!again || !in.dbl) && !inSel) selectEntry(i, true, true);
       else if (inSel) sel = i;
       if (in.dbl && again) {
-        if (HeistFileKind(en.name.c())) openHeistFile(en.path.c());
+        if (TremorFileKind(en.name.c())) openTremorFile(en.path.c());
+        else if (HeistFileKind(en.name.c())) openHeistFile(en.path.c());
         else if (IsSynthKitFile(en.name.c())) openSynthKit(en.path.c());
         else if (kind == FK_MIDI) openMidiFile(en.path.c());
         else if (settings.melodicBrowse) { if (IsAudioFile(en.name.c())) importBrowserMelody(en.path.c()); }
         else if (settings.sliceMode && sliceAllowed(en.path.c())) openSlicer(en.path.c());
         else if (in.alt && !settings.autoLoad) loadNextFree(p->selPad, en.path.c());   // ALT-double-click: the next free layer
         else if (!settings.autoLoad) loadToPad(p->selPad, en.path.c(), curLayer());
-      } else if (!HeistFileKind(en.name.c()) && kind != FK_MIDI && !IsSynthKitFile(en.name.c())) {
+      } else if (!TremorFileKind(en.name.c()) && !HeistFileKind(en.name.c()) && kind != FK_MIDI && !IsSynthKitFile(en.name.c())) {
         drag = DRAG_FILE;
         dragDir = false;
         dragPath = en.path;
@@ -7120,7 +7364,7 @@ void App::drawBrowser() {
   }
   DrawIcon(&cv, ICON_CHEVRON_RIGHT, LX + 15.f, aB_PATH_Y + 3.f, 14, Col.textDim);
   int libR = IsLibPath(folder.c()) ? LibViewRoot(folder.c()) : -3;
-  const char* title = folder.empty() ? "Places" : libR == -1 ? "Library: all sounds" : libR >= 0 ? PathFileName(folder.c() + 5) : PathFileName(folder.c());
+  const char* title = folder.empty() ? "Places" : libR == -1 ? "Library: all sounds" : libR >= 0 ? PathFileName(folder.c() + 5) : PathFileName(AfterDirPath(folder.c()) ? AfterDirPath(folder.c()) : folder.c());
   if (!*title) title = folder.c();
   cv.textBox(FONT_NORMAL, Rect(LX + 30, aB_PATH_Y, LW - 70, 20), title, Col.text);
   Rect bk(LX + LW - 36, aB_PATH_Y + 2, 16, 16), fw(LX + LW - 18, aB_PATH_Y + 2, 16, 16);
@@ -7160,6 +7404,22 @@ void App::drawBrowser() {
     cv.textBox(FONT_NORMAL, Rect(r.x + 22, r.y, r.w - 24, r.h), pl.name.c(), cur ? Col.listSelText : Col.treeText);
     if (h && in.pressed[0]) pendingOpen = pl.path;
     if (h && in.pressed[1] && pl.icon != 1) folderMenu(pl.path.c(), in.mx, in.my);
+  }
+  {
+    const char* names[] = {"Aftershock", "Drum", "Kit", "Preset",
+                           settings.tremorFlat ? "View: Flat list" : "View: Folder tree", "Add folder...",
+                           settings.tremorFx ? "Sound FX: On" : "Sound FX: Off",
+                           settings.tremorMasterFx ? "Master FX + Mix: Replace" : "Master FX + Mix: Keep"};
+    const char* paths[] = {"", kAfterDrum, kAfterKit, kAfterPreset, kAfterFlat, kAfterFolder, kAfterFx, kAfterMaster};
+    for (int k = 0; k < int(sizeof(paths) / sizeof(paths[0])) && ty < B_ROWS_B; ++k, ty += 25) {
+      Rect r(LX + 2, ty, TREE_W - 4, 23);
+      bool h = ui.mouseIn(r), cur = k > 0 && folder == paths[k];
+      if (cur) cv.rrect(r, 2, Col.listSel);
+      else if (h) cv.rrect(r, 2, Col.listHover);
+      DrawIcon(&cv, ICON_FOLDER, r.x + 2.f, r.y + 3.f, 16, cur ? Col.listSelText : Col.accent);
+      cv.textBox(FONT_NORMAL, Rect(r.x + 22, r.y, r.w - 24, r.h), names[k], cur ? Col.listSelText : Col.treeText);
+      if (k && h && in.pressed[0]) { Str action(paths[k]); openFolder(action.c()); }
+    }
   }
   {   // 9.17: the Library (all sounds, each pack) under the places
     Library& LB = Lib();
@@ -7203,7 +7463,7 @@ void App::drawBrowser() {
   if (iconBtn(idNext, Rect(x, aB_LTOOL_Y, 15, 19), ICON_TRI_DOWN)) selectStep(1);
   x += 19;
   if (iconBtn(idUp, Rect(x, aB_LTOOL_Y, 19, 19), ICON_UP, false, !folder.empty()) && !folder.empty()) {
-    Str t = ParentFolder(folder.c());
+    Str t = parentOf(folder.c());
     openFolder(t.c());   // 10.12: nothing selected (as designed)
   }
   x += 22;
@@ -7323,14 +7583,15 @@ void App::drawBrowser() {
       bool again = i == sel;
       if (!again || !in.dbl) selectEntry(i, true, true);
       if (in.dbl && again) {
-        if (HeistFileKind(en.name.c())) openHeistFile(en.path.c());
+        if (TremorFileKind(en.name.c())) openTremorFile(en.path.c());
+        else if (HeistFileKind(en.name.c())) openHeistFile(en.path.c());
         else if (IsSynthKitFile(en.name.c())) openSynthKit(en.path.c());
         else if (IsMidiFile(en.name.c())) openMidiFile(en.path.c());
         else if (settings.melodicBrowse) { if (IsAudioFile(en.name.c())) importBrowserMelody(en.path.c()); }
         else if (settings.sliceMode) openSlicer(en.path.c());
         else loadToPad(p->selPad, en.path.c(), curLayer());
       }
-      else if (!HeistFileKind(en.name.c())) {
+      else if (!TremorFileKind(en.name.c()) && !HeistFileKind(en.name.c())) {
         drag = DRAG_FILE;
         dragPath = en.path;
         pressX = in.mx;
@@ -8220,7 +8481,7 @@ void App::generateButton(int x, int y, int w, int h) {
 
 Rect App::genRect() const {
   if (p->S().editorView) {
-    const int pw = Min(740, W - 8), ph = Min(470, H - 12);
+    const int pw = Min(740, W - 8), ph = Min(rhythmPage && !rhythmPreviewChord ? 626 : 470, H - 12);
     const int page = Clamp(p->S().editorView - 1, 0, 1);
     const int x = ideasX[page] < 0 ? (genBtn.w ? genBtn.r() : W - 8) - pw : ideasX[page];
     const int y = ideasY[page] < 0 ? Max(225, genBtn.w ? genBtn.b() + 16 : 120) : ideasY[page];
@@ -8287,6 +8548,93 @@ void App::drawChordRhythmPanel() {
   drawRhythmEditor(r);
 }
 
+Rect App::arpPanelRect() const {
+  const int w = Min(560, W - 8), h = 280;
+  return Rect(Clamp(arpAnchorX, 4, Max(4, W - w - 4)), 189, w, h);
+}
+static bool RenderRecordedArp(Melody&, int, const KeyboardArp&, const u32*, int);
+void App::drawArpPanel() {
+  const Rect r = arpPanelRect();
+  auto box = [&](int x, int y, int w, int h) { return Rect(r.x + x, r.y + y, w, h); };
+  cv.fill(r, Col.panel); cv.frame(r, Col.frame);
+  cv.textBox(FONT_TITLE, box(14, 5, r.w - 60, 25), "ARPEGGIATOR", Col.panelInk);
+  if (btn(HashId("arp.close"), box(r.w - 39, 7, 27, 21), "x")) { melodyArpPanel = false; return; }
+  cv.fill(box(12, 34, r.w - 24, 1), Col.frame);
+  auto arp = p->S().keyboardArp;
+  auto& s = arp.settings;
+  auto label = [&](int x, int y, int w, const char* text) { cv.textBox(FONT_NORMAL, box(x, y, w, 22), text, Col.panelInk); };
+  static const char* const types[] = {"Up", "Down", "Up/Down", "Down/Up", "Random", "Outside In", "Inside Out", "As Played"};
+  static const char* const rates[] = {"1/16", "1/8", "1/8T", "1/16T", "1/32", "1/32T", "1/64"};
+  if (btn(HashId("arp.enable"), box(14, 43, 74, 22), arp.enabled ? "Enabled" : "Bypass", arp.enabled)) arp.enabled = !arp.enabled;
+  label(100, 43, 36, "Type");
+  int pick = dropdown(HashId("arp.type"), box(140, 43, 125, 22), types[Clamp(int(s.mode) - 1, 0, ARP_MODES - 2)], types, ARP_MODES - 1);
+  if (pick >= 0) s.mode = pick + 1;
+  label(14, 74, 36, "Rate");
+  pick = dropdown(HashId("arp.rate"), box(54, 74, 76, 22), rates[Clamp(int(s.rate), 0, kArpRates - 1)], rates, kArpRates);
+  if (pick >= 0) s.rate = pick;
+  auto number = [&](const char* id, int x, int y, u8& value, int lo, int hi) {
+    double v = value;
+    if (numBox(HashId(id), box(x, y, 55, 22), &v, 1, lo, hi, "%.0f", FONT_NORMAL)) value = Clamp((int)lround(v), lo, hi);
+  };
+  label(142, 74, 58, "Octaves"); number("arp.oct", 203, 74, s.octaves, 1, 4);
+  label(14, 105, 40, "Gate"); number("arp.gate", 58, 105, s.gate, 1, 100);
+  label(126, 105, 87, "Variation %"); number("arp.var", 217, 105, s.gateVariation, 0, 100);
+  auto& shape = arp.shape;
+  static const char* const envelopes[] = {"Follow Amp", "Short Gate", "Legato"};
+  static const char* const resets[] = {"Continuous", "On New Chord"};
+  label(282, 43, 68, "Envelope");
+  pick = dropdown(HashId("arp.env"), box(354, 43, 132, 22), envelopes[Clamp(int(shape.envelope), 0, ARP_ENV_COUNT - 1)], envelopes, ARP_ENV_COUNT);
+  if (pick >= 0) shape.envelope = pick;
+  label(282, 74, 44, "Reset");
+  pick = dropdown(HashId("arp.reset"), box(330, 74, 130, 22), resets[!!shape.reset], resets, 2);
+  if (pick >= 0) shape.reset = !!pick;
+  label(290, 105, 50, "Swing");
+  number("arp.swing", 345, 105, shape.swing, 0, 100);
+  bool bass = s.keepBass != 0;
+  if (btn(HashId("arp.bass"), box(14, 135, 100, 22), "Keep Bass", bass)) s.keepBass = !bass;
+  label(126, 135, 54, "Length"); number("arp.length", 184, 135, shape.length, 1, 32);
+  label(250, 135, 78, "Velocity var"); number("arp.velVar", 330, 135, shape.velocityVariation, 0, 100);
+  label(392, 135, 52, "Accent"); number("arp.accent", 448, 135, shape.accentAmount, 0, 100);
+  cv.fill(box(12, 163, r.w - 24, 1), Col.frame);
+  label(14, 168, 130, "STEP SETTINGS");
+  if (btn(HashId("arp.page1"), box(r.w - 112, 168, 48, 20), "1–16", arpPage == 0)) arpPage = 0;
+  if (btn(HashId("arp.page2"), box(r.w - 60, 168, 48, 20), "17–32", arpPage == 1)) arpPage = 1;
+  label(14, 192, 68, "Accent");
+  label(14, 218, 68, "Ratchet");
+  const int cell = Max(20, (r.w - 94) / 16);
+  for (int j = 0; j < 16; ++j) {
+    const int step = arpPage * 16 + j, xx = 84 + j * cell;
+    auto& value = shape.steps[step];
+    char n[8], rat[8];
+    snprintf(n, sizeof n, "%d", step + 1);
+    snprintf(rat, sizeof rat, "%dx", (value & 3) + 1);
+    if (btn(HashId("arp.stepAccent", step), box(xx, 192, cell - 2, 22), n, (value & 4) != 0, step < shape.length)) value ^= 4;
+    if (btn(HashId("arp.stepRatchet", step), box(xx, 218, cell - 2, 22), rat, (value & 3) != 0, step < shape.length))
+      value = (value & 4) | ((value + 1) & 3);
+  }
+  p->setKeyboardArp(p->cur, arp);
+  auto& seq = p->S();
+  auto& pat = seq.pats[seq.current];
+  auto& lane = pat.melody;
+  const int end = (int)lround(Clamp(pat.length, 1, Pattern::kMaxSteps) * StepBeats(pat.res) * kMelodyPPQ);
+  if (btn(HashId("arp.render"), box(14, 246, 120, 23), "Render Arp", false,
+          seq.editorView != 0 && lane.count && !pat.trackLocked(Clamp(lane.source, 0, Pattern::kRows - 1)),
+          "Render selected notes, or the whole pattern, into editable arp notes")) {
+    if (RenderRecordedArp(lane, end, arp, melodySelected, melodySelectionCount)) {
+      arp.enabled = false; p->setKeyboardArp(p->cur, arp);  // Avoid arpeggiating the baked notes again.
+      seq.editorView = melodyView = 1; melodySelectionCount = 0;
+      melodyArpPanel = false; melodyFocus = true; p->publishMelodies();
+      p->setStatus("Arp rendered. Original notes are preserved.");
+    } else p->setStatus("No eligible notes, or the pattern has insufficient note space.");
+  }
+  bool expanded = false;
+  for (int i = 0; i < lane.count; ++i) expanded |= lane.events[i].expandedNote;
+  if (expanded && btn(HashId("arp.playOriginal"), box(146, 246, 130, 23),
+                       lane.renderedPlayback == 1 ? "Play Arp" : "Play Original", false)) {
+    lane.renderedPlayback = lane.renderedPlayback == 1 ? 2 : 1; p->publishMelodies();
+  }
+}
+
 void App::moveIdeasWindow() {
   const int page = Clamp(p->S().editorView - 1, 0, 1);
   Rect r = genRect();
@@ -8304,7 +8652,7 @@ void App::moveIdeasWindow() {
 }
 
 void App::drawGenerate() {
-  if (p->S().editorView && melodyUtility == 2) { drawMelodyUtility(); return; }
+  if (p->S().editorView && melodyUtility >= 2) { drawMelodyUtility(); return; }
   if (p->S().editorView) { drawMelodicGenerate(); return; }
   const Rect pr = genRect();
   const int px = pr.x, py = pr.y;
@@ -8984,7 +9332,7 @@ static void BuildGraphMenu(Engine* e = nullptr, int pad = -1, const Pattern* P =
   auto synthGroup = [&](const char* title, int first, int last) {
     if (!compactDrag) add(title, -1);
     for (int param = first; param <= last; ++param) {
-      if (!PercSynthParam(param)) continue;
+      if (!PercModDestination(param)) continue;
       const int lane = LaneSynth(param);
       add(kLanes[lane].name + 6, lane);
     }
@@ -8996,10 +9344,6 @@ static void BuildGraphMenu(Engine* e = nullptr, int pad = -1, const Pattern* P =
   synthGroup(">Envelopes", PS_AMP_A, PS_SLOW_V);
   synthGroup(">LFO and S&H", PS_LFO1_RATE, PS_SH_SYNC);
   synthGroup(">Trigger and Output", PS_REPEATS, PS_QUALITY);
-  synthGroup(">Partial Pitch", PS_PART_PITCH, PS_PART_GAIN - 1);
-  synthGroup(">Partial Level", PS_PART_GAIN, PS_PART_DAMP - 1);
-  synthGroup(">Partial Damping", PS_PART_DAMP, PS_PART_PHASE - 1);
-  synthGroup(">Partial Phase", PS_PART_PHASE, PS_SAMPLE_PAN - 1);
   add("<", -1);
   if (flat) { gGraphMenuCount = k; return; }
   add("-", -1);
@@ -13750,6 +14094,7 @@ void App::shufflePattern(bool original) {
 // ---------------------------------------------------------------- the bar under the grid (classic): track / nudge buttons,
 // horizontal scroll and zoom; Heist's status messages show here for a moment
 #include "app_melody.inc"
+static Str SafeFileName(const char* name);
 #include "app_ideas.inc"
 #include "app_rhythm.inc"
 
@@ -14036,6 +14381,36 @@ void App::drawPadSolo(int x, int y, PadParams& pp) {
   if (ui.mouseIn(scopeArrow)) hint = "Choose pad solo scope";
 }
 
+void App::quickFxButton(Rect r, int target) {
+  Pad& pd = p->E().pads[Clamp(p->selPad, 0, Engine::kPads - 1)];
+  FxChain& chain = target == 3 ? p->mix.ech[p->cur].fx : target == 1 ? pd.layerFx(Clamp(curLayer(), 0, Pad::kLayers - 1)) : pd.pfx;
+  int count = 0;
+  for (int k = 0; k < FxChain::kSlots; ++k) if (chain.s[k].type != FX_NONE) ++count;
+  char label[32];
+  if (target == 1) sprintf(label, "Layer FX%s", count ? " +" : "");
+  else if (target == 3) sprintf(label, "Engine FX%s", count ? " +" : "");
+  else strcpy(label, "FX");
+  const char* tip = target == 1 ? "Open the selected layer's effects chain" : target == 3 ? "Open the selected engine's effects chain" : "Open the selected pad's effects chain";
+  const bool on = quickFx == target;
+  const bool clicked = btn(HashId("sound.quickfx", target), r, target == 2 ? "" : label, on, true, tip);
+  if (target == 2) {
+    const char* text = "fx";
+    const int font = Col.hstyle ? FONT_NORMAL : FONT_SMALL;
+    const float x = r.x + (r.w - cv.textWidth(font, text)) * 0.5f;
+    const int y = r.y + (r.h - cv.lineHeight(font)) / 2;
+    const u32 ink = Col.hstyle ? (on ? Col.onAccent : Col.btnInk) : (on ? Col.accentText : Col.text);
+    cv.text(font, x - 0.5f, y, text, ink, 0.22f);
+  }
+  if (clicked) {
+    quickFx = quickFx == target ? 0 : target;
+    quickFxScroll = 0;
+    fxDragSlot = -1;
+    fxDragging = false;
+    padOptions = false;
+  }
+  if (count && quickFx != target) cv.fill(Rect(r.x + 3, r.b() - 2, r.w - 6, 2), chain.power ? Col.accent : Col.textDim);
+}
+
 void App::drawPadEditorLeftMain() {
   Engine& e = p->E();
   int pad = p->selPad;
@@ -14043,7 +14418,7 @@ void App::drawPadEditorLeftMain() {
   PadParams& pp = pd.p;
   int cl = Clamp(curLayer(), 0, Pad::kLayers - 1);
   const int oy = -gWaveG;
-  cv.fill(Rect(RX, 439 - gWaveG, 120, 374 + gWaveG), Col.bg);
+  cv.fill(Rect(RX, 439 - gWaveG, 148, 374 + gWaveG), Col.bg);
   {   // 9.50 (as designed): the column stays put when the waveform grows (9.35-9.49 took its top up with it)
   cv.text(FONT_SMALL, 315.f, 458 + oy, PadTitle(pd, pad), Col.decor == DECOR_BRICKS ? Col.btnInk : Col.icon);
   if (pp.dlock) {   // 9.25: a locked pad says so
@@ -14052,11 +14427,11 @@ void App::drawPadEditorLeftMain() {
     cv.fill(Rect(422, 462 + oy, 7, 5), lc); cv.fill(Rect(423, 459 + oy, 1, 3), lc); cv.fill(Rect(427, 459 + oy, 1, 3), lc); cv.fill(Rect(424, 458 + oy, 3, 1), lc); }
   }
   {   // 9.25: double-click the pad's name to rename it
-    Rect nr(313, 455 + oy, 118, 18);
+    Rect nr(313, 455 + oy, 146, 18);
     if (ui.mouseIn(nr) && pp.dlock) hint = "The pad is locked";   // 10.1 (as designed): no tip on the name itself
     if (ui.mouseIn(nr) && in.pressed[0] && in.dbl && !pp.dlock) { renameTarget = 600 + pad; renameBuf = pd.name[0] ? pd.name : (PadName(pd) ? PadName(pd) : ""); }
   }
-  Rect lvl(314, 477 + oy, 116, 15);
+  Rect lvl(314, 477 + oy, 144, 15);
   cv.fill(lvl, Col.decor == DECOR_HEAT ? 0xFF2A2A2E : Col.onAccent);
   cv.fill(lvl.inset(1), Col.decor == DECOR_HEAT ? 0xFF000000 : Col.padBg);
   MeterTake(pd.prun);   // the pad's output after its fader (Pad Mixer)
@@ -14069,7 +14444,7 @@ void App::drawPadEditorLeftMain() {
     if (fl > 0.f) cv.fill(Rect(lvl.x + 1, lvl.y + 1 + c * 7, (int)((lvl.w - 9) * fl), 6), MixColor(Col.padBg, Col.accent, 0.7f));
   }
   bool pclip = Max(pd.prun.disp[0], pd.prun.disp[1]) > 1.f;
-  cv.fill(Rect(422, 478 + oy, 7, 13), pclip ? 0xFFFF2020 : 0xFF660000);
+  cv.fill(Rect(450, 478 + oy, 7, 13), pclip ? 0xFFFF2020 : 0xFF660000);
   if (p->learnOn) {   // 9.79 (as designed): the pad's Mute / Solo settings
     learnSpot(Rect(315, 495 + oy, 18, 18), p->intParamTarget(p->cur, &pp.mute), "Mute");
     learnSpot(Rect(335, 495 + oy, 18, 18), p->intParamTarget(p->cur, &pp.solo), "Solo");
@@ -14089,6 +14464,7 @@ void App::drawPadEditorLeftMain() {
   refLearn("All Layers", "G", MAPTYPE_CONT);
   if (btn(HashId("pe.alll"), Rect(407, 495 + oy, 30, 18), "Layer", applyAllLayers)) applyAllLayers = !applyAllLayers;
   if (ui.mouseIn(Rect(407, 495 + oy, 30, 18))) hint = Str::fmt("Actions Apply To All Layers: %s", applyAllLayers ? "On" : "Off").c();
+  quickFxButton(Rect(438, 495 + oy, 23, 18), 2);
   // "Pad options..."
   Rect po(313, 520 + oy, 82, 21);
   if (btn(HashId("pe.relative"), Rect(397, 520 + oy, 35, 21), relativeMultiEdit ? "Rel" : "Abs", relativeMultiEdit))
@@ -14109,7 +14485,7 @@ void App::drawPadEditorLeftMain() {
   }
   // layers
   for (int l = 0; l < Pad::kLayers; l++) {
-    Rect r(313, LAYER_Y + 1 + l * LAYER_H, 118, LAYER_H - 1);
+    Rect r(313, LAYER_Y + 1 + l * LAYER_H, 146, LAYER_H - 1);
     Sample* ls = pd.layerSample(l);
     const Str& miss = pd.layerMissing(l);
     PadParams& lp = pd.layerP(l);
@@ -14118,16 +14494,16 @@ void App::drawPadEditorLeftMain() {
     bool inSel = !padOptions && (layerMask[pad] >> l & 1) && l != cl;   // 9.25: one of several selected layers
     bool dropHere = drag == DRAG_FILE && dragMoved && h;
     if (isCur) {
-      cv.fill(Rect(314, r.y, 124, r.h), Col.panel);
-      cv.fill(Rect(431, r.y - 4, 7, 4), Col.panel);
-      cv.fill(Rect(431, r.y - 1, 1, 1), Col.bg);
-      cv.fill(Rect(430, r.y - 2, 1, 2), Col.panel);
-      cv.fill(Rect(429, r.y - 1, 1, 1), Col.panel);
-      cv.fill(Rect(431, r.b(), 7, 3), Col.panel);
-      cv.fill(Rect(431, r.b() + 1, 1, 2), Col.panel2);
-      cv.fill(Rect(432, r.b() + 2, 1, 1), Col.panel2);
+      cv.fill(Rect(314, r.y, 152, r.h), Col.panel);
+      cv.fill(Rect(459, r.y - 4, 7, 4), Col.panel);
+      cv.fill(Rect(459, r.y - 1, 1, 1), Col.bg);
+      cv.fill(Rect(458, r.y - 2, 1, 2), Col.panel);
+      cv.fill(Rect(457, r.y - 1, 1, 1), Col.panel);
+      cv.fill(Rect(459, r.b(), 7, 3), Col.panel);
+      cv.fill(Rect(459, r.b() + 1, 1, 2), Col.panel2);
+      cv.fill(Rect(460, r.b() + 2, 1, 1), Col.panel2);
     } else cv.fill(r, inSel ? MixColor(Col.panel2, Col.accent, 0.3f) : h ? MixColor(Col.panel2, 0xFFFFFFFF, Col.decor == DECOR_BRICKS ? 0.16f : Col.decor == DECOR_HEAT ? 0.09f : 0.04f) : Col.panel2);
-    if (Col.decor == DECOR_HEAT && isCur) { cv.fill(Rect(314, r.y, 124, r.h), 0xFF220A08); cv.fill(Rect(313, r.y, 2, r.h), 0xFFFF4A2A); cv.fill(Rect(315, r.b() - 1, 123, 1), 0xFF8A160E); }   // (Heat: the selected layer is lit - an ember edge, a dark-red face running into the editor)
+    if (Col.decor == DECOR_HEAT && isCur) { cv.fill(Rect(314, r.y, 152, r.h), 0xFF220A08); cv.fill(Rect(313, r.y, 2, r.h), 0xFFFF4A2A); cv.fill(Rect(315, r.b() - 1, 151, 1), 0xFF8A160E); }   // (Heat: the selected layer is lit - an ember edge, a dark-red face running into the editor)
     // 10.16 (as designed): a layer whose sample wasn't found shows as an empty one (Find missing files still lists it)
     const bool showMiss = !miss.empty() && !Col.hstyle;
     const char* nm = pd.lname[l][0] && (ls || showMiss) ? pd.lname[l] : ls ? ls->name.c() : (!showMiss ? "Empty Layer" : "missing");
@@ -14160,7 +14536,7 @@ void App::drawPadEditorLeftMain() {
       if (ui.mouseIn(sr)) hint = Str::fmt("Solo: %s", lp.lsolo ? "On" : "Off").c();
     }
     if (ls || showMiss) {
-      Rect lmr(375, r.y + 16, 52, 14);
+      Rect lmr(375, r.y + 16, 80, 14);
       cv.fill(lmr, Col.decor == DECOR_HEAT ? 0xFF000000 : Col.onAccent);
       if (Col.decor == DECOR_HEAT) cv.frame(lmr, 0xFF2A2A2E);
       ChanRun& lrun = pd.layerRun(l);
@@ -14168,12 +14544,12 @@ void App::drawPadEditorLeftMain() {
       float lf = MeterPos(lrun);
       if (lf > 0.f && Col.decor == DECOR_HEAT) HeatMeterH(cv, Rect(lmr.x + 1, lmr.y + 2, (int)((lmr.w - 10) * lf), lmr.h - 4), lmr.w - 10); else
       if (lf > 0.f) cv.fill(Rect(lmr.x + 1, lmr.y + 2, (int)((lmr.w - 10) * lf), lmr.h - 4), MixColor(Col.padBg, Col.accent, 0.7f));
-      cv.fill(Rect(419, r.y + 18, 7, 10), Max(lrun.disp[0], lrun.disp[1]) > 1.f ? 0xFFFF2020 : 0xFF660000);
+      cv.fill(Rect(447, r.y + 18, 7, 10), Max(lrun.disp[0], lrun.disp[1]) > 1.f ? 0xFFFF2020 : 0xFF660000);
     }
     if (dropHere) cv.rrectStroke(r, 2, 1.5f, Col.accent);
     if (lp.llock && (ls || showMiss)) {   // 9.25: a locked layer: a small padlock at the right of its name
       u32 lc = Col.icon;
-      int lx = 421, ly = r.y + 5;
+      int lx = 449, ly = r.y + 5;
       if (Col.decor == DECOR_HEAT) HeatLock(cv, lx + 2.5f, ly + 3.f, 0, true, 1.f, false); else
       if (Col.decor == DECOR_BRICKS) BricksLock(cv, lx + 3.5f, ly + 3.f, 0, true, 1.f); else {
       cv.fill(Rect(lx, ly + 3, 7, 5), lc); cv.fill(Rect(lx + 1, ly, 1, 3), lc); cv.fill(Rect(lx + 5, ly, 1, 3), lc); cv.fill(Rect(lx + 2, ly - 1, 3, 1), lc);
@@ -14310,8 +14686,9 @@ void App::drawPadEditor() {
   drawPadPhase(RX + 54, by, pp);
   if (btn(HashId("pe.allp"), Rect(RX + 72, by, 18, 16), "Pad", applyAllPads)) applyAllPads = !applyAllPads;
   if (ui.mouseIn(Rect(RX + 72, by, 18, 16))) hint = Str::fmt("Actions Apply To All Pads: %s", applyAllPads ? "On" : "Off").c();
-  if (btn(HashId("pe.alll"), Rect(RX + 90, by, ED_LW - 90, 16), "Layer", applyAllLayers)) applyAllLayers = !applyAllLayers;
-  if (ui.mouseIn(Rect(RX + 90, by, ED_LW - 90, 16))) hint = Str::fmt("Actions Apply to All Layers: %s", applyAllLayers ? "On" : "Off").c();
+  if (btn(HashId("pe.alll"), Rect(RX + 90, by, 30, 16), "Layer", applyAllLayers)) applyAllLayers = !applyAllLayers;
+  if (ui.mouseIn(Rect(RX + 90, by, 30, 16))) hint = Str::fmt("Actions Apply to All Layers: %s", applyAllLayers ? "On" : "Off").c();
+  quickFxButton(Rect(RX + 122, by, 24, 16), 2);
   // "Pad options..." bar
   Rect po(RX, ED_Y + 76, 80, 17);
   if (btn(HashId("pe.relative"), Rect(RX + 82, ED_Y + 76, ED_LW - 82, 17), relativeMultiEdit ? "Rel" : "Abs", relativeMultiEdit))
@@ -14396,6 +14773,14 @@ void App::drawPadEditor() {
   }
   }
 rightSide:
+  // Keep the sound controls at their usual logical coordinates while reserving
+  // extra space for the pad column. Restore the shared geometry on return.
+  struct SoundWidth {
+    int ext = gExtW, wr = WR, rr = RR;
+    SoundWidth() { gExtW -= 28; WR -= 28; RR -= 28; }
+    ~SoundWidth() { gExtW = ext; WR = wr; RR = rr; }
+  } soundWidth;
+  Shift soundShift(*this, 28);
   if (Col.hstyle) {   // the editor's panel and the waveform box
     cv.fill(Rect(433, 447 - gWaveG, 962 + Max(0, gExtW), 366 + gWaveG), Col.panel);
   }
@@ -14405,10 +14790,11 @@ rightSide:
   }
   drawSoundHeader(Rect(WX, ED_Y, WR - WX, SOUND_HEADER_H));
   const Rect soundBody(WX, ED_Y + SOUND_HEADER_H, WR - WX, MOD_Y - 9 - ED_Y - SOUND_HEADER_H);
-  if (soundTab == SOUND_MIX) {
-    drawSoundMix(soundBody);
+  if (quickFx) {
+    drawQuickFxPanel(soundBody);
     return;
   }
+  if (soundTab == SOUND_MIX) soundTab = SOUND_SAMPLES;
   if (soundTab == SOUND_SYNTH) {
     drawPercussion(soundBody);
     return;
@@ -14443,8 +14829,8 @@ rightSide:
     }
   }
   drawWave(Rect(WX, RULER_Y, WR - WX, WFOOT_B - RULER_Y));
-  if (Col.hstyle && gExtW < 0) {   // 9.15: a wide browser leaves less room than the sections need: they scroll (the classic bar under them)
-    const int total = 951, vis = total + gExtW;
+  if (gExtW < 0) {   // 9.15: a wide browser leaves less room than the sections need: they scroll (the classic bar under them)
+    const int total = 951, vis = Max(100, total + gExtW);
     secScroll = Clamp(secScroll, 0, total - vis);
     {
       Shift sh(*this, -secScroll);
@@ -15336,16 +15722,21 @@ void App::drawWaveMain() {
     // 9.25: Looping - the Loop Start / End markers (grips at the bottom of the waveform)
     bool loopMode = pp.mode == MODE_LOOP;
     float lpA = pp.lmS >= 0 ? pp.lmS : st, lpB = pp.lmE >= 0 ? pp.lmE : en;
-    int lxa = waveX(wv, lpA), lxb = waveX(wv, lpB);
-    bool nearLA = false, nearLB = false;
-    if (loopMode && envHover < 0 && ui.active != idEnvDrag) {
-      nearLA = ui.mouseIn(Rect(lxa - 6, wv.b() - 14, 12, 14));
-      nearLB = ui.mouseIn(Rect(lxb - 6, wv.b() - 14, 12, 14));
-      if (nearLA && nearLB) { if (abs(in.mx - lxa) <= abs(in.mx - lxb)) nearLB = false; else nearLA = false; }
-      if (nearLA || nearLB) nearS = nearE = false;
+    const bool showLA = lpA >= viewA && lpA <= viewB, showLB = lpB >= viewA && lpB <= viewB;
+    int lxa = Clamp(waveX(wv, lpA), wv.x, wv.r() - 1), lxb = Clamp(waveX(wv, lpB), wv.x, wv.r() - 1);
+    // The label itself is the drag target. Stack the labels when the
+    // boundaries are close so both remain independently reachable.
+    const int gripW = Min(76, wv.w / 2), gripH = 22;
+    Rect loopA(Clamp(lxa + 3, wv.x, wv.r() - gripW), wv.b() - gripH, gripW, gripH);
+    Rect loopB(Clamp(lxb - gripW - 3, wv.x, wv.r() - gripW), wv.b() - gripH, gripW, gripH);
+    if (showLA && showLB && loopA.r() + 4 > loopB.x && loopB.r() + 4 > loopA.x) {
+      loopA.y -= gripH + 2;
     }
+    bool nearLA = loopMode && showLA && ui.active != idEnvDrag && ui.mouseIn(loopA);
+    bool nearLB = loopMode && showLB && ui.active != idEnvDrag && ui.mouseIn(loopB);
+    if (nearLA || nearLB) { nearS = nearE = false; envHover = -1; cursor = CURSOR_WE; }
     if (nearLA || nearLB || drag == DRAG_LOOPS || drag == DRAG_LOOPE) {
-      hint = (nearLA || drag == DRAG_LOOPS) ? "Loop Start marker" : "Loop End marker";
+      hint = (nearLA || drag == DRAG_LOOPS) ? "Drag Loop Start" : "Drag Loop End";
       hint.at = Rect(438, 452 - g, 952 + gExtW, 151 + g);
       hint.has = true;
     }
@@ -15366,12 +15757,21 @@ void App::drawWaveMain() {
     }
     if (loopMode) {
       cv.pushClip(wv);
+      for (int k = 0; k < 2; ++k) {
+        if (k ? !showLB : !showLA) continue;
+        const int mx = k ? lxb : lxa;
+        cv.fill(Rect(mx - 1, wv.y, 3, wv.h), 0xFF15202A);
+        cv.fill(Rect(mx, wv.y, 1, wv.h), k ? 0xFFFFB85C : 0xFF50D6FF);
+      }
       for (int k = 0; k < 2; k++) {
-        int mx = k ? lxb : lxa;
+        if (k ? !showLB : !showLA) continue;
         bool hot = k ? (drag == DRAG_LOOPE || nearLB) : (drag == DRAG_LOOPS || nearLA);
-        u32 lc = hot ? 0xFF9FE0FF : 0xFF4FA8D8;
-        for (int y = wv.y; y < wv.b(); y += 4) cv.fill(Rect(mx, y, 1, 2), lc);   // dashed: the loop
-        cv.tri(mx - 5.f, (float)wv.b(), mx + 5.f, (float)wv.b(), (float)mx, wv.b() - 8.f, lc);
+        const u32 lc = k ? 0xFFFFB85C : 0xFF50D6FF;
+        const u32 outline = 0xFF15202A;
+        const Rect grip = k ? loopB : loopA;
+        cv.rrect(grip, 3, outline);
+        cv.rrect(grip.inset(1), 2, hot ? lc : MixColor(outline, lc, .72f));
+        cv.textBox(FONT_SMALL, grip, k ? "Loop End" : "Loop Start", hot ? outline : 0xFFFFFFFF, ALIGN_CENTER);
       }
       cv.popClip();
     }
@@ -16237,7 +16637,7 @@ void App::drawModStrip() {
         hint = Str::fmt("%s\n%s%s", srcTipName(i), nt ? "Moves: " : "", nt ? tg : "Moves nothing yet: click it, then drag a knob's ring (or the bar beside a slider or fader)");
       }
       // 9.61 (as modern DAWs): clicking the picked source again ends mod mode (as Src does)
-      if (in.pressed[0]) { modSel = (i == modSel && i != MS_NONE) ? MS_NONE : i; firstFrame = true; }
+      if (in.pressed[0]) { modSel = (i == modSel && i != MS_NONE) ? MS_NONE : i; percSource = -1; firstFrame = true; }
       if (in.pressed[1]) {   // the classic menu: Unipolar, remove this source's / all modulation (+ Rename for the macros)
         static char uni[16];
         snprintf(uni, sizeof uni, "%sUnipolar", e.srcBipolar(i) ? "" : "\x02");
@@ -19058,9 +19458,10 @@ void App::scrollMixer(int& scroll, int range, float distance) {
   }
 }
 
-void App::drawFxView(const Strip& st) {
+void App::drawFxView(const Strip& st, const Rect* quick) {
   // 9.25: shorter when it sits above the mixer (9.75: else down to the strips' bottom, as designed)
-  const int FXB = fxBot ? fxBot : Col.hstyle ? MX_B + 16 : MX_B;   // (9.80: down to the page's foot wherever the divider is, as designed)
+  const int FXB = quick ? quick->b() : fxBot ? fxBot : Col.hstyle ? MX_B + 16 : MX_B;   // (9.80: down to the page's foot wherever the divider is, as designed)
+  const int fxRight = quick ? quick->r() : RR;
   FxChain& ch = *stripFx(st);
   // 10.19 (as designed): of the effects only the devices' own knobs can be learned - not the chain's controls, a
   //   slot's Input / Mix / Output / Active, its preset arrows or the empty slots' +
@@ -19069,12 +19470,12 @@ void App::drawFxView(const Strip& st) {
   int ep = AtomicLoad(&p->E().epoch);
   double sr = p->sr;
   // (9.75: the page's own left edge, as the strips', as designed - the page's left edge when they sit above the strips)
-  int x0 = fxBot && Col.hstyle ? RX : RX + MX_LEFT + (Col.hstyle ? 0 : 2);
+  int x0 = quick ? quick->x : fxBot && Col.hstyle ? RX : RX + MX_LEFT + (Col.hstyle ? 0 : 2);
   // 9.50 (as designed): the chain controls are a narrow column at the left (power, chain menu, < >, Mix, and where these
   // effects are); the slots start at the top, with a scroll bar under them
   // 9.75 (measured): the device headers and the chain buttons are 20 px tall, 4 px under the page's top; the
   // column is 28 px wide
-  const int PT = MX_Y - (Col.hstyle ? 2 : 0), SY = PT + 4, CW = 28;   // PT: the page's top (the strips' headers sit 2 px under it)
+  const int PT = quick ? quick->y : MX_Y - (Col.hstyle ? 2 : 0), SY = PT + 4, CW = 28;   // PT: the page's top (the strips' headers sit 2 px under it)
   cv.fill(Rect(x0, PT, CW, FXB - PT), Col.panel);
   if (Col.hstyle) cv.fill(Rect(x0, PT, 1, FXB - PT), StyleFixed(MixColor(Col.panel, 0xFF000000, 0.08f), 0xFFDAE0E4));   // (9.75: its left edge, as designed)
   u32 cid = HashId("fxchain", st.kind * 1000 + st.a * 10 + st.b);
@@ -19172,17 +19573,17 @@ void App::drawFxView(const Strip& st) {
       if (st.kind == MIXK_LAYER) sprintf(ln[nl++], "L %d", st.b + 1);
     }
     // (9.80, as designed: the caption font, a little lower - halfway down the room as the divider moves)
-    int top = MX_Y + 130, bot = FXB - 8, y = (top + bot) / 2 - nl * 12 / 2 + (Col.hstyle ? kFxLblDy : 0);
+    int top = (quick ? PT : MX_Y) + 130, bot = FXB - 8, y = (top + bot) / 2 - nl * 12 / 2 + (Col.hstyle ? kFxLblDy : 0);
     if (Col.hstyle || bot - top >= nl * 12)   // (9.80: always, cut off by a short page, as designed)
       for (int i = 0; i < nl; i++) cv.textBox(Col.hstyle ? FONT_CAP : FONT_SMALL, Rect(x0 + 4, y + i * 12, CW, 12), ln[i], Col.hstyle ? Col.caption : Col.text);
   }
   // ---- the slots
-  int sx0 = x0 + CW - (Col.hstyle ? 5 : 0), viewW = RR - sx0;   // (9.75: the slots start 5 px inside the column, as designed)
+  int sx0 = x0 + CW - (Col.hstyle ? 5 : 0), viewW = fxRight - sx0;   // (9.75: the slots start 5 px inside the column, as designed)
   int total = 0;
-  const bool above = fxBot != 0;
+  const bool above = quick || fxBot != 0;
   const int kFxEmptyW = 45;   // 9.81 (as designed): an empty slot is 45 px with its "+" and no words, above the strips too
   for (int k = 0; k < FxChain::kSlots; k++) total += FxSlotW(ch, k, above);
-  int& scroll = fxScroll[rightTab & 3];   // (11.16: its own - shared with the strips, the effects above them reset their scroll)
+  int& scroll = quick ? quickFxScroll : fxScroll[rightTab & 3];   // (11.16: its own - shared with the strips, the effects above them reset their scroll)
   viewW -= 10;   // 9.50 (as designed): a scroll bar at the right and one under the slots
   if (fxReveal >= 0 && fxRevealChain == &ch) {   // an effect just added: brought into view with the + after it
     int a0 = 0;
@@ -19198,7 +19599,7 @@ void App::drawFxView(const Strip& st) {
   //   longer paint over the column's right side (the buttons' last pixel, the Mix knob's edge)
   const int clipX = x0 + CW;
   Rect area(clipX, PT, sx0 + viewW - clipX, FXB - PT - 9);
-  cv.fill(Rect(clipX, PT, RR - clipX, FXB - PT), Col.panel);
+  cv.fill(Rect(clipX, PT, fxRight - clipX, FXB - PT), Col.panel);
   const bool wheelInArea = ui.mouseIn(area);
   const float wheel = in.wheel;
   const bool horizontal = wheelInArea && in.hwheel != 0 && fabsf(in.hwheel) >= fabsf(wheel);
@@ -19226,7 +19627,7 @@ void App::drawFxView(const Strip& st) {
       else if (total > viewW) scroll = Clamp((int)lroundf(ui.dragV0 + (in.mx - ui.dragY0) * (total - viewW) / (float)Max(1, tr.w - tw)), 0, total - viewW);
     }
     {   // (the slots always fit their height; 9.75: 6 px, light grey with a darker edge and cut corners, as designed)
-      Rect vb(RR - 8, PT + 6, 6, FXB - PT - 17);
+      Rect vb(fxRight - 8, PT + 6, 6, FXB - PT - 17);
       const u32 vEdge = StyleFixed(0xFF6E6E6E, 0xFF8E8E8E), vFill = StyleFixed(0xFF8A8A8A, 0xFFC8C8C8);
       cv.fill(Rect(vb.x + 1, vb.y, vb.w - 2, vb.h), vEdge);
       cv.fill(Rect(vb.x, vb.y + 1, vb.w, vb.h - 2), vEdge);
@@ -19790,6 +20191,33 @@ void App::drawFxView(const Strip& st) {
   // (9.82: the older 4 px scroll bar drawn over the one above is gone - it showed as a second bar at the page's foot)
 }
 
+void App::drawQuickFxPanel(Rect r) {
+  r = r.inset(6, 5);
+  cv.fill(r, Col.panel);
+  cv.frame(r, Col.line);
+  Rect title(r.x + 1, r.y + 1, r.w - 2, 24);
+  cv.fill(title, Col.panel2);
+  const int pad = Clamp(p->selPad, 0, Engine::kPads - 1);
+  const int layer = Clamp(curLayer(), 0, Pad::kLayers - 1);
+  char name[96];
+  if (quickFx == 3) snprintf(name, sizeof name, "Engine %d  /  Effects", p->cur + 1);
+  else if (quickFx == 1) snprintf(name, sizeof name, "Pad %d  /  Layer %d  /  Effects", pad + 1, layer + 1);
+  else snprintf(name, sizeof name, "Pad %d  /  Effects", pad + 1);
+  cv.textBox(FONT_BOLD, Rect(title.x + 8, title.y, title.w - 38, title.h), name, Col.text);
+  if (btn(HashId("sound.quickfx.close"), Rect(title.r() - 24, title.y + 3, 20, 18), "X", false, true, "Close effects")) {
+    quickFx = 0;
+    fxDragSlot = -1;
+    fxDragging = false;
+    return;
+  }
+  Strip st;
+  st.kind = quickFx == 3 ? MIXK_ENGINE : quickFx == 1 ? MIXK_LAYER : MIXK_PAD;
+  st.a = quickFx == 3 ? p->cur : pad;
+  st.b = layer;
+  Rect chain(r.x + 2, title.b() + 2, r.w - 4, r.b() - title.b() - 4);
+  drawFxView(st, &chain);
+}
+
 // 9.25: a mixer channel edit copied to the other selected channels (Pad Mixer: the pad fields of the selected pads, or every pad
 // with ALT / the Pad button; Layer Mixer: the selected layers, every layer with CTRL, the same layers on every pad with ALT)
 // 9.29: anything muted / soloed in an engine (the engine, its pads, their layers)
@@ -19897,17 +20325,14 @@ void App::drawMixer() {
   int fxAbove = view < 2 && fxRoom ? kFxAboveH : 0;   // 9.31: the Global Mixer too
   // left column: Mix / Sends / Effects (9.50: beside the strips, under the effects when they show above)
   static const char* views[] = {"Mix", "Sends", "Effects", "Sources"};
-  for (int v = 0; v < (page == 1 ? 4 : 3); v++) {
+  for (int v = 0; v < 3; v++) {
     Rect r(RX + 4, MX_Y + 2 + v * 22, 44, 18);
     if (Col.hstyle) r = Rect(317, 87 + fxAbove + v * 22, 45, 20);
     refLearn(views[v], page == 1 ? "Layer Mixer" : page == 2 ? "Pad Mixer" : "Global Mixer", MAPTYPE_TRIGGER);   // 9.79: as designed
     bool en = !(fxAbove && v == 2);   // 11.16 (as designed): Effects greyed while the effects show above the strips
     if (btn(HashId("mxview", page * 4 + v), r, views[v], view == v, en, nullptr, v == 3 ? FONT_CAP : FONT_SMALL) && en) view = v;
   }
-  if (page == 1 && view == 3) {
-    drawSoundMix(Rect(RX + MX_LEFT, MX_Y, RR - RX - MX_LEFT, MX_B - MX_Y), true);
-    return;
-  }
+  if (page == 1 && view == 3) view = 0;
   if (fxAbove && view == 2) view = 0;   // (9.80: see above)
   // the channels of this page
   Strip strips[80];
@@ -20062,6 +20487,8 @@ void App::drawRename() {
   const char* what = renameTarget >= 4000 ? "Swing template name"
                      : renameTarget == 3900 ? "Effect preset name"
                      : renameTarget == 3901 ? "Chain preset name"
+                     : renameTarget == kNameProjectChord ? "Project sequence name"
+                     : renameTarget == kNameChordIdeas ? "Chord sequence preset name"
                      : renameTarget == kNameSynthPreset ? "Synth preset name"
                      : renameTarget >= 3700  ? "Name of the saved search"
                      : renameTarget >= 3500 ? "Favourite name"
@@ -20148,6 +20575,18 @@ void App::drawRename() {
       p->setStatus(Str::fmt("Saved the search %s (Searches, in the sidebar)", d.name.c()).c());
     } else if (t >= 4000 && t - 4000 < settings.swingTpls.n) {   // 10.68: one of your own swing templates
       renameSwingTemplate(t - 4000, renameBuf.c());
+    } else if (t == kNameProjectChord) {
+      if (chordSlotRename >= 0 && chordSlotRename < kProjectChordSlots && !renameBuf.empty()) {
+        auto& slot = p->chordSlots[chordSlotRename];
+        if (slot.name[0]) {
+          snprintf(slot.name, sizeof slot.name, "%s", renameBuf.c());
+          for (char* q = slot.name; *q; ++q) if (*q == '|') *q = '_';
+          p->setStatus("Project sequence renamed");
+        }
+      }
+      chordSlotRename = -1;
+    } else if (t == kNameChordIdeas) {
+      if (!renameBuf.empty()) saveChordIdeasPreset(renameBuf.c());
     } else if (t == kNameSynthPreset) {
       if (!renameBuf.empty()) saveSynthPreset(renameBuf.c());
     } else if (t == 3900 || t == 3901) {   // 9.29: an effect / chain preset
@@ -22831,6 +23270,181 @@ bool App::openSynthKit(const char* path) {
   return ok;
 }
 
+bool App::openTremorFile(const char* path) {
+  const int kind = TremorFileKind(path);
+  if (!kind) return false;
+  Vec<u8> data;
+  long long size = 0;
+  if (!ReadFileHead(path, data, 8 * 1024 * 1024, &size) || size <= 0 || size != data.n) {
+    p->setStatus("Could not read the Tremor file"); return false;
+  }
+  data.push(0);
+  TremorSounds sounds;
+  if (!ReadTremorSounds((const char*)data.d, sounds) ||
+      (kind == 1 && sounds.count != 1) || (kind != 1 && sounds.count != 8)) {
+    p->setStatus("Could not read the expected Tremor sounds"); return false;
+  }
+  int engines[8], pads[8];
+  if (kind == 1) {
+    engines[0] = p->cur; pads[0] = p->selPad;
+  } else {
+    bool used[Engine::kPads] = {};
+    for (int i = 0; i < 8; ++i) {
+      engines[i] = p->cur;
+      const int t = TypeFromName(sounds.voice[i].name);
+      int dest = t == ST_KICK || t == ST_808 ? 0 : t == ST_SNARE ? 1 :
+                 t == ST_HAT_CLOSED ? 2 : t == ST_HAT_OPEN ? 3 :
+                 t == ST_TOM ? (ContainsNoCase(sounds.voice[i].name, "low") ? 4 : 5) :
+                 t == ST_RIDE ? 6 : t == ST_CRASH || t == ST_CYMBAL ? 7 : t == ST_SHAKER ? 8 : -1;
+      pads[i] = dest >= 0 && !used[dest] ? dest : -1;
+      if (pads[i] >= 0) used[pads[i]] = true;
+    }
+    for (int i = 0; i < 8; ++i) if (pads[i] < 0) {
+      for (int k = 0; k < Engine::kPads; ++k) if (!used[k]) { pads[i] = k; used[k] = true; break; }
+    }
+  }
+  for (int i = 0; i < sounds.count; ++i)
+    if (p->engs[engines[i]].pads[pads[i]].p.dlock) {
+      p->setStatus("Tremor import cancelled: a destination pad is locked"); return false;
+    }
+
+  // Prepare the pattern bank before changing any sounds. The snapshot also
+  // lets us retain unrelated pad tracks and melodic notes in this engine.
+  Sequencer* previous = nullptr;
+  Str patternText;
+  bool present[Sequencer::kPatterns] = {};
+  int importedCurrent = 0, quantized = 0, clipped = 0;
+  if (kind == 3 && settings.tremorPatterns) {
+    previous = new Sequencer;
+    if (!previous) { p->setStatus("Not enough memory to import patterns"); return false; }
+    {
+      Plugin::AudioPause pause(p);
+      for (int n = 0; n < Sequencer::kPatterns; ++n) previous->pats[n] = p->seqs[p->cur].pats[n];
+    }
+    if (!ReadTremorPatternBank((const char*)data.d, pads, *previous, patternText, present,
+                               importedCurrent, quantized, clipped)) {
+      delete previous; p->setStatus("No compatible Tremor patterns found"); return false;
+    }
+  }
+
+  // Allocate effect processors on the editor thread before suspending rendering.
+  FxDsp* prepared[8][FxChain::kSlots] = {};
+  if (settings.tremorFx) for (int i = 0; i < sounds.count; ++i)
+    for (int k = 0; k < sounds.voice[i].nFx; ++k)
+      if (sounds.voice[i].fx[k].type) prepared[i][k] = FxCreate(sounds.voice[i].fx[k].type, p->sr);
+  FxDsp* masterPrepared[FxChain::kSlots] = {};
+  const bool replaceMaster = kind != 1 && settings.tremorMasterFx && sounds.hasMaster;
+  if (replaceMaster) for (int k = 0; k < sounds.master.nFx; ++k)
+    if (sounds.master.fx[k].type) masterPrepared[k] = FxCreate(sounds.master.fx[k].type, p->sr);
+  int skipped = sounds.skippedFx;
+  {
+    Plugin::AudioPause pause(p);
+    auto installChain = [&](Engine& eng, FxChain& chain, const TremorVoice& v,
+                            FxDsp** dsp, XRoute* routes, int scope, int padIndex) {
+      const int epoch = AtomicLoad(&eng.epoch);
+      for (int r = 0; r < kXRoutes; ++r) {
+        XRoute& route = routes[r];
+        if (route.kind == scope && (scope != XK_PAD || route.a == padIndex) && route.par >= XP_FX0) route = {};
+      }
+      chain.power = v.fxActive; chain.mix = v.fxMix; chain.preset = -1;
+      for (int k = 0; k < FxChain::kSlots; ++k) {
+        FxSlot& slot = chain.s[k];
+        FxDsp* old = slot.dsp;
+        AtomicStore(&slot.dsp, (FxDsp*)nullptr);
+        const TremorFx& src = v.fx[k];
+        slot.type = dsp[k] ? src.type : FX_NONE;
+        slot.setDefaults(); slot.preset = -1;
+        if (slot.type != FX_NONE) {
+          const FxDef& def = FxInfo(slot.type);
+          slot.active = src.active; slot.mix = src.mix; slot.level = src.level; slot.trim = 1;
+          for (int n = 0; n < def.nParams; ++n) slot.p[n] = src.has[n] ? src.p[n] : def.p[n].def;
+          for (int n = 0; n < src.nRoutes; ++n) {
+            int free = -1;
+            for (int r = 0; r < kXRoutes; ++r) if (!routes[r].kind) { free = r; break; }
+            if (free < 0) { ++skipped; continue; }
+            const auto& route = src.routes[n];
+            routes[free] = {(signed char)route.src, (signed char)scope, (u8)padIndex, 0,
+                            (short)(XP_FX0 + k * kXFxPars + route.param), 0, route.depth};
+          }
+        } else if (src.type) ++skipped;
+        AtomicStore(&slot.dsp, dsp[k]);
+        eng.fxGy.add(old, epoch);
+      }
+    };
+    for (int i = 0; i < sounds.count; ++i) {
+      Engine& eng = p->engs[engines[i]];
+      Pad& pad = eng.pads[pads[i]];
+      const TremorVoice& v = sounds.voice[i];
+      pad.percussion = v.patch;
+      snprintf(pad.name, sizeof pad.name, "%s", v.name);
+      if (v.hasMixer) {
+        pad.p.padLevel = v.gain <= .0005f ? kDbOff - 1 : FaderPosToDb(v.gain, 2.f);
+        pad.p.padPan = v.pan * 2 - 1;
+        pad.p.padPitch = (v.pitch - .5f) * 24;
+        pad.p.mute = v.mute; pad.p.solo = v.solo;
+        pad.p.choke = v.chokeGroup ? CHOKE_GLOBAL1 + v.chokeGroup - 1 : v.cutsSelf ? CHOKE_SELF : CHOKE_NONE;
+      }
+      if (!settings.tremorFx) continue;
+      installChain(eng, pad.pfx, v, prepared[i], eng.xr, XK_PAD, pads[i]);
+    }
+    if (sounds.hasGlobalLfo && kind == 3) {
+      AtomicStore(&p->engs[p->cur].percussionGlfo.imported, 1);
+      for (int l = 0; l < 2; ++l)
+        for (int j = 0; j < 4; ++j) p->engs[p->cur].percussionGlfo.set(l, j, sounds.globalLfo[l][j]);
+    }
+    // MasterChannel is shared by the kit. Never apply this gain to each pad
+    // or to the engine as well. Respect the user's master import opt-out.
+    if (kind != 1 && settings.tremorMasterFx && sounds.master.hasMixer) {
+      p->setParam(PARAM_MASTER, sounds.master.gain);
+      p->mix.master.pan = 2 * sounds.master.pan - 1;
+    }
+    if (replaceMaster)
+      installChain(p->engs[0], p->mix.master.fx, sounds.master, masterPrepared, p->gxr, XK_MASTER, 0);
+    if (previous && p->loadPart(Plugin::PART_PATBANK, p->cur, 0, patternText.c())) {
+      bool mapped[Pattern::kRows] = {};
+      for (int i = 0; i < 8; ++i) mapped[pads[i]] = true;
+      for (int n = 0; n < Sequencer::kPatterns; ++n) {
+        const Pattern& old = previous->pats[n];
+        Pattern& dest = p->seqs[p->cur].pats[n];
+        if (!present[n] || old.locked) { dest = old; continue; }
+        bool keepGrid = old.melody.count != 0;
+        for (int r = 0; r < Pattern::kRows; ++r) if (!mapped[r]) {
+          keepGrid |= !old.rowEmpty(r);
+          dest.copyRowFrom(old, r);
+          if (r < 32) {
+            const u32 bit = 1u << r;
+            dest.muteLo = (dest.muteLo & ~bit) | (old.muteLo & bit);
+            dest.soloLo = (dest.soloLo & ~bit) | (old.soloLo & bit);
+          } else {
+            const u32 bit = 1u << (r - 32);
+            dest.muteHi = (dest.muteHi & ~bit) | (old.muteHi & bit);
+            dest.soloHi = (dest.soloHi & ~bit) | (old.soloHi & bit);
+          }
+        }
+        dest.melody = old.melody;
+        if (keepGrid) {
+          dest.length = old.length; dest.res = old.res; dest.gated = old.gated;
+          dest.restart = old.restart; dest.remix = old.remix;
+          memcpy(dest.name, old.name, sizeof dest.name);
+        }
+      }
+      p->seqs[p->cur].current = importedCurrent;
+      p->seqs[p->cur].editorView = 0;
+      p->publishMelodies();
+    }
+    AtomicAdd(&gFxGen, 1);
+  }
+  const bool importedPatterns = previous != nullptr;
+  delete previous;
+  settings.addRecent(path);
+  p->setStatus(Str::fmt("Loaded %d Tremor sound%s%s%s%s", sounds.count, sounds.count == 1 ? "" : "s",
+                       importedPatterns ? " and patterns" : "",
+                       quantized || clipped ? " (some timing rounded or clipped)" : "",
+                       skipped ? " (some FX routes unavailable)" : "").c());
+  firstFrame = true;
+  return true;
+}
+
 bool App::openMidiFile(const char* path, int rowBase) {
   Vec<u8> buf;
   if (!ReadWholeFile(path, buf)) { p->setStatus(Str::fmt("Can't read %s", PathFileName(path)).c()); return false; }
@@ -22895,6 +23509,12 @@ void App::presetAskResult() {
 static bool ReadHeistText(const char* path, Str& out, Str* note) {
   Vec<u8> buf;
   if (!ReadWholeFile(path, buf)) return false;
+  if (IsBatteryKit(path)) {
+    Str detail;
+    bool ok = ConvertBatteryKit(buf.d, (size_t)buf.n, path, out, detail);
+    if (note) *note = detail;
+    return ok;
+  }
   buf.push(0);
   int kind = HeistFileKind(path);
   if (ForeignFileKind(path)) return ConvertForeignText((const char*)buf.d, path, kind, &out, note);
@@ -23903,6 +24523,9 @@ void App::mapRowMenuResult() {
 // 10.37: the same rules as the window's own keys (keyRoute): true = Heist keeps it, false = the host gets it too
 int App::keyRoute(int k) const {
   if (typingNow()) return KEYS_HEIST;
+  // Space belongs to the host transport unless the user explicitly enables
+  // Heist's extended keyboard controls.
+  if (k == KEY_SPACE && !(settings.keyControls && settings.extKeys)) return KEYS_HOST;
   if (melodyView && melodyFocus && rightTab == 0 && !sl.open && panel == PANEL_NONE &&
       (k == KEY_UP || k == KEY_DOWN || k == KEY_LEFT || k == KEY_RIGHT || k == KEY_BACKSPACE ||
        k == KEY_DELETE || k == KEY_SELALL || k == KEY_COPY || k == KEY_CUT || k == KEY_PASTE))

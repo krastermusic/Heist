@@ -48,7 +48,7 @@ static double difference(const Samples& a, const Samples& b) {
   for (size_t i = 0; i < a.size(); ++i) sum += (a[i] - b[i]) * (a[i] - b[i]);
   return sum;
 }
-static Samples render(const PercPatch& p, int sr, int count, int block, Samples* right = nullptr) {
+static Samples render(const PercPatch& p, int sr, int count, int block, Samples* right = nullptr, float transpose = 0) {
   Samples l(count);
   if (right) right->resize(count);
   PercVoice v;
@@ -57,7 +57,7 @@ static Samples render(const PercPatch& p, int sr, int count, int block, Samples*
   for (int k = 0; k < count; k += block)
     for (int i = k; i < Min(count, k + block); ++i) {
       float r;
-      v.render(p, 0, 122, macros, l[i], r);
+      v.render(p, transpose, 122, macros, l[i], r);
       assert(std::isfinite(l[i]) && std::isfinite(r) && fabsf(l[i]) < 32 && fabsf(r) < 32);
       if (right) (*right)[i] = r;
     }
@@ -78,14 +78,20 @@ static PercPatch steady() {
 static void checkSpectrum() {
   float r[8], w[8], d[8];
   PercSpectrum(PS_MEMBRANE, .5f, 0, .5f, .6f, r, w, d);
-  assert(fabsf(r[1] - 1.593341f) < 1e-6f && fabsf(r[7] - 3.500147f) < 1e-6f);
+  assert(fabsf(r[1] - 1.59f) < 1e-6f && fabsf(r[7] - 3.50f) < 1e-6f);
   assert(w[3] > .49f && w[4] > .49f && w[1] < .001f);
   assert(d[0] > d[1] && d[1] > d[2] && d[2] > d[3] && d[3] == d[4]);
   PercSpectrum(PS_CLUSTER, 0, 1, 1, 0, r, w, d);
-  assert(fabsf(r[1] - exp2f(.25f)) < 1e-6f && fabsf(r[7] - exp2f(1.75f)) < 1e-6f);
+  assert(fabsf(r[1] - exp2f(3.f / 12)) < 1e-6f); // Reserved Cluster uses Harmonic
   for (int i = 0; i < 8; ++i) assert(w[i] == .125f && d[i] == 0);
   PercSpectrum(PS_OVERTONES, 0, .5f, .5f, 1, r, w, d);
-  for (int i = 0; i < 8; ++i) assert(fabsf(r[i] - i - 1) < 5e-5f);
+  const float semitones[8] = {0, 3, -3, 6, -6, 9, -9, 12};
+  for (int i = 0; i < 8; ++i) assert(fabsf(r[i] - exp2f(.5f * semitones[i] / 12)) < 5e-5f);
+  PercSpectrum(PS_MEMBRANE, .5f, 1, 1, 1, r, w, d);
+  assert(fabsf(r[7] - 6.f) < 1e-5f);
+  for (int i = 0; i < 8; ++i) assert(fabsf(w[i] - .125f) < 1e-6f);
+  PercSpectrum(PS_OVERTONES, 0, 1, 1, 0, r, w, d);
+  for (int i = 0; i < 8; ++i) assert(fabsf(r[i] - exp2f(semitones[i] / 12)) < 5e-5f);
   PercSpectrum(PS_OVERTONES, 0, .5f, 0, 1, r, w, d);
   for (float ratio : r) assert(ratio == 1);
   assert(PercEnvelope(.005f, .01f, .01f, .01f, 0) == .5f);
@@ -121,12 +127,11 @@ static void checkRate(int sr) {
   p = steady();
   p.set(PS_SHAPE, 0);
   const int bin = 2401;
-  p.set(PS_PITCH, 60);
-  p.set(PS_PART_PITCH, float(12 * log2((double)bin * sr / (win * fundamental)) - 60));
+  const float transpose = float(12 * log2((double)bin * sr / (win * fundamental)));
   p.set(PS_QUALITY, 1);
-  const auto saw1 = spectrum(render(p, sr, count, 19), 2000, win);
+  const auto saw1 = spectrum(render(p, sr, count, 19, nullptr, transpose), 2000, win);
   p.set(PS_QUALITY, 3);
-  const auto saw4 = spectrum(render(p, sr, count, 129), 2000, win);
+  const auto saw4 = spectrum(render(p, sr, count, 129, nullptr, transpose), 2000, win);
   const int alias = win - 2 * bin;
   fprintf(stderr, "%d alias relative powers %.6g %.6g\n", sr, saw1[alias] / saw1[bin], saw4[alias] / saw4[bin]);
   assert(saw4[alias] / saw4[bin] < .1 * (saw1[alias] / saw1[bin]));
@@ -189,6 +194,12 @@ static void checkRate(int sr) {
   assert(PercDrive(PS_CLIP, 7) == 1 && PercDrive(PS_CLIP, -7) == -1);
   for (int i = 0; i < kPercPresetCount; ++i) {
     PercPreset(p, i);
+    assert(p.get(PS_FAST_D) >= .0002f && p.get(PS_FAST_D) <= .5f);
+    assert(p.get(PS_SLOW_D) >= .002f && p.get(PS_SLOW_D) <= 5.f);
+    if (i == 0) {
+      assert(fabsf(p.get(PS_FAST_D) - p.get(PS_AMP_D) * .16f) < .00001f);
+      assert(fabsf(p.get(PS_SLOW_D) - p.get(PS_AMP_D) * .70f) < .00001f);
+    }
     const auto audio = render(p, sr, sr / 5, 227);
     double energy = 0;
     for (float v : audio) energy += v * v;
@@ -197,6 +208,38 @@ static void checkRate(int sr) {
   printf("Percussion DSP at %d Hz passed\n", sr);
 }
 int main() {
+  {
+    PercGlobalLfo global;
+    global.set(0, 0, 2);
+    global.advance(12000, 48000, 120);
+    assert(fabsf(global.output(0)) < .0001f);
+    global.set(0, 2, .25f);
+    assert(fabsf(global.output(0) + 1) < .0001f);
+    PercPatch p;
+    p.setRoute(kPercGlfo1, PS_CUTOFF, .5f);
+    PercTransModInputs shared;
+    shared.glfo[0] = global.output(0);
+    PercVoice v;
+    float macros[4] = {}, lfo[2] = {}, amounts[PS_COUNT] = {};
+    v.modulation(p, macros, &shared, lfo, amounts);
+    assert(fabsf(amounts[PS_CUTOFF] + .5f) < .0001f);
+    PercPatch restored;
+    const Str saved = PercSaveSynthPreset(p);
+    assert(PercLoadSynthPreset(saved.c(), restored));
+    assert(fabsf(restored.depth(kPercGlfo1, PS_CUTOFF) - .5f) < .0001f);
+  }
+  {
+    // Fractional shape values must change the waveform continuously.
+    const float a = PercLfoShape(.19f, 0), b = PercLfoShape(.19f, 1);
+    assert(fabsf(PercLfoShape(.19f, .5f) - (a + b) * .5f) < 1e-5f);
+    for (int i = 0; i < 5; ++i)
+      for (int j = 0; j < 100; ++j) assert(isfinite(PercLfoShape(j / 100.f, i)));
+    PercPatch p = steady();
+    p.set(PS_CLOUD, 0); p.set(PS_NOISE, 1); p.set(PS_NOISE_BW, .25f);
+    const auto plain = render(p, 48000, 4800, 64);
+    p.set(PS_NOISE_PEAK, .8f);
+    assert(difference(plain, render(p, 48000, 4800, 64)) > .01);
+  }
   {
     const char* cats[] = {"Kicks", "Snares", "Hats", "Toms", "Cymbals", "Shakers", "Claps and percussion", "Bass and textures"};
     const int expected[] = {41, 38, 38, 37, 39, 36, 35, 32};
@@ -209,6 +252,18 @@ int main() {
       for (int j = 0; j < i; ++j) assert(strcmp(kPercPresets[i], kPercPresets[j]));
   }
   checkSpectrum();
+  {
+    // Imported Tremor voices use the reference tuning. Native voices retain
+    // their original concert-pitch mapping.
+    PercPatch p = steady();
+    p.set(PS_CLOUD, 1);
+    p.set(PS_SHAPE, 1);
+    const auto native = spectrum(render(p, 48000, 16384, 64), 1000, 8192);
+    p.set(PS_TREMOR_FADERS, 1);
+    const auto imported = spectrum(render(p, 48000, 16384, 64), 1000, 8192);
+    const double ratio = double(strongest(imported, 10, 160)) / strongest(native, 10, 160);
+    assert(fabs(ratio - 1) < .04);
+  }
   {
     PercPatch patch;
     patch.setRoute(kPercTransMod + MS_MACRO1, PS_CUTOFF, .5f);

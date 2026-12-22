@@ -19,6 +19,38 @@ struct MacEditor;
 @end
 
 static NSString* NSStr(const char* s) { return s ? ([NSString stringWithUTF8String:s] ?: @"") : @""; }
+// AppKit's modal loop can leave a plug-in host's floating editor as a stale
+// key window. Restore the window that owned the keyboard before the dialog.
+class DialogFocus {
+  NSWindow* key = [NSApp.keyWindow retain];
+  NSWindow* main = [NSApp.mainWindow retain];
+  NSResponder* responder = [key.firstResponder retain];
+  NSWindow* dialog;
+public:
+  explicit DialogFocus(NSWindow* w) : dialog(w) {}
+  ~DialogFocus() {
+    [dialog orderOut:nil];
+    NSWindow* current = NSApp.keyWindow;
+    if (NSApp.isActive && key && key != dialog && key.isVisible && key.canBecomeKeyWindow &&
+        (!current || current == dialog || current == key || current == main)) {
+      if (current != key) [key makeKeyWindow];
+      if (key.firstResponder != responder && responder &&
+          (![responder isKindOfClass:NSView.class] || [(NSView*)responder window] == key))
+        [key makeFirstResponder:responder];
+    }
+    [responder release];
+    [main release];
+    [key release];
+  }
+};
+static NSModalResponse RunFilePanel(NSSavePanel* panel) {
+  DialogFocus focus(panel);
+  return [panel runModal];
+}
+static NSModalResponse RunAlert(NSAlert* alert) {
+  DialogFocus focus(alert.window);
+  return [alert runModal];
+}
 static bool Pick(void*, bool save, const char* what, const char* ext, const char* dir, const char* name, Str* out) {
   NSSavePanel* panel = save ? [NSSavePanel savePanel] : [NSOpenPanel openPanel];
   panel.title = NSStr(what);
@@ -28,7 +60,7 @@ static bool Pick(void*, bool save, const char* what, const char* ext, const char
     panel.allowsOtherFileTypes = !save;
   }
   if (save && name && *name) panel.nameFieldStringValue = NSStr(name);
-  if ([panel runModal] != NSModalResponseOK) return false;
+  if (RunFilePanel(panel) != NSModalResponseOK) return false;
   *out = panel.URL.fileSystemRepresentation;
   return true;
 }
@@ -38,7 +70,7 @@ static bool FolderPick(void*, const char* title, const char* start, Str* out) {
   p.canChooseFiles = NO;
   p.canChooseDirectories = YES;
   if (start && *start) p.directoryURL = [NSURL fileURLWithPath:NSStr(start) isDirectory:YES];
-  if ([p runModal] != NSModalResponseOK) return false;
+  if (RunFilePanel(p) != NSModalResponseOK) return false;
   *out = p.URL.fileSystemRepresentation;
   return true;
 }
@@ -48,7 +80,7 @@ static bool Ask(const char* title, const char* text, NSString* yes, NSString* no
   a.informativeText = NSStr(text);
   [a addButtonWithTitle:yes];
   [a addButtonWithTitle:no];
-  return [a runModal] == NSAlertFirstButtonReturn;
+  return RunAlert(a) == NSAlertFirstButtonReturn;
 }
 static bool YesNo(void*, const char* t, const char* s) { return Ask(t, s, @"Yes", @"No"); }
 static bool OkCancel(void*, const char* t, const char* s) { return Ask(t, s, @"OK", @"Cancel"); }
@@ -240,6 +272,12 @@ struct MacEditor : Editor {
       resized = true;
     }
     bool changed = app->frame();
+    // Keep the host's responder for transport and shortcuts. Only claim the
+    // keyboard while a Heist text field actually needs it.
+    if (app->typingNow() && view.window.isKeyWindow && view.window.firstResponder != view)
+      [view.window makeFirstResponder:view];
+    else if (view.window.firstResponder == view && !app->typingNow())
+      [view.window makeFirstResponder:nil];
     if (shownCursor != app->cursor) {
       shownCursor = app->cursor;
       if (view.window.isKeyWindow && NSPointInRect([view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil], view.visibleRect))
@@ -353,7 +391,7 @@ struct MacEditor : Editor {
   return YES;
 }
 - (BOOL)acceptsFirstResponder {
-  return YES;
+  return self.owner && self.owner->app->typingNow();
 }
 - (BOOL)acceptsFirstMouse:(NSEvent*)e {
   return YES;
@@ -393,7 +431,6 @@ struct MacEditor : Editor {
   CGColorSpaceRelease(cs);
 }
 - (void)mouseDown:(NSEvent*)e {
-  [self.window makeFirstResponder:self];
   self.controlClick = (e.modifierFlags & NSEventModifierFlagControl) != 0;
   if (self.owner) self.owner->mouse(e, self.controlClick ? 1 : 0, 1);
 }
@@ -458,7 +495,7 @@ struct MacEditor : Editor {
 - (BOOL)handlePatternShortcut:(NSEvent*)ev {
   auto* e = self.owner;
   auto mods = ev.modifierFlags;
-  if (!e || e->rendering || self.window.firstResponder != self || !(mods & NSEventModifierFlagCommand) ||
+  if (!e || e->rendering || (self.window.firstResponder != self && !self.window.isKeyWindow) || !(mods & NSEventModifierFlagCommand) ||
       (mods & (NSEventModifierFlagOption | NSEventModifierFlagControl))) return NO;
   NSString* chars = ev.charactersIgnoringModifiers.lowercaseString;
   if (chars.length != 1) return NO;
@@ -490,6 +527,11 @@ struct MacEditor : Editor {
   }
   NSString* chars = ev.characters;
   int ch = chars.length ? [chars characterAtIndex:0] : 0;
+  if (ch == ' ' && e->app->keyRoute(KEY_SPACE) == App::KEYS_HOST) {
+    // Let the host's responder chain see transport keys immediately.
+    [super keyDown:ev];
+    return;
+  }
   int vk = 0;
   switch (ch) {
     case NSUpArrowFunctionKey:
@@ -576,11 +618,11 @@ static constexpr CGFloat kDiagnosticBarHeight = 32;
   panel.title = @"Save Heist AU diagnostic report";
   panel.nameFieldStringValue = @"Heist-AU-Diagnostics.txt";
   panel.allowedFileTypes = @[@"txt"];
-  if ([panel runModal] != NSModalResponseOK) return;
+  if (RunFilePanel(panel) != NSModalResponseOK) return;
   NSError* error = nil;
   if (![report writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
     NSAlert* alert = [NSAlert alertWithError:error];
-    [alert runModal];
+    RunAlert(alert);
   }
 }
 #endif

@@ -382,6 +382,7 @@ struct Engine {
   Pad pads[kPads];
   Voice voices[kVoices];
   PercVoice percussionVoices[kVoices];
+  PercGlobalLfo percussionGlfo;
   double percussionClock = 0;
   int percussionMonitorPad = -1;
   struct PercMonitor {

@@ -28,6 +28,7 @@ void ListPlaces(Vec<DirEntry>& out, const Vec<Str>& favourites);
 Str ParentFolder(const char* path);   // "" means the Places root
 Str JoinPath(const char* dir, const char* name);
 bool IsAudioFile(const char* name);
+int TremorFileKind(const char* name); // 1 drum, 2 kit, 3 preset
 bool IsMidiFile(const char* name);   // 9.28: .mid / .midi (listed in the Browser, opened as patterns)
 // 9.28: the Browser's file kinds (View menu bits, Type column): 0 folder, 1 audio, 2 preset, 3 engine, 4 kit, 5 pad, 6 pattern,
 // 7 pattern bank, 8 mappings, 9 MIDI
@@ -52,6 +53,11 @@ struct Settings {
   Vec<Str> favourites;
   Vec<Str> favSounds;     // 9.21: sounds marked as favourites (right-click a sound)
   Str lastFolder;
+  Str tremorFolder;  // legacy single root, migrated on load
+  Vec<Str> tremorFolders;
+  Vec<u8> tremorTrees;
+  bool tremorFlat = false;
+  bool tremorFx = true, tremorMasterFx = true, tremorPatterns = false;
   bool autoPreview = true;
   int theme = 1;         // THEME_* (9.38: HEIST Dark by default; 10.81: Midnight; 11.26: HEIST Dark again - THEME_HEIST_DARK - for a first run)
   int uiScale = 0;        // (before 9.18: the zoom; not used any more)

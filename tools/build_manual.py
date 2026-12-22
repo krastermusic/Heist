@@ -3,7 +3,10 @@
 from pathlib import Path
 import re
 from xml.sax.saxutils import escape
+from io import BytesIO
+from PIL import Image, ImageOps
 from reportlab.pdfgen import canvas
+from reportlab.lib.utils import ImageReader
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
@@ -13,6 +16,8 @@ from reportlab.pdfbase.ttfonts import TTFont
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'output/pdf/Heist-User-Manual.pdf'
+version = '11.28.' + re.search(r'#define HEIST_MAC_BUILD (\d+)', (ROOT/'src/plugin.h').read_text()).group(1)
+photo = Image.open(ROOT/'docs/manual-assets/shuttle-photo.png').convert('RGB')
 for name, path in [('Body','tahoma.ttf'), ('BodyBold','tahomabd.ttf'),
                    ('Display','BarlowCondensed-Bold.ttf'), ('DisplayMed','BarlowCondensed-SemiBold.ttf')]:
     pdfmetrics.registerFont(TTFont(name, str(ROOT / 'tools/fonts' / path)))
@@ -33,6 +38,19 @@ def right(x,y,s,font='Body',size=10,c=ink):
     fill(c); cv.setFont(font,size); cv.drawRightString(x,y,s)
 def line(x,y,x2,y2,c=rule,w=1):
     stroke(c); cv.setLineWidth(w); cv.line(x,y,x2,y2)
+def photo_panel(x,y,w,h,strength):
+    # Tint the photograph to the paper palette and fade its edges into the page.
+    size=(int(w*2),int(h*2))
+    src=ImageOps.fit(photo,size,method=Image.Resampling.LANCZOS)
+    tint=ImageOps.colorize(ImageOps.grayscale(src),black=deep,white=paper)
+    base=Image.new('RGB',size,paper)
+    mask=Image.new('L',size)
+    mask.putdata([int(255*strength*min(1,xp/(size[0]*.13),
+                  (size[0]-1-xp)/(size[0]*.10),yp/(size[1]*.13),
+                  (size[1]-1-yp)/(size[1]*.10)))
+                  for yp in range(size[1]) for xp in range(size[0])])
+    img=Image.composite(tint,base,mask)
+    cv.drawImage(ImageReader(img),x,y,w,h)
 def para(s,x,top,width,size=11,leading=16):
     style=ParagraphStyle('p',fontName='Body',fontSize=size,leading=leading,textColor=col(ink),
                          spaceAfter=0,splitLongWords=False)
@@ -51,7 +69,7 @@ def header(n,category):
     right(W-40,H-33,'USER MANUAL  /  '+category, 'BodyBold',8,muted)
     line(40,H-43,W-40,H-43)
     line(40,42,W-40,42)
-    txt(40,26,'HEIST  /  11.28.44','BodyBold',8,muted)
+    txt(40,26,'HEIST  /  '+version,'BodyBold',8,muted)
     right(W-40,26,str(n).zfill(2),'BodyBold',9,wine)
 def pageend(): cv.showPage()
 raw=(ROOT/'docs/manual-source.txt').read_text()
@@ -60,7 +78,7 @@ pages=[]
 for i in range(1,len(parts),4):
     num,cat,title,body=parts[i:i+4]
     pages.append((int(num),cat,title,body.strip().splitlines()))
-assert len(pages)==36
+assert len(pages)==42
 # Each diagram is a reading aid, not a literal screenshot.
 flows={
 1:('SIGNAL PATH',['Sample / Synth','Pad mixer','Engine / output']),
@@ -98,7 +116,13 @@ flows={
 33:('SYNTH DESIGN',['Spectrum','Amplitude','Output']),
 34:('CONTROL SIGNAL',['Modulator','Depth','Destination']),
 35:('RECIPE',['Set base','Add movement','Compare']),
-36:('DELIVERY',['Save','Verify','Export'])}
+36:('DELIVERY',['Save','Verify','Export']),
+37:('PHRASE TOOLS',['Chord / melody','Rhythm','Render / copy']),
+38:('KIT BUILDER',['Library folder','Role matching','Pads 1-9']),
+39:('AFTERSHOCK',['Preset','Shape / motion','Pad sound']),
+40:('REVERB PATH',['Input / predelay','Diffuse / decay','Stereo output']),
+41:('OUTPUT',['Pad / layer','Engine','Master']),
+42:('WORKSPACE',['Skin','Scale / scroll','Sample view'])}
 def sketch(num, x, y, w):
     # Schematic views of the actual editing concepts, drawn at print scale.
     if num == 11:
@@ -159,6 +183,8 @@ def diagram(num):
 def content_page(num,cat,title,rows):
     actual=num+4
     header(actual,cat)
+    if num in (1,11,19,23,27,33,37,40):
+        photo_panel(W-315,H-390,290,252,.075)
     cv.bookmarkPage('topic'+str(num)); cv.addOutlineEntry(title,'topic'+str(num),0,False)
     txt(40,H-77,cat.upper(),'DisplayMed',15,wine)
     txt(40,H-112,title,'Display',34,ink)
@@ -199,7 +225,7 @@ def content_page(num,cat,title,rows):
 
 OUT.parent.mkdir(parents=True,exist_ok=True)
 cv=canvas.Canvas(str(OUT),pagesize=A4,pageCompression=1)
-cv.setTitle('Heist User Manual'); cv.setAuthor('Heist'); cv.setSubject('Heist 11.28.44 user guide')
+cv.setTitle('Heist User Manual'); cv.setAuthor('Heist'); cv.setSubject('Heist '+version+' user guide')
 # Cover
 rect(0,0,W,H,deep)
 rect(28,28,W-56,H-56,paper,12)
@@ -207,16 +233,10 @@ rect(40,H-69,70,7,wine,3)
 txt(40,H-124,'HEIST','Display',80,wine)
 txt(42,H-158,'USER MANUAL','Display',29,ink)
 txt(42,H-183,'Drum sampler  /  sequencer  /  percussion synthesizer','Body',11,muted)
-# Step-grid illustration
-gx,gy,gw,gh=40,250,W-80,350
-rect(gx,gy,gw,gh,dark,10)
-for j in range(12):
-    for i in range(16):
-        xx=gx+12+i*(gw-24)/16; yy=gy+13+j*26
-        active=((i+2*j)%7==0 or (j%4==0 and i%4==0))
-        rect(xx,yy,(gw-24)/16-3,22,wine if active else '#413439',2)
-for i in range(5): knob(80+i*107,195,19)
-txt(42,112,'VERSION 11.28.44','BodyBold',11,wine)
+photo_panel(40,205,W-80,420,.82)
+line(42,184,W-42,184,wine,1.3)
+txt(42,151,'REFERENCE  /  WORKFLOWS  /  SOUND DESIGN','DisplayMed',15,wine)
+txt(42,112,'VERSION '+version,'BodyBold',11,wine)
 txt(42,89,'macOS  /  VST3 · CLAP · AUv2','Body',11,muted)
 pageend()
 # Clickable contents
@@ -225,7 +245,7 @@ for part in range(3):
     txt(40,H-83,'CONTENTS','Display',33,ink)
     txt(40,H-108,f'Guide index  /  {part+1} of 3','Body',10,muted)
     y=H-145
-    subset=pages[part*12:(part+1)*12]
+    subset=pages[part*14:(part+1)*14]
     for num,cat,title,_ in subset:
         rect(40,y-28,32,28,rose,4)
         txt(46,y-18,f'{num+4:02d}','BodyBold',10,wine)

@@ -40,7 +40,7 @@ struct StateWriterMutex {
 #define PLUG_VENDOR "Heist"
 #define HEIST_VER_MAJOR 11
 #define HEIST_VER_MINOR 28
-#define HEIST_MAC_BUILD 76
+#define HEIST_MAC_BUILD 118
 #define HEIST_STRINGIFY_DETAIL(x) #x
 #define HEIST_STRINGIFY(x) HEIST_STRINGIFY_DETAIL(x)
 #define HEIST_BASE_VERSION HEIST_STRINGIFY(HEIST_VER_MAJOR) "." HEIST_STRINGIFY(HEIST_VER_MINOR)
@@ -90,6 +90,7 @@ struct Plugin {
   HostIf* hif = nullptr;                // 10.27: the host, whichever the format
   static const int kEngines = kEngineCount;
   Engine engs[kEngines];     // the classic 8 engines (kits); each has its own pads, patterns and sequencer
+  ProjectChordSlot chordSlots[kProjectChordSlots];
   Sequencer seqs[kEngines];
   int cur = 0;               // engine shown in the editor
   Engine* ce = &engs[0];     // engine / sequencer that save, load and pad loading work on
@@ -322,6 +323,10 @@ struct Plugin {
   int midiSelectedEngine = 0;           // 0: channel assigned, 1: notes from any channel play the selected engine
   struct KeyboardArpRun {
     u8 held[128] = {};
+    u32 order[128] = {}, orderCounter = 0;
+    int bassPitch = -1;
+    int subdivision = 0, divisions = 1;
+    double stepDuration = 0, lastChordAt = -1;
     struct PatternTone {
       double end = 0;
       SeqHit hit = {};
@@ -579,6 +584,10 @@ struct Plugin {
   u32 previewRhythmChord = 0;
   bool previewRhythmInherit = false;
   MelodyRhythm previewRhythm;
+  // Editor-owned temporary chord lane, published through the same bounded
+  // exchange as normal melody edits. The audio thread only reads snapshots.
+  int previewChordEngine = -1, previewChordPattern = -1;
+  Melody previewChordMelody = {};
   void publishMelodies();
   void receiveMelodies();
   // 9.30: the Sampler. The input is copied first (hosts may hand the same buffers in and out)

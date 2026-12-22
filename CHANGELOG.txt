@@ -1,3 +1,158 @@
+11.28.118
+
+- Move slicer pattern variations to the main Pattern grid and keep per-pattern originals.
+- Add optional eighth-note anchors and preserve quarter notes in sixteenth-note variations.
+- Allow repeated slice triggers while preserving original slice timing.
+- Keep slicer pan and zoom on the starting axis of a Magic Mouse swipe.
+- Add Pattern editing shortcuts and pointer-centred wheel zoom in the slicer.
+
+11.28.114
+
+- Restore missing voice, global, graph and control modulation on Tremor import.
+- Correct imported noise stereo and bandwidth mapping, harmonic mode, fader response and drive power handling.
+- Restore mixer settings and shared LFOs on full preset import. Add parameter mapping and round-trip tests.
+
+11.28.113
+- Import Tremor preset patterns into mapped pads of the current engine, or preserve existing patterns.
+- Add multiple Aftershock browser folders with optional original hierarchy, and remove Engine import mode.
+
+11.28.112
+- Add Aftershock browser sections for Tremor drums, kits and presets.
+- Import sounds into individual engines or Auto Kit mapped pads, with optional sound FX.
+- Remove the Tremor decay scale submenu.
+
+11.28.111
+- Restore the previous keyboard window after macOS file and confirmation dialogs close.
+
+11.28.110
+- Leave keyboard focus with the host during normal editor clicks; claim it only for text entry.
+
+11.28.109
+- Pass host-owned Space directly through the macOS editor without queuing a Heist key action.
+
+11.28.108
+- Correct the separate Tremor Amp, Fast and Slow envelope timing multipliers in controls and imports.
+
+11.28.107
+- Match Tremor’s normalized AHD timing law in Aftershock controls, imports and modulation.
+
+11.28.106
+- Match Tremor envelope import timing and extend Aftershock Fast and Slow attack/decay to 10 seconds.
+- Retune Fast and Slow decay times in the Aftershock factory presets for each sound category.
+
+11.28.105 (macOS, local)
+- Correct Tremor envelope time import using an approximate fourth-power mapping.
+- Convert envelope modulation depths to Heist's time scale and add a Tremor amp decay import scale.
+
+11.28.104 (macOS, local)
+- Add two engine-shared Aftershock GLFOs with rate, shape, phase and tempo sync.
+- Route GLFOs through AStransmod and save their settings with engine and kit state.
+
+11.28.103 (macOS, local)
+- Blend Aftershock LFO shapes continuously and show the blended waveform in the LFO editor.
+- Add noise peak resonance and translate Tremor noise peak and filter mode on import.
+- Extend clean filter resonance with saturation at the top of its range.
+
+11.28.102 (macOS, local)
+- Map Tremor Asymmetry to Shape and Tilt to harmonic Decay, including supported modulation routes.
+- Use documented oscillator defaults for omitted Tremor fields and neutral individual partial overrides on import.
+
+11.28.101 (macOS, local)
+- Refine Aftershock membrane and harmonic partial spacing, Peak/Roll weighting and partial decay.
+- Retain Cluster mode and existing parameter IDs. Tilt remains unimplemented pending verification.
+
+11.28.100 (macOS, local)
+- Clarify Aftershock harmonic mode, decay and oscillator level labels.
+- Align the overtone mode label with Harmonic. Parameter IDs remain unchanged.
+
+11.28.99 (macOS, local)
+- Add individual Tremor drum preset import from Aftershock Presets.
+- Translate supported synthesis parameters and modulation routes into editable Aftershock settings.
+
+11.28.98 (macOS, local)
+- Rename the Aftershock submenu return button to Back to Main and highlight it with the skin accent.
+
+11.28.97 (macOS, local)
+- Add an Engine FX shortcut to the selected engine rack. Align Layer FX and Engine FX beside Audition.
+- Remove the Aftershock Base values dropdown. Use SRC and the modulation strips to select editing targets.
+
+11.28.96 (macOS, local)
+- Replace Aftershock individual partial selection with a shared eight-partial bar editor.
+- Switch Pitch, Level, Damp and Phase below the graph and paint across partials.
+
+11.28.95 (macOS, local)
+- Reorganise Aftershock into two rows with a live oscillator shape, three envelope fader banks, a mixer and dedicated drive and output faders.
+- Select internal sources on the AStransmod strip. Heist's global TransMod strip still addresses Aftershock parameters independently.
+- Open detailed editors from section titles and select individual partials under Show Setup.
+- Adapt the faceplate to all twelve skins and keep preset navigation and MIDI Learn in the Sound header at standard width.
+
+11.28.94 (macOS, local)
+- Style the Pad FX shortcut label as lowercase italic fx.
+
+11.28.93 (macOS, local)
+- Add direct Pad FX and Layer FX access in the sound editor, using the existing mixer effect chains.
+- Widen the pad and layer column for clearer controls.
+
+11.28.92 (macOS, local)
+- Add Transient Processor under Dynamics, with independent Transient and Sustain gain knobs and four factory presets.
+
+11.28.91 (macOS, local)
+- Import Battery 4 kits from the browser into the current engine. Preserve visible cell order and sample references.
+- Report missing samples and extra zones that cannot be mapped. Battery effects and zone settings are not imported.
+
+11.28.90 (macOS, local)
+- Add standalone rhythm Velocity and Pitch lanes with semitone, octave and scale-degree modes.
+- Render rhythm offsets into editable notes on Apply.
+- Add Render Arp to the arpeggiator settings, preserving the original notes.
+
+11.28.89 (macOS, local)
+- Melody Rhythm Apply now renders editable note slices and clears the live rhythm grid.
+
+11.28.88 (macOS, local)
+- Add Sync Audition in Chord Ideas, following the sequencer clock with a temporary chord preview.
+
+11.28.87 (macOS, local)
+- Fix melody rhythm preview and application for copied and extracted bass notes.
+- Select Melody when sending a bass phrase to a new engine.
+- Save and recall named chord sequences per project or in the library, with a session clipboard.
+- Extract bass directly from the Chord Ideas window before applying the sequence.
+
+11.28.86 (macOS, local)
+- Add separate Plate, Hall and Ambient algorithmic reverbs with decay, size, predelay, diffusion, damping, low/high decay, modulation, width and freeze.
+- Add insert/send presets and offline reverb validation with rendered examples.
+
+11.28.85 (macOS, local)
+- Added Galaxy stereo reverb with inverse swell, size, predelay sync, tone, modulation, feedback and freeze, plus insert and send presets.
+
+11.28.84 (macOS, local)
+- Add Copy to… for melody and chord phrases, with destination engine and pattern selection.
+- Convert chords to editable notes or group simultaneous notes into chords while preserving the source.
+- Fix bass extraction to render each chord’s timing directly, with an optional sustained note per chord.
+
+11.28.83 (macOS, local)
+- Enlarge and label the main Sound Edit loop start/end grips, with separate drag targets when markers are close together.
+
+11.28.82 (macOS, local)
+- Expand the arpeggiator popout with envelope modes, swing, reset behaviour, 1–32 step cycles, per-step accents and ratchets, and velocity variation.
+- Default to Follow Amp, straight timing, no variation or accents, and reset on new chords.
+
+11.28.81 (macOS, local)
+- Arpeggiated pattern notes now use the sampler amp release and allow tails to overlap successive notes.
+
+11.28.80 (macOS, local)
+- Add an arpeggiator settings popout with type, rate, octave and gate controls.
+- Add As Played, gate variation and Keep Bass.
+
+11.28.79 (macOS, local)
+- Preserve chord pitches and voicings when switching Chord Ideas from Scale Degree to Free Chord.
+- Allow editing custom semitone intervals per chord and retain them in saved state.
+
+11.28.78 (macOS, local)
+- Show actual chord names in chord ideas and the pattern editor, including inversions and custom pitch classes.
+
+11.28.77 (macOS, local)
+- Apply Melody Rhythm to notes rendered from chords in playback, MIDI export and rhythm application. Preserve the original chords and sustained bass bypass.
+
 11.28.76 (macOS, local)
 - Make the slicer's START and END labels draggable with the same snapping as their region handles.
 

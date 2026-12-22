@@ -2,3 +2,8 @@ build/
 *.fdis*.json
 
 .DS_Store
+
+# Private DSP research artifacts
+/*_FINDINGS.md
+/docs/*-analysis.md
+/docs/*-audit.md

@@ -610,7 +610,7 @@ void Sequencer::updatePlayhead(double beat) {
 }
 
 void Sequencer::melodyTiming(const Pattern& pattern, const MelodyEvent& note, int tick, int noteLength,
-                             double& on, double& off) const {
+                             double& on, double& off, int previewTicks) const {
   // Interpolate the same swing template between swung step lines so notes off
   // the drum grid still follow the groove and don't jump at a grid boundary.
   const double stepLength = StepBeats(pattern.res);
@@ -618,7 +618,8 @@ void Sequencer::melodyTiming(const Pattern& pattern, const MelodyEvent& note, in
   const double stepBeats = stepLength / tmRatio();
   const double grid = tick / (kMelodyPPQ * stepLength);
   const int step = (int)floor(grid);
-  const int length = Clamp(pattern.length, 1, Pattern::kMaxSteps);
+  const int length = previewTicks > 0 ? Clamp((int)lround(previewTicks / (kMelodyPPQ * stepLength)), 1, Pattern::kMaxSteps)
+                                      : Clamp(pattern.length, 1, Pattern::kMaxSteps);
   const double a = swingT[(step % length) & 15];
   const double b = swingT[((step + 1) % length) & 15];
   const double swing = (a + (b - a) * (grid - step)) * Clamp(swingDepth, 0.f, 1.f);
@@ -635,7 +636,7 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
   const int pad = Clamp(lane.source, 0, Pattern::kRows - 1);
   if (p.muted(pad) || (p.anySolo() && !p.soloed(pad))) return 0;
   const double rate = 1.0 / (kMelodyPPQ * tmRatio());
-  const double cycle = patternBeats(current);
+  const double cycle = lane.auditionLengthTicks > 0 ? lane.auditionLengthTicks * rate : patternBeats(current);
   const int limit = (int)lround(cycle / rate);
   const double end = beat0 + n / spb;
   const long first = (long)floor((beat0 - origin) / cycle) - 1;
@@ -654,7 +655,7 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
       const bool arp = legacyArp && e.tones && !lane.mono && e.arp.mode;
       const int reps = arp ? 1 : e.editValue(LANE_REPEAT);
       const auto& eventRhythm = e.tones ? ChordRhythm(lane, e) : lane.rhythm[0];
-      const bool rhythmOn = !e.expandedNote && !e.rhythmBypass && eventRhythm.enabled && eventRhythm.steps > 0;
+      const bool rhythmOn = !e.rhythmBypass && eventRhythm.enabled && eventRhythm.steps > 0;
       if (earliest > end + window || (!resume && !arp && reps == 1 && !rhythmOn && earliest + abs(e.strum) * kMelodyTones * rate < beat0 - window)) continue;
       if (MelodyTieContinuation(lane, e)) continue;
       u32 draw = StepSeed(pass, i, playSalt ^ e.id);
@@ -665,7 +666,7 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
       const int firstTick = arp ? Max(0, (int)floor((beat0 - window - start) / rate)) : 0;
       const int lastTick = arp ? Min(limit, (int)ceil((end + window - start) / rate)) : limit;
       const MelodyRhythm noRhythm = {};
-      const auto& rhythm = (e.expandedNote || e.rhythmBypass) ? noRhythm : eventRhythm;
+      const auto& rhythm = e.rhythmBypass ? noRhythm : eventRhythm;
       const int searchFirst = Max(0, (int)floor((beat0 - window - start) / rate) - abs(e.strum) * kMelodyTones);
       const int searchLast = Min(limit, (int)ceil((end + window - start) / rate) + abs(e.strum) * kMelodyTones);
       RhythmSlices slices(rhythm, e.start, e.start + length, searchFirst, searchLast,
@@ -676,11 +677,12 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
       if (rhythm.enabled && rhythm.steps > 0) {
         shaped.start = sliceStart; shaped.length = sliceEnd - sliceStart;
       }
+      ShapeRhythmEvent(lane, shaped, rhythm, slices.lastCell);
       MelodyTones tones(shaped, !chord && lane.mono != 0, sliceEnd - sliceStart, firstTick, lastTick, legacyArp);
       MelodyTone tone;
       while (count < capacity && tones.next(tone)) {
         double on, off;
-        melodyTiming(p, e, tone.start, tone.end - e.start, on, off);
+        melodyTiming(p, e, tone.start, tone.end - e.start, on, off, lane.auditionLengthTicks);
         on = Min(start + on, Max(start, finish - 1.0 / spb));
         off = Max(on + 1.0 / spb, start + off);
         if (on >= end || off <= beat0 || (!resume && reps == 1 && on < beat0 - 1e-8)) continue;

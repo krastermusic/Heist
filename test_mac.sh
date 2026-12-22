@@ -8,10 +8,14 @@ build/mac/check_kitbuilder
 build/mac/check_percussion
 clang++ -O2 -arch arm64 -std=c++17 -ffunction-sections -fdata-sections tools/check_ideas.cpp src/melody.cpp src/base.cpp -Wl,-dead_strip -o build/mac/check_ideas
 build/mac/check_ideas
-clang++ -O2 -arch arm64 -std=c++17 -ffunction-sections -fdata-sections tools/check_melody_rhythm.cpp src/melody.cpp src/base.cpp -Wl,-dead_strip -o build/mac/check_melody_rhythm
+clang++ -O2 -arch arm64 -std=c++17 -ffunction-sections -fdata-sections tools/check_melody_rhythm.cpp src/melody.cpp src/seq.cpp src/base.cpp -Wl,-dead_strip -o build/mac/check_melody_rhythm
 build/mac/check_melody_rhythm
 clang++ -O2 -arch arm64 -std=c++17 tools/check_rhythm_fx.cpp src/base.cpp src/fx.cpp src/fxdev.cpp src/filter.cpp -o build/mac/check_rhythm_fx
+clang++ -O2 -arch arm64 -std=c++17 tools/check_space_reverb.cpp build/mac/arm64/{base,fx,fxdev,filter}.o -o build/mac/check_space_reverb
+build/mac/check_space_reverb
 build/mac/check_rhythm_fx
+clang++ -O2 -arch arm64 -std=c++17 tools/check_space_reverb.cpp build/mac/arm64/{base,fx,fxdev,filter}.o -o build/mac/check_space_reverb
+build/mac/check_space_reverb
 clang++ -arch arm64 -std=c++17 -Ithird_party/clap/include -Ithird_party/vst3 tools/smoke_mac.mm -framework Cocoa -o build/mac/smoke
 testdir=$(mktemp -d "$PWD/build/mac/test.XXXXXX")
 trap 'rm -rf "$testdir"' EXIT

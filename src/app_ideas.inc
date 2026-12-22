@@ -1,3 +1,99 @@
+void App::saveChordIdeasPreset(const char* name) {
+  const Str folder = HeistFolder("Chord Sequences");
+  if (folder.empty()) { p->setStatus("No folder for chord sequences"); return; }
+  const Str base = SafeFileName(name), data = EncodeChordIdeasPreset(chordIdeasDraft);
+  const Str path = JoinPath(folder.c(), Str::fmt("%s.heistchords", base.c()).c());
+  const auto result = WriteNewFile(path.c(), data.c(), data.len);
+  if (result == NewFileResult::Written) p->setStatus("Chord sequence saved to library");
+  else p->setStatus(result == NewFileResult::Exists ? "A sequence with that name already exists" : "Could not save chord sequence");
+}
+
+void App::drawChordIdeasPresets(Rect r) {
+  auto capture = [&]() {
+    const auto& lane = p->S().pats[p->S().current].melody;
+    ChordIdeasPreset preset;
+    preset.ideas = lane.chordIdeas; preset.voicing = lane.chordKeyVoicing;
+    preset.key = lane.key; preset.scale = lane.scale;
+    return preset;
+  };
+  auto restore = [&](const ChordIdeasPreset& preset) {
+    auto& lane = p->S().pats[p->S().current].melody;
+    stopChordIdeaAudition();
+    lane.chordIdeas = preset.ideas; lane.key = preset.key; lane.scale = preset.scale;
+    lane.chordKeyVoicing = preset.voicing; melodyVoicing = preset.voicing;
+    chordIdeaVoicingSource = nullptr; chordIdeaSelected = 0;
+    chordIdeaScroll = 0; chordIdeaEnsureVisible = true;
+    p->publishMelodies(); p->setStatus("Sequence loaded into Chord Ideas");
+  };
+  Rect control(r.x + r.w - 245, r.y + 31, 112, 22);
+  if (in.pressed[0] && ui.mouseIn(control)) {
+    chordIdeasPresetPaths.clear();
+    Vec<DirEntry> files;
+    const Str folder = HeistFolder("Chord Sequences", false);
+    if (!folder.empty()) ListFolder(folder.c(), files, ".heistchords");
+    for (int i = 0; i < files.n; ++i) if (!files[i].dir && files[i].name.c()[0] != '.') chordIdeasPresetPaths.push(files[i].path);
+  }
+  Vec<Str> labels;
+  Vec<int> actions;
+  auto add = [&](const char* title, int action = -1) { labels.push(Str(title)); actions.push(action); };
+  add("Save to project", -2); add("Save to library...", -3);
+  add("Copy sequence", -4); add(chordIdeasClipboardValid ? "Paste sequence" : "!Paste sequence", -5);
+  add("-"); add(">Project sequences");
+  for (int i = 0; i < kProjectChordSlots; ++i)
+    if (p->chordSlots[i].name[0]) add(p->chordSlots[i].name, i);
+  add("<"); add(">Rename project sequence");
+  for (int i = 0; i < kProjectChordSlots; ++i)
+    if (p->chordSlots[i].name[0]) add(p->chordSlots[i].name, 100 + i);
+  add("<"); add(">Library sequences");
+  for (int i = 0; i < chordIdeasPresetPaths.n; ++i) {
+    const char* file = PathFileName(chordIdeasPresetPaths[i].c());
+    const char* ext = strrchr(file, '.');
+    if (ext) add(Str::fmt("%.*s", int(ext - file), file).c(), 200 + i);
+  }
+  add("<");
+  Vec<const char*> items;
+  for (int i = 0; i < labels.n; ++i) items.push(labels[i].c());
+  int pick = dropdown(HashId("idea.sequencePresets"), control, "Sequences", items.d, items.n);
+  if (pick < 0 || pick >= actions.n) return;
+  int action = actions[pick];
+  if (action == -2) {
+    for (int i = 0; i < kProjectChordSlots; ++i) if (!p->chordSlots[i].name[0]) {
+      int n = 1;
+      for (;; ++n) {
+        char name[32]; snprintf(name, sizeof name, "Sequence %d", n);
+        bool used = false;
+        for (const auto& slot : p->chordSlots) used |= !strcmp(slot.name, name);
+        if (!used) { snprintf(p->chordSlots[i].name, sizeof p->chordSlots[i].name, "%s", name); break; }
+      }
+      p->chordSlots[i].preset = capture(); p->setStatus("Sequence saved to project"); return;
+    }
+    p->setStatus("Project sequence list is full");
+  } else if (action == -3) {
+    chordIdeasDraft = capture();
+    const Str folder = HeistFolder("Chord Sequences");
+    int n = 1;
+    while (!folder.empty() && FileExists(JoinPath(folder.c(), Str::fmt("Sequence %d.heistchords", n).c()).c())) ++n;
+    renameTarget = kNameChordIdeas; renameBuf = Str::fmt("Sequence %d", n);
+    renameSelAll = true; renameSelFor = renameTarget;
+  } else if (action == -4) {
+    chordIdeasClipboard = capture(); chordIdeasClipboardValid = true; p->setStatus("Chord sequence copied");
+  } else if (action == -5 && chordIdeasClipboardValid) restore(chordIdeasClipboard);
+  else if (action >= 0 && action < kProjectChordSlots) restore(p->chordSlots[action].preset);
+  else if (action >= 100 && action < 100 + kProjectChordSlots) {
+    chordSlotRename = action - 100; renameTarget = kNameProjectChord;
+    renameBuf = p->chordSlots[chordSlotRename].name; renameSelAll = true; renameSelFor = renameTarget;
+  } else if (action >= 200 && action - 200 < chordIdeasPresetPaths.n) {
+    Vec<u8> data;
+    ChordIdeasPreset preset;
+    Str text;
+    if (ReadWholeFile(chordIdeasPresetPaths[action - 200].c(), data)) {
+      text.set((const char*)data.d, data.n);
+      if (DecodeChordIdeasPreset(text.c(), preset)) { restore(preset); return; }
+    }
+    p->setStatus("Could not read chord sequence");
+  }
+}
+
 // The voicing controls are shared by free and scale-degree chords.
 static void FmtIdeaInteger(float v, char* out) { snprintf(out, 32, "%d", (int)lroundf(v)); }
 static void FmtIdeaAmount(float v, char* out) { snprintf(out, 32, "±%d", (int)lroundf(v)); }
@@ -59,6 +155,11 @@ void App::drawVoicingPanel() {
 }
 
 void App::stopChordIdeaAudition() {
+  if (chordIdeaSync) {
+    p->previewChordEngine = p->previewChordPattern = -1;
+    chordIdeaSync = false;
+    p->publishMelodies();
+  }
   if (chordIdeaAuditionEngine >= 0 && chordIdeaAuditionEngine < Plugin::kEngines)
     p->engs[chordIdeaAuditionEngine].post(MSG_CHORD_PREVIEW, 0, -1);
   chordIdeaAudition = false;
@@ -70,7 +171,10 @@ void App::drawRhythmEditor(Rect r) {
   auto& grid = p->previewRhythm;
   const MelodyRhythm before = grid;
   bool followed = false, rhythmToggled = false;
-  auto box = [&](int x, int y, int w, int h) { return Rect(r.x + x, r.y + y, w, h); };
+  const int extra = !rhythmPreviewChord ? Clamp(r.h - 470, 0, 156) : 0;
+  const bool expanded = extra >= 100;
+  const int shift = expanded ? extra : 0;
+  auto box = [&](int x, int y, int w, int h) { return Rect(r.x + x, r.y + y + (y >= 304 ? shift : 0), w, h); };
   auto label = [&](int x, int y, int w, const char* text) {
     cv.textBox(FONT_NORMAL, box(x, y, w, 22), text, Col.panelInk);
   };
@@ -115,9 +219,11 @@ void App::drawRhythmEditor(Rect r) {
     for (int i = 0; i < grid.steps; ++i) {
       const int dest = (i + (right ? 1 : grid.steps - 1)) % grid.steps;
       grid.length[dest] = copy.length[i]; grid.duration[dest] = copy.duration[i]; grid.setTie(dest, copy.tied(i));
+      grid.velocityOffset[dest] = copy.velocityOffset[i]; grid.pitchOffset[dest] = copy.pitchOffset[i];
     }
   }
   if (button("rhythm.clear", 546, 76, 70, "Clear")) {
+    memset(grid.velocityOffset, 0, sizeof grid.velocityOffset); memset(grid.pitchOffset, 0, sizeof grid.pitchOffset);
     memset(grid.length, 0, sizeof grid.length); memset(grid.duration, 0, sizeof grid.duration); memset(grid.ties, 0, sizeof grid.ties);
   }
   static const char* const fills[] = {"Quarter pulses","Eighth pulses","Every step","Offbeats","Sparse"};
@@ -141,6 +247,22 @@ void App::drawRhythmEditor(Rect r) {
       [](int n, char* out) { snprintf(out, 32, "%d", n + 1); });
   }
   rhythmSelected = Clamp(rhythmSelected, 0, grid.steps - 1);
+  if (!rhythmPreviewChord) {
+    static const char* const modes[] = {"Semitones", "Octaves", "Scale degrees"};
+    label(460, 110, 50, "Pitch");
+    int mode = dropdown(HashId("rhythm.pitchMode"), box(512, 110, 130, 22), modes[Clamp(grid.pitchMode, 0, 2)], modes, 3);
+    if (mode >= 0) {
+      grid.pitchMode = mode;
+      const int limit = mode == 0 ? 24 : mode == 1 ? 3 : 7;
+      for (int i = 0; i < kRhythmCells; ++i) grid.pitchOffset[i] = Clamp(int(grid.pitchOffset[i]), -limit, limit);
+    }
+    if (!expanded) {
+      static const char* const lanes[] = {"Length", "Velocity", "Pitch"};
+      int pick = dropdown(HashId("rhythm.lane"), box(292, 110, 100, 22), lanes[rhythmCompactLane], lanes, 3);
+      if (pick >= 0) { rhythmCompactLane = pick; rhythmDrag = -1; }
+    }
+  }
+  const int mainLane = !rhythmPreviewChord && !expanded ? rhythmCompactLane : 0;
   const Rect area = box(20, 140, r.w - 40, 105);
   cv.fill(area, Col.waveBg); cv.frame(area, Col.frame);
   const int first = rhythmPageIndex * 16;
@@ -160,6 +282,7 @@ void App::drawRhythmEditor(Rect r) {
     cv.fill(Rect(x, area.y, index % 4 == 0 ? 2 : 1, area.h), Col.frame);
     char n[12]; snprintf(n, sizeof n, "%d", index + 1);
     cv.textBox(FONT_SMALL, Rect(x + 2, area.y + 2, nx - x - 4, 17), n, Col.panelInk, ALIGN_CENTER);
+    if (mainLane != 0) continue;
     const int cx = (x + nx) / 2, limit = maxTicks(index);
     const int value = grid.gateTicks(index);
     const int y = bottom - (bottom - top) * value / limit;
@@ -168,9 +291,9 @@ void App::drawRhythmEditor(Rect r) {
     cv.fill(Rect(cx - 3, y, 6, Max(2, bottom - y)), color);
     cv.fill(Rect(cx - 11, y - 3, 22, 7), color);
     cv.frame(Rect(cx - 11, y - 3, 22, 7), Col.frame);
-    if (cell.contains(in.mx, in.my) && in.pressed[0]) rhythmDrag = rhythmSelected = index;
+    if (cell.contains(in.mx, in.my) && in.pressed[0]) { rhythmDrag = rhythmSelected = index; rhythmDragLane = 0; }
   }
-  if (rhythmDrag >= 0) {
+  if (rhythmDrag >= 0 && rhythmDragLane == 0) {
     if (in.down[0] && rhythmDrag < grid.steps) {
       int limit = maxTicks(rhythmDrag);
       int value = (int)lroundf((float)(bottom - in.my) * limit / Max(1, bottom - top));
@@ -198,6 +321,46 @@ void App::drawRhythmEditor(Rect r) {
             "Tie", grid.tied(index) && grid.length[index], grid.length[index] && index + 1 < grid.steps,
             "Sustain into the next step without retriggering"))
       grid.setTie(index, !grid.tied(index));
+  }
+  auto drawShapeLane = [&](int lane, int y, int height, bool compact) {
+    const int x0 = r.x + 20, w = r.w - 40;
+    const int top = r.y + y, trackTop = top + 19, trackBottom = top + height - 18;
+    const int bound = lane == 1 ? 127 : grid.pitchMode == 0 ? 24 : grid.pitchMode == 1 ? 3 : 7;
+    const char* title = lane == 1 ? "VELOCITY OFFSET" : "PITCH OFFSET";
+    cv.fill(Rect(x0, top, w, height), Col.waveBg);
+    cv.frame(Rect(x0, top, w, height), Col.frame);
+    cv.textBox(FONT_SMALL, Rect(x0 + 5, top + 1, 150, 17), title, Col.panelInk);
+    for (int j = 0; j < visible; ++j) {
+      int index = first + j, x = x0 + j * w / visible, nx = x0 + (j + 1) * w / visible;
+      int cx = (x + nx) / 2;
+      int value = lane == 1 ? grid.velocityOffset[index] : grid.pitchOffset[index];
+      int mid = (trackTop + trackBottom) / 2;
+      int yy = mid - (trackBottom - trackTop) * value / (2 * bound);
+      u32 ink = grid.length[index] ? Col.accent : MixColor(Col.frame, Col.panelInk, .35f);
+      cv.fill(Rect(x, trackTop, 1, trackBottom - trackTop), Col.frame);
+      cv.fill(Rect(cx - 1, trackTop, 2, trackBottom - trackTop), Col.frame);
+      cv.fill(Rect(x + 2, mid, nx - x - 4, 1), Col.frame);
+      cv.fill(Rect(cx - 9, yy - 3, 18, 7), ink);
+      char valueText[16]; snprintf(valueText, sizeof valueText, "%+d", value);
+      cv.textBox(FONT_SMALL, Rect(x + 1, trackBottom + 1, nx - x - 2, 16), valueText, Col.panelInk, ALIGN_CENTER);
+      if (Rect(x, trackTop, nx - x, trackBottom - trackTop).contains(in.mx, in.my) && in.pressed[0]) {
+        rhythmDrag = rhythmSelected = index; rhythmDragLane = lane;
+      }
+    }
+    if (rhythmDrag >= 0 && rhythmDragLane == lane) {
+      if (in.down[0] && rhythmDrag < grid.steps) {
+        const int value = Clamp((int)lroundf(((trackTop + trackBottom) * .5f - in.my) * (2.f * bound) /
+                                            Max(1, trackBottom - trackTop)), -bound, bound);
+        if (lane == 1) grid.velocityOffset[rhythmDrag] = value;
+        else grid.pitchOffset[rhythmDrag] = value;
+      } else rhythmDrag = -1;
+    }
+  };
+  if (!rhythmPreviewChord) {
+    if (expanded) {
+      const int h = shift / 2;
+      drawShapeLane(1, 300, h, false); drawShapeLane(2, 300 + h, shift - h, false);
+    } else if (mainLane) drawShapeLane(mainLane, 140, 105, true);
   }
   cv.fill(box(12, 304, r.w - 24, 25), Col.studio ? Col.accentDim : MixColor(Col.panel, Col.frame, .23f));
   cv.textBox(FONT_BOLD, box(20, 305, r.w - 40, 23), "COPY DRUM RHYTHM", Col.panelInk);
@@ -241,7 +404,7 @@ void App::drawRhythmEditor(Rect r) {
   label(20, 365, r.w - 40, "All combines audible drum pads. Timing is mapped to the nearest grid division.");
   cv.fill(box(12, 378, r.w - 24, 1), Col.frame);
   label(20, 390, 470, rhythmPreviewChord ? "Previewing original chords. Rendered melody stays unchanged." :
-                                         "Play the pattern to hear edits live. Apply keeps this rhythm.");
+                                         "Apply renders the rhythm as editable melody notes.");
   if (rhythmPreviewChord && memcmp(&before, &grid, sizeof grid) != 0 && !followed)
     chordRhythmInherit = false;
   if (rhythmToggled) chordRhythmInherit = false;
@@ -254,10 +417,25 @@ void App::drawRhythmEditor(Rect r) {
         lane.events[i].chordRhythm = chordRhythmInherit ? MelodyRhythm{} : grid;
         break;
       }
+    } else if (rhythmPreviewKind == 0 && grid.enabled && grid.steps) {
+      auto& pat = p->S().pats[rhythmPreviewPattern];
+      const int end = (int)lround(Clamp(pat.length, 1, Pattern::kMaxSteps) * StepBeats(pat.res) * kMelodyPPQ);
+      Melody rendered = lane;
+      rendered.rhythm[0] = grid;
+      // Explicit Apply also reshapes copied notes that previously bypassed rhythm.
+      for (int i = 0; i < rendered.count; ++i)
+        if (!rendered.events[i].tones && !rendered.events[i].locked) rendered.events[i].rhythmBypass = false;
+      if (!ApplyMelodyRhythm(rendered, 0, end)) {
+        p->setStatus("Rhythm exceeds the melody note limit. Reduce the number of slices.");
+        return;
+      }
+      lane = rendered;
     } else lane.rhythm[rhythmPreviewKind] = grid;
     p->previewRhythmEngine = -1; p->previewRhythmChord = 0; p->previewRhythmInherit = false;
     rhythmPreviewEngine = -1; rhythmPreviewChord = 0; chordRhythmPanel = false;
-    rhythmPage = 0; rhythmDrag = -1; p->publishMelodies(); return;
+    rhythmPage = 0; rhythmDrag = -1;
+    if (chordIdeaSync) chordIdeaPreviewValid = false;
+    p->publishMelodies(); return;
   }
   if (memcmp(&before, &grid, sizeof grid) != 0) p->publishMelodies();
 }
@@ -295,7 +473,10 @@ void App::drawMelodicGenerate() {
   cv.textBox(FONT_TITLE, box(14, 5, r.w - 155, 25), seq.editorView == 1 ? "MELODY IDEAS" : "CHORD IDEAS", Col.panelInk);
   if (button("rhythm.page", r.w - 125, 7, 78, "Rhythm", rhythmPage != 0)) {
     if (rhythmPage) cancelRhythmPreview();
-    else if (editable) { stopChordIdeaAudition(); beginRhythmPreview(seq.editorView - 1); }
+    else if (editable) {
+      if (!chordIdeaSync) stopChordIdeaAudition();
+      beginRhythmPreview(seq.editorView - 1);
+    }
   }
   if (button("gen.close", r.w - 39, 7, 27, "x")) { if (rhythmPage) cancelRhythmPreview(); genOpen = false; stopChordIdeaAudition(); return; }
   cv.fill(box(12, 34, r.w - 24, 1), Col.frame);
@@ -473,9 +654,25 @@ void App::drawMelodicGenerate() {
 
   // Separate the sequence editor from the generation settings.
   section(30, 220, "CHORD SEQUENCE");
-  if (button("idea.free", 20, 55, 96, "Free Chord", !lane.chordKeyVoicing.scaleDegrees, editable)) {
+  drawChordIdeasPresets(r);
+  if (btn(HashId("idea.extractBass"), Rect(r.x + r.w - 128, r.y + 31, 116, 22),
+          "Extract Bass...", false, editable, nullptr, FONT_NORMAL)) {
+    bassIdeaSource = lane;
+    bassIdeaSource.count = 0;
+    int length = 0;
+    for (int i = 0; i < ci.count; ++i) length = Min(kMelodyMaxTicks, length + ci.blocks[i].length);
+    if (length > 0 && ApplyChordIdeas(bassIdeaSource, ci, length)) {
+      stopChordIdeaAudition(); bassIdeaEnd = length; bassFromIdeas = true;
+      bassTarget = (p->cur + 1) % Plugin::kEngines;
+      bassPad = p->enginePadView[bassTarget].pad;
+      bassPattern = p->seqs[bassTarget].current;
+      melodyUtility = 2; genOpen = true;
+    } else p->setStatus("Could not extract this chord sequence");
+    return;
+  }
+  if (button("idea.free", 20, 55, 96, "Free Chord", !lane.chordKeyVoicing.scaleDegrees, editable) && lane.chordKeyVoicing.scaleDegrees) {
+    FreeChordIdeas(ci, lane);
     lane.chordKeyVoicing.scaleDegrees = false; lane.chordKeyVoicing.quality = 0; melodyVoicing = lane.chordKeyVoicing;
-    for (int i = 0; i < ci.count; ++i) { ci.blocks[i].degree = -1; ci.blocks[i].quality = 0; }
   }
   if (button("idea.degree", 120, 55, 110, "Scale Degree", lane.chordKeyVoicing.scaleDegrees, editable)) {
     lane.chordKeyVoicing.scaleDegrees = true; lane.chordKeyVoicing.quality = kMelodyChordCount - 2;
@@ -575,13 +772,14 @@ void App::drawMelodicGenerate() {
       cv.popClip();
     }
     const u32 ink = i == chordIdeaSelected ? Col.accentText : Col.panelInk;
-    char heading[40], length[32]; durationName(b.length, length, sizeof length);
+    char heading[96], length[32]; durationName(b.length, length, sizeof length);
     if (b.rest) snprintf(heading, sizeof heading, "Rest");
-    else if (lane.chordKeyVoicing.scaleDegrees && lane.scale) {
-      static const char* const roman[] = {"I","II","III","IV","V","VI","VII","VIII","IX","X","XI","XII"};
-      snprintf(heading, sizeof heading, "%s  %s", roman[Clamp(b.degree, 0, 11)], kNoteNames[SpreadPitchClass(b.pitch)]);
-    } else snprintf(heading, sizeof heading, "%s %s", kNoteNames[SpreadPitchClass(b.pitch)],
-                    kMelodyChords[Clamp(b.quality, 0, kMelodyChordCount - 1)].name);
+    else {
+      MelodyEvent preview = {};
+      preview.pitch = (u8)Clamp(b.pitch, 0, 127);
+      VoiceMelodyChord(lane, preview, ChordIdeaVoicing(lane, b));
+      FormatMelodyChord(preview, heading, sizeof heading);
+    }
     cv.pushClip(q.inset(2));
     cv.textBox(FONT_SMALL, Rect(q.x + 4, q.y + 1, 18, 14), "||", ink);
     cv.textBox(FONT_CAP, Rect(q.x + 18, q.y + 3, q.w - 46, 24), heading, ink);
@@ -679,10 +877,15 @@ void App::drawMelodicGenerate() {
     } else {
       int pc = menu("idea.root", 180, 193, 55, kNoteNames[SpreadPitchClass(selected.pitch)], kNoteNames, 12);
       if (pc >= 0) selected.pitch = NearestPitchClass(selected.pitch, pc);
-      const char* names[kMelodyChordCount - 2];
+      const char* names[kMelodyChordCount - 1];
       for (int i = 0; i < kMelodyChordCount - 2; ++i) names[i] = kMelodyChords[i].name;
-      int q = menu("idea.quality", 238, 193, 95, names[Clamp(selected.quality, 0, kMelodyChordCount - 3)], names, kMelodyChordCount - 2);
-      if (q >= 0) selected.quality = q;
+      names[kMelodyChordCount - 2] = "Custom";
+      int current = selected.quality == kMelodyChordCount - 1 ? kMelodyChordCount - 2 : Clamp(selected.quality, 0, kMelodyChordCount - 3);
+      int q = menu("idea.quality", 238, 193, 95, names[current], names, kMelodyChordCount - 1);
+      if (q == kMelodyChordCount - 2 && current != q) {
+        ChordIdeas single = {}; single.count = 1; single.blocks[0] = selected;
+        FreeChordIdeas(single, lane); selected = single.blocks[0];
+      } else if (q >= 0 && q < kMelodyChordCount - 2) { selected.quality = q; selected.customCount = 0; }
     }
     label(340, 193, 46, "Octave");
     int octave = lane.chordKeyVoicing.scaleDegrees ? selected.octave : selected.pitch / 12;
@@ -739,7 +942,24 @@ void App::drawMelodicGenerate() {
           b.bass = v.bass; b.lead = v.lead; b.extension = v.extension; b.strum = v.strum;
         }
       }
-      label(20, 370, r.w - 40, ci.closeLead ? "Sequence voice leading chooses nearby inversions and registers." :
+      if (selected.quality == kMelodyChordCount - 1 && selected.customCount > 0) {
+        label(20, 370, 112, "Semitones");
+        if (!chordIdeaIntervals.active) {
+          char value[80] = {}; int pos = 0;
+          for (int j = 0; j < selected.customCount; ++j)
+            pos += snprintf(value + pos, sizeof value - pos, "%s%d", j ? "," : "", int(selected.custom[j]));
+          chordIdeaIntervals.setText(value);
+        }
+        if (textField(HashId("idea.customIntervals"), chordIdeaIntervals, box(132, 370, 220, 22), FONT_SMALL, Col.text, 60) == TEXT_ENTER) {
+          const char* text = chordIdeaIntervals.text.c(); int n = 0;
+          while (*text && n < kMelodyTones) {
+            char* next; long value = strtol(text, &next, 10); if (next == text) break;
+            selected.custom[n++] = (signed char)Clamp(value, -36L, 48L);
+            text = next; while (*text == ' ' || *text == ',') ++text;
+          }
+          if (n) { selected.customCount = n; selected.voices = n; selected.inversion = selected.spread = 0; }
+        }
+      } else label(20, 370, r.w - 40, ci.closeLead ? "Sequence voice leading chooses nearby inversions and registers." :
                                                        "Strum is in ticks. Local lead follows the previous chord.");
     }
   } else {
@@ -773,10 +993,25 @@ void App::drawMelodicGenerate() {
     }
   }
   if (button("idea.again", 246, 424, 112, "Re-roll Unlocked", false, editable)) GenerateChordIdeas(ci, lane, kMelodyMaxTicks, true);
-  if (button("idea.audition", 365, 424, 100, chordIdeaAudition ? "Stop audition" : "Audition", chordIdeaAudition)) {
-    if (chordIdeaAudition) stopChordIdeaAudition();
-    else { chordIdeaAudition = true; chordIdeaAuditionEngine = p->cur; chordIdeaAuditionIndex = -1; chordIdeaAuditionStart = ui.now; }
+  if (button("idea.audition", 365, 424, 100, chordIdeaAudition && !chordIdeaSync ? "Stop audition" : "Audition",
+             chordIdeaAudition && !chordIdeaSync)) {
+    if (chordIdeaAudition && !chordIdeaSync) stopChordIdeaAudition();
+    else {
+      stopChordIdeaAudition();
+      chordIdeaAudition = true; chordIdeaAuditionEngine = p->cur; chordIdeaAuditionSerial = p->stateSerial;
+      chordIdeaAuditionIndex = -1; chordIdeaAuditionStart = ui.now;
+    }
   }
+  if (button("idea.syncAudition", 470, 424, 112, chordIdeaSync ? "Stop Sync" : "Sync Audition", chordIdeaSync, ci.count > 0)) {
+    if (chordIdeaSync) stopChordIdeaAudition();
+    else {
+      stopChordIdeaAudition();
+      chordIdeaAudition = chordIdeaSync = true; chordIdeaAuditionEngine = p->cur; chordIdeaAuditionSerial = p->stateSerial;
+      chordIdeaAuditionIndex = -1; chordIdeaPreviewValid = false;
+      p->setStatus("Sync Audition follows the running sequencer");
+    }
+  }
+  if (ui.mouseIn(box(470, 424, 112, 22))) hint = "Preview in the current pattern while the sequencer runs";
   if (button("idea.apply", r.w - 112, 424, 100, "Apply", true, editable && ci.count)) {
     int needed = (int)ceil(totalTicks() / (StepBeats(pat.res) * kMelodyPPQ));
     if (needed > Pattern::kMaxSteps) p->setStatus("Sequence exceeds 128 steps. Choose a longer pattern step length.");
@@ -785,6 +1020,7 @@ void App::drawMelodicGenerate() {
         lane.source = source; lane.root = Clamp(p->E().pads[source].p.note, 0, 127);
       }
       if (ApplyChordIdeas(lane, ci, Max(end, totalTicks()))) {
+        lane.renderedPlayback = 1;  // Play the original chord part after applying Ideas.
         if (needed > pat.length) pat.setSteps(needed);
         melodySelectionCount = 0; p->publishMelodies();
       } else p->setStatus("Not enough space for the chord sequence.");
@@ -801,24 +1037,52 @@ void App::drawMelodicGenerate() {
     auto mix = [&](int v) { hash = (hash ^ (u32)v) * 16777619u; };
     mix(lane.key); mix(lane.scale); mix(lane.chordKeyVoicing.scaleDegrees);
     const auto& v = lane.chordKeyVoicing;
-    mix(v.quality); mix(v.inversion); mix(v.spread); mix(v.voices); mix(v.bass); mix(v.lead);
+    mix(v.quality); mix(v.inversion); mix(v.spread); mix(v.voices); mix(v.bass); mix(v.lead); mix(v.strum);
     mix(v.customCount); for (int j = 0; j < kMelodyTones; ++j) mix(v.custom[j]);
-    mix(lane.count); mix(lane.nextId); mix(ci.count); mix(sequenceEnd); mix(ci.masterOctave); mix(ci.closeLead);
+    mix(end); mix(pat.res); mix(seq.current); mix(lane.count); mix(lane.nextId); mix(ci.count); mix(sequenceEnd); mix(ci.masterOctave); mix(ci.closeLead);
     int duration = 0;
     for (int i = 0; i < ci.count; ++i) {
       const auto& b = ci.blocks[i];
       mix(b.length); mix(b.pitch); mix(b.quality); mix(b.rest); mix(b.locked);
       mix(b.voiced); mix(b.inversion); mix(b.spread); mix(b.voices); mix(b.bass); mix(b.lead); mix(b.extension); mix(b.strum);
+      mix(b.tie); mix(b.degree); mix(b.octave); mix(b.customCount);
+      for (int j = 0; j < kMelodyTones; ++j) mix(b.custom[j]);
       duration = Min(sequenceEnd, duration + b.length);
     }
     if (!chordIdeaPreviewValid || hash != chordIdeaPreviewHash) {
-      p->E().post(MSG_CHORD_PREVIEW, 0, -1);
+      if (!chordIdeaSync) p->E().post(MSG_CHORD_PREVIEW, 0, -1);
       chordIdeaPreview = lane;
+      if (!lane.count && !lane.nextId && !lane.root && !lane.source) {
+        chordIdeaPreview.source = source;
+        chordIdeaPreview.root = Clamp(p->E().pads[source].p.note, 0, 127);
+      }
       chordIdeaPreviewValid = ApplyChordIdeas(chordIdeaPreview, ci, Max(end, sequenceEnd));
       chordIdeaPreviewHash = hash;
       chordIdeaAuditionStart = ui.now;
       chordIdeaAuditionIndex = -1;
+      if (chordIdeaSync) {
+        if (chordIdeaPreviewValid) {
+          chordIdeaPreview.renderedPlayback = 1;
+          const double stepTicks = StepBeats(pat.res) * kMelodyPPQ;
+          const int previewSteps = (int)ceil(Max(end, sequenceEnd) / stepTicks);
+          if (previewSteps > Pattern::kMaxSteps) {
+            p->previewChordEngine = p->previewChordPattern = -1;
+            p->publishMelodies();
+            p->setStatus("Sequence exceeds 128 steps. Choose a longer pattern step length.");
+            return;
+          }
+          chordIdeaPreview.auditionLengthTicks = (int)lround(previewSteps * stepTicks);
+          p->previewChordMelody = chordIdeaPreview;
+          p->previewChordEngine = p->cur; p->previewChordPattern = seq.current;
+        } else {
+          p->previewChordEngine = p->previewChordPattern = -1;
+          p->setStatus("Could not preview this chord sequence");
+        }
+        p->publishMelodies();
+      }
     }
+    // The sequencer schedules the staged lane against the host/internal clock.
+    if (chordIdeaSync) return;
     const double ticks = (ui.now - chordIdeaAuditionStart) * Max(20.0, p->tempo) / 60.0 * kMelodyPPQ;
     int at = (int)fmod(ticks, Max(1, duration)), index = 0, start = 0;
     while (index + 1 < ci.count && at >= ci.blocks[index].length) {

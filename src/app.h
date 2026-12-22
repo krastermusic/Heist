@@ -240,7 +240,7 @@ struct App {
   void previewToggle();
   void browserRemote();       // Previous / Next / Enter from a MIDI controller or host parameter
   int treeScrollX = 0, listScrollX = 0, treeScrollY = 0;
-  bool treeShut[8] = {};   // the browser tree's closed sections (Content, Places, Drives, Favourites, ...)
+  bool treeShut[10] = {};   // the browser tree's closed sections
   // 9.17 Library views (folder = kLibAll or one pack): the flat list follows the index, a type filter, a cached search
   int libVer = -1;         // the index version the list was built from
   int libType = -1;        // show only this type (-1 all)
@@ -280,7 +280,8 @@ struct App {
   //   locks (the track's own lock and its pad's lock) keep what they lock
   bool genOpen = false;
   int melodyUtility = 0, rhythmPage = 0, rhythmSource = 0;
-  int bassTarget = -1, bassOctaves = 1, bassPad = 0;
+  int bassTarget = -1, bassOctaves = 1, bassPad = 0, bassPattern = 0;
+  int phraseTarget = 0, phrasePattern = 0, phraseFrom = 1, phraseTo = 1;
   bool bassLowest = false, bassSustained = false;
   Rect genBtn;                 // the button, in window coordinates (the panel hangs from it)
   Rect genGear;                // the pattern toolbar's gear (when the button is in its menu)
@@ -294,6 +295,7 @@ struct App {
   void moveIdeasWindow();
   int rhythmPreviewEngine = -1, rhythmPreviewPattern = -1, rhythmPreviewKind = 0, rhythmPreviewSerial = -1;
   int rhythmDrag = -1, rhythmDragX = 0, rhythmSelected = 0;
+  int rhythmDragLane = 0, rhythmCompactLane = 0;
   bool rhythmWasHit = false, rhythmDragged = false;
   int rhythmPageIndex = 0, rhythmSourceEngine = 0, rhythmSourcePattern = 0, rhythmSourcePad = 0;
   MelodyRhythm rhythmBefore;
@@ -363,8 +365,12 @@ struct App {
   bool applyMelodicSpread(const MelodicSpreadPlan& plan);
   void drawMelodicSpread();
   void drawSoundHeader(Rect header);
+  void quickFxButton(Rect r, int target);
+  void drawQuickFxPanel(Rect r);
+  int quickFx = 0, quickFxScroll = 0;
   void drawSoundPower(Rect button, bool synth, bool mixer = false);
   void drawPercussion(Rect box);
+  void drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool locked);
   void drawSynthPresets(Rect button, PercPatch& patch, bool locked);
   bool loadSynthBrowserPreset(PercPatch& patch, int factory, const char* userPath);
   void stepSynthPreset(PercPatch& patch, int direction);
@@ -374,9 +380,23 @@ struct App {
   } synthBrowser[Plugin::kEngines][Engine::kPads];
   void saveSynthPreset(const char* name);
   static constexpr int kNameSynthPreset = 3902;
+  static constexpr int kNameChordIdeas = 3903;
+  static constexpr int kNameProjectChord = 3904;
+  int chordSlotRename = -1;
+  bool bassFromIdeas = false;
+  int bassIdeaEnd = 0;
+  Melody bassIdeaSource = {};
+  ChordIdeasPreset chordIdeasClipboard, chordIdeasDraft;
+  bool chordIdeasClipboardValid = false;
+  Vec<Str> chordIdeasPresetPaths;
+  Vec<int> chordIdeasPresetActions;
+  void saveChordIdeasPreset(const char* name);
+  void drawChordIdeasPresets(Rect r);
   Str synthPresetDraft;
   Vec<Str> synthPresetPaths;
   Vec<int> synthPresetActions;
+  void openAftershockBrowser(const char* action);
+  bool openTremorFile(const char* path);
   bool drawPercDepth(u32 id, Rect hit, PercPatch& patch, int parameter, const char* name, bool enabled);
   void drawSoundMix(Rect box, bool mixer = false);
   void drawPadWave(Rect box);
@@ -386,7 +406,9 @@ struct App {
   Engine::PadWave::Point wavePeaks[Engine::PadWave::kPoints] = {};
   enum { SOUND_SAMPLES, SOUND_SYNTH, SOUND_MIX };
   int soundTab = SOUND_SAMPLES;
+  u8 percLastMode[Plugin::kEngines][Engine::kPads][3] = {};
   int percPage = 0, percSource = -1, percPartial = 0;
+  int percPartialLane = 1, percPaintX = -1, percPaintY = 0;
   int percFaceScrollX = 0, percFaceScrollY = 0, percDetail = -1;
   struct PercGraphDrag {
     u32 id = 0;
@@ -1146,14 +1168,19 @@ struct App {
   int melodyClipboardCount = 0;
   int melodyClipboardView = 0;
   bool melodyArpPanel = false, melodyVoicingPanel = false, transportWasRunning = false;
+  int arpAnchorX = 0;
+  int arpPage = 0;
+  Rect arpPanelRect() const;
+  void drawArpPanel();
   int voicingAnchorX = 0;
   int chordIdeaSelected = -1, chordIdeaDrag = -1;
   int chordIdeaAuditionEngine = -1;
-  bool chordIdeaResize = false, chordIdeaAudition = false, chordIdeaVoicingOpen = false;
+  bool chordIdeaResize = false, chordIdeaAudition = false, chordIdeaSync = false, chordIdeaVoicingOpen = false;
   int chordIdeaDragX = 0, chordIdeaDragLength = 0, chordIdeaAuditionIndex = -1;
   float chordIdeaScroll = 0;
   bool chordIdeaEnsureVisible = false;
   double chordIdeaAuditionStart = 0;
+  int chordIdeaAuditionSerial = 0;
   Melody chordIdeaPreview = {};
   u32 chordIdeaPreviewHash = 0;
   bool chordIdeaPreviewValid = false;
@@ -1165,6 +1192,7 @@ struct App {
   u32 melodyVoicingSelection = 0;
   MelodyVoicing melodyVoicing;
   TextEdit melodyCustomIntervals;
+  TextEdit chordIdeaIntervals;
   bool melodySelectedId(u32 id) const;
   void melodyToggleSelection(u32 id);
   void drawMelody();
@@ -1205,7 +1233,7 @@ struct App {
   void scrollMixer(int& scroll, int range, float distance);
   void drawStrip(int x, const Strip& st, int view);
   ModT stripT(const Strip& st, int par, float range);   // a channel setting as a modulation destination (aux / master: none)
-  void drawFxView(const Strip& st);
+  void drawFxView(const Strip& st, const Rect* quick = nullptr);
   bool fader(u32 id, Rect track, float* db, float k, float minDb, bool enabled, const char* why);
   void faderMod(u32 id, const ModT& ft, Rect tr, float db, float k, float minDb, int hy, bool modMode);
   void chanMeter(Rect r, ChanRun& run);

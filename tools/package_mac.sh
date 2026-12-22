@@ -57,6 +57,7 @@ done
 /usr/bin/install -m 0644 "$root/third_party/clap/LICENSE" "$staging/CLAP-LICENSE.txt"
 /usr/bin/install -m 0644 "$root/third_party/vst3/LICENSE.txt" "$staging/VST3-LICENSE.txt"
 /usr/bin/install -m 0644 "$root/third_party/vst3/NOTE.txt" "$staging/VST3-NOTICE.txt"
+/usr/bin/install -m 0644 "$root/third_party/NITools-NOTICE.txt" "$staging/NITools-NOTICE.txt"
 
 /usr/bin/swift "$root/tools/check_mac_bundles.swift" "${staged[@]}"
 zip_name="$name-$architecture_label.zip"

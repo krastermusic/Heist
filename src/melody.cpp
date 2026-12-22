@@ -2,6 +2,7 @@
 #include "engine.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 bool Melody::add(MelodyEvent event) {
   if (count >= kMelodyEvents || event.start < 0 || event.start >= kMelodyMaxTicks) return false;
@@ -50,6 +51,17 @@ void QuantizeMelodyEvent(const Melody& lane, MelodyEvent& note) {
   note.pitch = (u8)newPitch;
   if (note.tones && note.scaleDegrees) VoiceMelodyChord(lane, note, ReadMelodyVoicing(note));
 }
+void ShapeRhythmEvent(const Melody& lane, MelodyEvent& event, const MelodyRhythm& rhythm, int cell) {
+  if (cell < 0 || cell >= kRhythmCells) return;
+  const int amount = rhythm.pitchOffset[cell];
+  if (amount) {
+    const int pitch = rhythm.pitchMode == 2 ? lane.transposeDegree(event.pitch, amount)
+                      : int(event.pitch) + amount * (rhythm.pitchMode == 1 ? 12 : 1);
+    event.pitch = (u8)Clamp(pitch, 0, 127);
+  }
+  event.velocity = (u8)Clamp(int(event.velocity) + int(rhythm.velocityOffset[cell]), 1, 127);
+}
+
 int Melody::transposeDegree(int pitch, int degrees) const {
   pitch = nearestPitch(pitch);
   while (degrees != 0) {
@@ -165,6 +177,40 @@ void VoiceMelodyChord(const Melody& lane, MelodyEvent& event, const MelodyVoicin
     event.dynamics[i] = (signed char)(int(MelodyRandom(random) % (2 * range + 1)) - range);
   }
 }
+void FormatMelodyChord(const MelodyEvent& event, char* out, size_t capacity) {
+  if (!capacity) return;
+  out[0] = 0;
+  if (!event.tones) return;
+  static const char* const names[] = {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+  const int count = Clamp(int(event.tones), 1, kMelodyTones);
+  unsigned mask = 0;
+  int lowest = event.intervals[0];
+  for (int i = 0; i < count; ++i) {
+    mask |= 1u << SpreadPitchClass(event.intervals[i]);
+    lowest = Min(lowest, int(event.intervals[i]));
+  }
+  const char* quality = nullptr;
+  for (int q = 0; q < kMelodyChordCount - 2; ++q) {
+    unsigned candidate = 0;
+    for (int i = 0; i < kMelodyChords[q].count; ++i)
+      candidate |= 1u << SpreadPitchClass(kMelodyChords[q].intervals[i]);
+    if (candidate == mask) { quality = kMelodyChords[q].name; break; }
+  }
+  const int root = SpreadPitchClass(event.pitch);
+  if (quality) {
+    const int bass = SpreadPitchClass(root + lowest);
+    if (bass != root) snprintf(out, capacity, "%s %s/%s", names[root], quality, names[bass]);
+    else snprintf(out, capacity, "%s %s", names[root], quality);
+  } else {
+    // Unrecognized voicings are shown as their actual pitch classes.
+    size_t used = 0;
+    for (int i = 0; i < count; ++i) {
+      const int written = snprintf(out + used, capacity - used, "%s%s", i ? " " : "", names[SpreadPitchClass(root + event.intervals[i])]);
+      if (written < 0 || size_t(written) >= capacity - used) break;
+      used += size_t(written);
+    }
+  }
+}
 int MelodyToneStart(const MelodyEvent& e, int tone) {
   if (!e.tones) return e.start;
   return e.start + (e.strum < 0 ? int(e.tones) - 1 - tone : tone) * abs(e.strum);
@@ -179,6 +225,17 @@ int MelodyBassPitch(const MelodyEvent& e) {
   return pitch - 12;
 }
 
+int ArpGate(const MelodyArp& arp, int step) {
+  u32 random = (u32(step) + 1u) * 0x9E3779B9u;
+  const int reduction = arp.gateVariation ? int(MelodyRandom(random) % (int(arp.gateVariation) + 1)) : 0;
+  return Max(1, int(arp.gate) * (100 - reduction) / 100);
+}
+int ArpVelocity(int velocity, int variation, int accent, bool accented, int step) {
+  u32 random = (u32(step) + 1u) * 0x85EBCA6Bu;
+  const int range = Clamp(variation, 0, 100) * 63 / 100;
+  const int offset = range ? int(MelodyRandom(random) % (2 * range + 1)) - range : 0;
+  return Clamp(velocity + offset + (accented ? Clamp(accent, 0, 100) * 63 / 100 : 0), 1, 127);
+}
 int ArpPitch(const int* pitches, int count, const MelodyArp& arp, int step) {
   int expanded[128];
   if (arp.octaves > 1) {
@@ -242,11 +299,11 @@ bool MelodyTones::next(MelodyTone& tone) {
     int start = event.start + pulse * rate;
     if (start < first) { start += rate; ++pulse; }
     if (start >= Min(end, last)) return false;
-    const int pitch = ArpPitch(sorted, pitchCount, event.arp, pulse++);
+    const int pitch = ArpPitch(sorted, pitchCount, event.arp, pulse);
     int velocity = event.velocity;
     for (int i = 0; i < event.tones; ++i)
       if (event.pitch + event.intervals[i] == pitch) { velocity += event.dynamics[i]; break; }
-    tone = {start, Min(end, start + Max(1, rate * event.arp.gate / 100)), pitch, Clamp(velocity, 1, 127)};
+    tone = {start, Min(end, start + Max(1, rate * ArpGate(event.arp, pulse++) / 100)), pitch, Clamp(velocity, 1, 127)};
     return true;
   }
   while (index < (chord ? event.tones : 1)) {
@@ -349,6 +406,7 @@ bool ForkMelodyChords(Melody& lane, int end, int only) {
     while (slices.next(a, b)) {
       MelodyEvent shaped = chord;
       shaped.start = a; shaped.length = b - a;
+      ShapeRhythmEvent(lane, shaped, ChordRhythm(lane, chord), slices.lastCell);
       MelodyTones tones(shaped, false, b - a, 0, end, false);
       MelodyTone tone;
       while (tones.next(tone)) {
@@ -499,6 +557,10 @@ void ReadChordIdeas(ChordIdeas& ideas, const Melody& lane, int end) {
       auto& block = ideas.blocks[ideas.count - 1];
       block.inversion = next->inversion; block.spread = next->spread; block.voices = next->voiceCount;
       block.bass = next->bass; block.lead = next->voiceLead; block.strum = next->strum; block.tie = next->tied; block.voiced = true;
+      if (next->quality == kMelodyChordCount - 1) {
+        block.customCount = next->customCount;
+        memcpy(block.custom, next->custom, sizeof block.custom);
+      }
       if (lane.chordKeyVoicing.scaleDegrees && lane.scale) SetChordIdeaPitch(block, lane);
       cursor += length;
     }
@@ -512,6 +574,7 @@ void SetChordIdeaDegree(ChordIdeaBlock& b, const Melody& lane, int degree, int o
   b.octave = Clamp(octave, -1, 9);
   b.pitch = Clamp(b.octave * 12 + lane.key + scale.semitones[b.degree], 0, 127);
   b.quality = kMelodyChordCount - 2;
+  b.customCount = 0;
 }
 
 void SetChordIdeaPitch(ChordIdeaBlock& b, const Melody& lane) {
@@ -525,6 +588,11 @@ void SetChordIdeaPitch(ChordIdeaBlock& b, const Melody& lane) {
 MelodyVoicing ChordIdeaVoicing(const Melody& lane, const ChordIdeaBlock& b) {
   auto v = lane.chordKeyVoicing;
   v.quality = Clamp(b.quality, 0, kMelodyChordCount - 1);
+  if (v.quality == kMelodyChordCount - 1 && b.customCount > 0) {
+    v.scaleDegrees = false;
+    v.customCount = Clamp(b.customCount, 1, kMelodyTones);
+    memcpy(v.custom, b.custom, sizeof v.custom);
+  }
   if (b.extension) {
     const int count = 2 + Clamp(b.extension, 1, 5);
     v.voices = count;
@@ -546,6 +614,24 @@ MelodyVoicing ChordIdeaVoicing(const Melody& lane, const ChordIdeaBlock& b) {
   return v;
 }
 
+void FreeChordIdeas(ChordIdeas& ideas, const Melody& lane) {
+  // Capture the pitches before changing the global chord mode.
+  for (int i = 0; i < Clamp(ideas.count, 0, kChordIdeaBlocks); ++i) {
+    auto& b = ideas.blocks[i];
+    if (b.rest) continue;
+    MelodyEvent chord = {};
+    chord.pitch = (u8)Clamp(b.pitch, 0, 127);
+    VoiceMelodyChord(lane, chord, ChordIdeaVoicing(lane, b));
+    b.pitch = chord.pitch;
+    b.degree = -1;
+    b.quality = kMelodyChordCount - 1;
+    b.customCount = chord.tones;
+    memcpy(b.custom, chord.intervals, sizeof b.custom);
+    b.voiced = true; b.inversion = 0; b.spread = 0; b.voices = chord.tones; b.extension = 0;
+    b.bass = chord.bass; b.lead = false; b.strum = chord.strum;
+  }
+}
+
 void SetChordIdeaStyle(ChordIdeas& ideas, int style) {
   // Curated generation settings. The user can adjust the amounts afterwards.
   static constexpr int settings[][4] = {
@@ -558,6 +644,7 @@ void SetChordIdeaStyle(ChordIdeas& ideas, int style) {
 }
 
 void RollChordIdea(ChordIdeaBlock& b, const Melody& lane, ChordIdeas& ideas) {
+  b.customCount = 0;
   auto roll = [&](int n) { return int(MelodyRandom(ideas.seed) % Max(1, n)); };
   const auto& scale = kSpreadScales[Clamp(lane.scale, 1, kSpreadScaleCount - 1)];
     static constexpr int paths[kChordStylesCount][7][4] = {
@@ -669,7 +756,7 @@ bool ApplyChordIdeas(Melody& lane, const ChordIdeas& ideas, int end) {
         e.pitch = (u8)Clamp(b.pitch + 12 * Clamp(ideas.masterOctave, -3, 3), 0, 127);
         e.velocity = 100; e.gate = 100; e.probability = 100; e.tied = b.tie;
         auto voicing = ChordIdeaVoicing(lane, b);
-        if (ideas.closeLead) {
+        if (ideas.closeLead && !(b.quality == kMelodyChordCount - 1 && b.customCount > 0)) {
           // Choose a nearby inversion and register, keeping the chord's root identity.
           voicing.lead = false;
           VoiceMelodyChord(result, e, voicing);
@@ -902,6 +989,98 @@ int ExtractBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest,
   return n;
 }
 
+int CopyMelodyPhrase(const Melody& lane, int fromView, int toView, MelodyEvent* out, int capacity, int end) {
+  int count = 0;
+  auto emit = [&](MelodyEvent note) {
+    if (count >= Min(capacity, kMelodyEvents)) return false;
+    note.id = 0; note.locked = 0;
+    note.hasExpandedNotes = note.expandedNote = false;
+    note.rhythmBypass = true;
+    out[count++] = note;
+    return true;
+  };
+  for (int i = 0; i < lane.count; ++i) {
+    const auto& e = lane.events[i];
+    if (bool(e.tones) != (fromView == 2) || e.start < 0 || e.start >= end ||
+        (e.tones && MelodyTieContinuation(lane, e))) continue;
+    const auto& rhythm = e.tones ? ChordRhythm(lane, e) : lane.rhythm[0];
+    const MelodyRhythm bypass = {};
+    RhythmSlices slices(e.rhythmBypass ? bypass : rhythm, e.start, Min(end, e.start + MelodyTiedTicks(lane, e)),
+                        0, end, e.tones && e.chordRhythm.steps ? e.start : 0);
+    int a, b;
+    while (slices.next(a, b)) {
+      MelodyEvent shaped = e;
+      shaped.start = a; shaped.length = b - a; shaped.gate = 100; shaped.tied = false;
+      ShapeRhythmEvent(lane, shaped, rhythm, slices.lastCell);
+      shaped.chordRhythm = {};
+      if (e.tones && toView == 1) {
+        MelodyTones tones(shaped, false, b - a, 0, end);
+        MelodyTone tone;
+        while (tones.next(tone)) {
+          int repeats = Clamp(e.editValue(LANE_REPEAT), 1, Max(1, tone.end - tone.start));
+          for (int r = 0; r < repeats; ++r) {
+            MelodyEvent note = shaped;
+            note.start = tone.start + (tone.end - tone.start) * r / repeats;
+            note.length = (tone.end - tone.start) * (r + 1) / repeats - (note.start - tone.start);
+            note.pitch = Clamp(tone.pitch, 0, 127); note.velocity = tone.velocity;
+            note.tones = note.bass = note.arpBass = 0; note.arp = {};
+            note.scaleDegrees = false; note.setEditValue(LANE_REPEAT, 1);
+            if (note.length > 0 && !emit(note)) return -1;
+          }
+        }
+      } else if (!emit(shaped)) return -1;
+    }
+  }
+  if (fromView != 1 || toView != 2) return count;
+  // Group notes with matching timing into editable custom chords.
+  bool consumed[kMelodyEvents] = {};
+  int written = 0;
+  for (int i = 0; i < count; ++i) {
+    if (consumed[i]) continue;
+    auto chord = out[i];
+    int pitches[kMelodyTones], voices = 0;
+    for (int j = i; j < count; ++j) {
+      const auto& note = out[j];
+      if (consumed[j] || note.start != chord.start || note.length != chord.length) continue;
+      bool duplicate = false;
+      for (int t = 0; t < voices; ++t) duplicate |= pitches[t] == note.pitch;
+      if (!duplicate && voices == kMelodyTones) continue;
+      if (!duplicate) pitches[voices++] = note.pitch;
+      consumed[j] = true;
+    }
+    std::sort(pitches, pitches + voices);
+    chord.pitch = pitches[0]; chord.tones = voices; chord.quality = kMelodyChordCount - 1;
+    chord.customCount = chord.voiceCount = voices;
+    chord.inversion = chord.spread = chord.scaleDegrees = chord.voiceLead = 0;
+    for (int t = 0; t < voices; ++t) chord.intervals[t] = chord.custom[t] = pitches[t] - pitches[0];
+    out[written++] = chord;
+  }
+  return written;
+}
+
+int ExtractRhythmicBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest, int octaves, int end, bool sustained) {
+  MelodyEvent chords[kMelodyEvents];
+  int count = 0;
+  if (sustained) {
+    for (int i = 0; i < lane.count; ++i) {
+      const auto& e = lane.events[i];
+      if (!e.tones || e.start >= end || MelodyTieContinuation(lane, e)) continue;
+      if (count >= kMelodyEvents) return -1;
+      chords[count] = e;
+      chords[count].length = Min(end - e.start, MelodyTiedTicks(lane, e));
+      chords[count++].gate = 100;
+    }
+  } else {
+    count = CopyMelodyPhrase(lane, 2, 2, chords, kMelodyEvents, end);
+    if (count < 0) return -1;
+  }
+  Melody materialized = {};
+  for (int i = 0; i < count; ++i) materialized.events[materialized.count++] = chords[i];
+  count = ExtractBass(materialized, out, capacity, lowest, octaves, end);
+  for (int i = 0; i < count; ++i) { out[i].gate = 100; out[i].rhythmBypass = true; }
+  return count;
+}
+
 
 // Materialize the non-destructive grid for tools that require a note list.
 bool ApplyMelodyRhythm(Melody& lane, int kind, int end) {
@@ -911,7 +1090,7 @@ bool ApplyMelodyRhythm(Melody& lane, int kind, int end) {
   result.rhythm[kind] = {};
   for (int i = 0; i < lane.count; ++i) {
     const auto& e = lane.events[i];
-    if (bool(e.tones) != bool(kind) || e.locked || e.expandedNote) {
+    if (bool(e.tones) != bool(kind) || e.locked || e.rhythmBypass || e.start >= end) {
       if (!result.add(e)) return false;
       continue;
     }
@@ -926,10 +1105,78 @@ bool ApplyMelodyRhythm(Melody& lane, int kind, int end) {
     while (slices.next(a, b)) {
       MelodyEvent shaped = e;
       shaped.id = 0; shaped.start = a; shaped.length = b - a; shaped.gate = 100;
+      ShapeRhythmEvent(lane, shaped, rhythm, slices.lastCell);
       shaped.tied = false; shaped.chordRhythm = {};
       if (!result.add(shaped)) return false;
     }
   }
   lane = result;
+  return true;
+}
+
+// Versioned, platform-independent chord-ideas files and project slots.
+Str EncodeChordIdeasPreset(const ChordIdeasPreset& p) {
+  const auto& c = p.ideas;
+  const auto& v = p.voicing;
+  Str s = Str::fmt("1 %d %d %d %d %d %d %d %d %d %d %d %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+    p.key, p.scale, c.count, c.rate, c.movement, c.movementVariation, c.restAmount, c.chordCount,
+    c.voicingVariation, c.style, c.masterOctave, c.seed, c.closeLead,
+    v.quality, v.inversion, v.spread, v.voices, v.strum, v.dynamics, v.lead, v.scaleDegrees,
+    v.customCount, int(v.bass), int(v.arpBass), int(v.arp.mode), int(v.arp.rate), int(v.arp.octaves), int(v.arp.gate));
+  s += Str::fmt(" %d %d", int(v.arp.gateVariation), int(v.arp.keepBass)).c();
+  for (int t = 0; t < kMelodyTones; ++t) s += Str::fmt(" %d", int(v.custom[t])).c();
+  for (int i = 0; i < Clamp(c.count, 0, kChordIdeaBlocks); ++i) {
+    const auto& b = c.blocks[i];
+    s += Str::fmt(" %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+      b.length, b.pitch, b.quality, b.rest, b.locked, b.degree, b.octave, b.inversion,
+      b.spread, b.voices, b.bass, b.lead, b.voiced, b.extension, b.strum, b.tie, b.customCount, 0).c();
+    for (int t = 0; t < kMelodyTones; ++t) s += Str::fmt(" %d", int(b.custom[t])).c();
+  }
+  return s;
+}
+
+bool DecodeChordIdeasPreset(const char* text, ChordIdeasPreset& out) {
+  if (!text) return false;
+  const char* p = text;
+  bool ok = true;
+  auto number = [&](long lo, long hi) -> long {
+    while (*p == ' ' || *p == '\t') ++p;
+    char* end = nullptr;
+    long n = strtol(p, &end, 10);
+    if (end == p || n < lo || n > hi) { ok = false; return 0; }
+    p = end;
+    return n;
+  };
+  if (number(1, 1) != 1) return false;
+  ChordIdeasPreset tmp = {};
+  auto& c = tmp.ideas; auto& v = tmp.voicing;
+  tmp.key = number(0, 11); tmp.scale = number(0, kSpreadScaleCount - 1);
+  c.count = number(1, kChordIdeaBlocks); c.rate = number(1, kMelodyMaxTicks);
+  c.movement = number(0, 12); c.movementVariation = number(0, 12); c.restAmount = number(0, 100);
+  c.chordCount = number(1, kChordIdeaBlocks); c.voicingVariation = number(0, 100);
+  c.style = number(0, kChordStylesCount - 1); c.masterOctave = number(-3, 3);
+  c.seed = (u32)number(0, 4294967295L); c.closeLead = number(0, 1); c.initialized = 1;
+  v.quality = number(0, kMelodyChordCount - 1); v.inversion = number(0, 8);
+  v.spread = number(0, 16); v.voices = number(0, kMelodyTones); v.strum = number(-32768, 32767);
+  v.dynamics = number(-127, 127); v.lead = number(0, 1); v.scaleDegrees = number(0, 1);
+  v.customCount = number(0, kMelodyTones); v.bass = number(0, 2); v.arpBass = number(0, 2);
+  v.arp.mode = number(0, ARP_MODES - 1); v.arp.rate = number(0, kArpRates - 1);
+  v.arp.octaves = number(0, 8); v.arp.gate = number(0, 100);
+  v.arp.gateVariation = number(0, 100); v.arp.keepBass = number(0, 1);
+  for (int t = 0; t < kMelodyTones; ++t) v.custom[t] = number(-128, 127);
+  for (int i = 0; i < c.count && ok; ++i) {
+    auto& b = c.blocks[i];
+    b.length = number(1, kMelodyMaxTicks); b.pitch = number(0, 127);
+    b.quality = number(0, kMelodyChordCount - 1); b.rest = number(0, 1); b.locked = number(0, 1);
+    b.degree = number(-1, 127); b.octave = number(-2, 10); b.inversion = number(0, 8);
+    b.spread = number(0, 16); b.voices = number(0, kMelodyTones); b.bass = number(0, 2);
+    b.lead = number(0, 1); b.voiced = number(0, 1); b.extension = number(0, 5);
+    b.strum = number(-32768, 32767); b.tie = number(0, 1); b.customCount = number(0, kMelodyTones);
+    number(0, 0);
+    for (int t = 0; t < kMelodyTones; ++t) b.custom[t] = number(-128, 127);
+  }
+  while (*p == ' ' || *p == '\r' || *p == '\n') ++p;
+  if (!ok || *p) return false;
+  out = tmp;
   return true;
 }

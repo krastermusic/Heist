@@ -3,28 +3,28 @@
 const PercParam kPercParams[] = {
   {"Pitch", -72, 72, -24, " st"}, {"Fine", -100, 100, 0, " ct"}, {"Shape", 0, 1, 1, ""},
   {"Pulse width", .04f, .96f, .5f, ""}, {"Hard sync", 0, 1, 0, ""}, {"FM", 0, 48, 0, " st"},
-  {"Phase", 0, 1, 0, ""}, {"Spectrum", 0, 2, 0, "", false, true}, {"Peak", 0, 1, 0, ""},
-  {"Roll", 0, 1, .2f, ""}, {"Space", 0, 1, .5f, ""}, {"Partial decay", 0, 1, .45f, ""},
-  {"Cloud", 0, 2, .8f, ""}, {"Noise", 0, 2, 0, ""}, {"Sub", 0, 2, .25f, ""},
-  {"Sub octave", 1, 3, 1, "", false, true}, {"Noise tone", 20, 20000, 3200, " Hz", true},
+  {"Phase", 0, 1, 0, ""}, {"Harmonics mode", 0, 2, 0, "", false, true}, {"Peak", 0, 1, 0, ""},
+  {"Roll", 0, 1, .2f, ""}, {"Space", 0, 1, .5f, ""}, {"Harmonic decay", 0, 1, .45f, ""},
+  {"Oscillator level", 0, 2, .8f, ""}, {"Noise", 0, 2, 0, ""}, {"Sub", 0, 2, .25f, ""},
+  {"Sub octave", 1, 3, 1, "", false, true}, {"Noise tone", 6.875f, 28160, 3200, " Hz", true},
   {"Noise width", 0, 1, .65f, ""}, {"Stereo", 0, 1, .55f, ""},
   {"Pre model", 0, 7, 0, "", false, true}, {"Pre drive", 0, 1, 0, ""},
   {"Filter model", 0, 1, 1, "", false, true}, {"Response", 0, 9, 0, "", false, true},
-  {"Cutoff", 20, 22000, 7500, " Hz", true}, {"Resonance", 0, 1, .1f, ""}, {"Filter drive", 0, 1, 0, ""},
+  {"Cutoff", 6.875f, 28160, 7500, " Hz", true}, {"Resonance", 0, 1, .1f, ""}, {"Filter drive", 0, 1, 0, ""},
   {"Post model", 0, 7, 0, "", false, true}, {"Post drive", 0, 1, 0, ""},
   {"Attack", 0, 10, .0002f, " s", true}, {"Hold", 0, 5, 0, " s", true},
   {"Decay", .0001f, 10, .36f, " s", true}, {"Curve", 0, 1, .78f, ""}, {"Velocity", 0, 1, .7f, ""},
-  {"Attack", 0, .5f, 0, " s", true}, {"Hold", 0, .25f, 0, " s", true},
-  {"Decay", .0001f, .5f, .055f, " s", true}, {"Curve", 0, 1, .85f, ""}, {"Velocity", 0, 1, 0, ""},
-  {"Attack", 0, 5, 0, " s", true}, {"Hold", 0, 2.5f, 0, " s", true},
-  {"Decay", .0001f, 5, .45f, " s", true}, {"Curve", 0, 1, .6f, ""}, {"Velocity", 0, 1, 0, ""},
-  {"LFO 1 rate", .01f, 1024, 10, " Hz", true}, {"LFO 1 wave", 0, 4, 0, "", false, true},
+  {"Attack", 0, 10, 0, " s", true}, {"Hold", 0, .25f, 0, " s", true},
+  {"Decay", .0001f, 10, .055f, " s", true}, {"Curve", 0, 1, .85f, ""}, {"Velocity", 0, 1, 0, ""},
+  {"Attack", 0, 10, 0, " s", true}, {"Hold", 0, 2.5f, 0, " s", true},
+  {"Decay", .0001f, 10, .45f, " s", true}, {"Curve", 0, 1, .6f, ""}, {"Velocity", 0, 1, 0, ""},
+  {"LFO 1 rate", .01f, 1024, 10, " Hz", true}, {"LFO 1 shape", 0, 4, 0, ""},
   {"LFO 1 phase", 0, 1, 0, ""}, {"LFO 1 sync", 0, 1, 0, "", false, true},
   {"LFO 1 free", 0, 1, 0, "", false, true}, {"LFO 1 unipolar", 0, 1, 0, "", false, true},
-  {"LFO 2 rate", .01f, 64, 2, " Hz", true}, {"LFO 2 wave", 0, 4, 0, "", false, true},
+  {"LFO 2 rate", .01f, 1024, 2, " Hz", true}, {"LFO 2 shape", 0, 4, 0, ""},
   {"LFO 2 phase", 0, 1, 0, ""}, {"LFO 2 sync", 0, 1, 0, "", false, true},
   {"LFO 2 free", 0, 1, 0, "", false, true}, {"LFO 2 unipolar", 0, 1, 0, "", false, true},
-  {"S&H rate", .01f, 128, 8, " Hz", true}, {"S&H slew", 0, .5f, .012f, " s", true},
+  {"S&H rate", .01f, 1024, 8, " Hz", true}, {"S&H slew", 0, .5f, .012f, " s", true},
   {"S&H sync", 0, 1, 0, "", false, true}, {"Repeats", 0, 12, 0, "", false, true},
   {"Interval", .001f, .5f, .012f, " s", true}, {"Synth level", 0, 2, .8f, ""}, {"Synth pan", -1, 1, 0, ""},
   {"Sample level", 0, 2, 1, ""}, {"Oversampling", 0, 3, 0, "", false, true},
@@ -73,6 +73,16 @@ const PercParam kPercParams[] = {
   {"Pad decay shape", -1, 1, 0, ""},
   {"Pad release curve", -1, 1, 0, ""},
   {"Pad envelope format", 0, 1, 1, "", false, true},
+  {"Noise peak", 0, 1, 0, ""},
+  {"Pre bypass", 0, 1, 0, "", false, true},
+  {"Post bypass", 0, 1, 0, "", false, true},
+  {"Aftershock control 1", 0, 1, .5f, ""},
+  {"Aftershock control 2", 0, 1, .5f, ""},
+  {"Aftershock control 3", 0, 1, .5f, ""},
+  {"Aftershock control 4", 0, 1, .5f, ""},
+  {"Tremor fader response", 0, 1, 0, "", false, true},
+  {"Tremor filter mode", -1, 1, -1, ""},
+  {"Source polarity flags", 0, 4194303, 0, "", false, true},
 
 };
 static_assert(__atomic_always_lock_free(sizeof(float), nullptr));
@@ -81,6 +91,16 @@ const char* const kPercSources[] = {
   "Amp", "Fast", "Slow", "LFO 1", "LFO 2", "S&H", "Velocity", "MIDI note", "Random", "Repeat ramp", "Step cutoff",
   "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Amp × velocity", "Fast × velocity", "Slow × velocity"
 };
+const char* PercLocalSourceName(int source) {
+  if (source >= 0 && source < PS_SOURCES) return kPercSources[source];
+  if (source == kPercGlfo1) return "GLFO 1";
+  if (source == kPercGlfo2) return "GLFO 2";
+  static const char* const macros[] = {"AS control 1", "AS control 2", "AS control 3", "AS control 4"};
+  static const char* const graphs[] = {"Graph 1", "Graph 2", "Graph 3", "Graph 4"};
+  if (source >= kPercAsMacro1 && source <= kPercAsMacro4) return macros[source - kPercAsMacro1];
+  if (source >= kPercGraph1 && source <= kPercGraph4) return graphs[source - kPercGraph1];
+  return "Source";
+}
 
 static constexpr float pi = 3.14159265358979323846f;
 static constexpr int controlPeriod = 16;
@@ -93,6 +113,16 @@ static float Fit(int i, float x) {
   x = Clamp(x, p.lo, p.hi);
   return p.option ? roundf(x) : x;
 }
+static bool TremorFader(int i) {
+  return i == PS_CLOUD || i == PS_NOISE || i == PS_SUB || i == PS_LEVEL;
+}
+static float TremorFaderGain(float travel) {
+  travel = Clamp(travel, 0.f, 1.f);
+  return 2 * travel * travel * travel;
+}
+static float TremorFaderTravel(float gain) {
+  return cbrtf(Clamp(gain / 2, 0.f, 1.f));
+}
 
 PercPatch::PercPatch() {
   for (int i = 0; i < PS_COUNT; ++i) value[i] = kPercParams[i].initial;
@@ -101,8 +131,64 @@ PercPatch& PercPatch::operator=(const PercPatch& p) {
   if (this == &p) return *this;
   for (int i = 0; i < PS_COUNT; ++i) set(i, p.get(i));
   for (int i = 0; i < kRoutes; ++i) AtomicStore(&route[i], AtomicLoad(&p.route[i]));
+  for (int i = 0; i < 4; ++i) setGraph(i, p.getGraph(i));
   AtomicStore(&mode, AtomicLoad(&p.mode));
   return *this;
+}
+void PercPatch::setGraph(int index, const PercGraph& graph) {
+  if (index < 0 || index >= 4) return;
+  auto& g = graphs[index];
+  AtomicStore(&g.length, 0);
+  float step = isfinite(graph.stepBeats) ? Clamp(graph.stepBeats, .001f, 64.f) : .25f;
+  __atomic_store(&g.stepBeats, &step, __ATOMIC_RELAXED);
+  for (int i = 0; i < 128; ++i) AtomicStore(&g.value[i], (u8)Min((int)graph.value[i], 127));
+  AtomicStore(&g.length, Clamp(graph.length, 0, 128));
+}
+PercGraph PercPatch::getGraph(int index) const {
+  PercGraph out;
+  if (index < 0 || index >= 4) return out;
+  const auto& g = graphs[index];
+  out.length = AtomicLoad(&g.length);
+  __atomic_load(&g.stepBeats, &out.stepBeats, __ATOMIC_RELAXED);
+  for (int i = 0; i < 128; ++i) out.value[i] = AtomicLoad(&g.value[i]);
+  return out;
+}
+float PercPatch::graphValue(int index, double beat) const {
+  if (index < 0 || index >= 4 || !isfinite(beat)) return 0;
+  const auto& g = graphs[index];
+  const int length = AtomicLoad(&g.length);
+  float step;
+  __atomic_load(&g.stepBeats, &step, __ATOMIC_RELAXED);
+  if (length <= 0 || length > 128 || step <= 0) return 0;
+  double pos = fmod(floor(beat / step), (double)length);
+  if (pos < 0) pos += length;
+  return AtomicLoad(&g.value[(int)pos]) / 127.f;
+}
+Str PercGraphText(const PercGraph& graph) {
+  char hex[257];
+  const int n = Clamp(graph.length, 0, 128);
+  for (int i = 0; i < n; ++i) snprintf(hex + 2 * i, 3, "%02x", (unsigned)graph.value[i]);
+  hex[2 * n] = 0;
+  char text[288];
+  snprintf(text, sizeof text, "%.9g %s", graph.stepBeats, hex);
+  return Str(text);
+}
+bool PercParseGraph(const char* text, PercGraph& graph) {
+  float step; int used = 0;
+  if (!text || sscanf(text, "%f %n", &step, &used) != 1 || !used ||
+      !isfinite(step) || step < .001f || step > 64.f) return false;
+  const char* hex = text + used;
+  size_t n = strspn(hex, "0123456789abcdefABCDEF");
+  if (!n || n > 256 || n % 2 || (hex[n] && hex[n] != '\n' && hex[n] != '\r')) return false;
+  PercGraph next; next.stepBeats = step; next.length = (int)n / 2;
+  for (int i = 0; i < next.length; ++i) {
+    char pair[3] = {hex[2*i], hex[2*i+1], 0};
+    int v = (int)strtol(pair, nullptr, 16);
+    if (v > 127) return false;
+    next.value[i] = (u8)v;
+  }
+  graph = next;
+  return true;
 }
 void PercPatch::setSourceEnabled(bool synth, bool enabled) {
   int previous = AtomicLoad(&mode);
@@ -125,7 +211,7 @@ void PercPatch::set(int i, float x) {
 static unsigned RouteKey(int src, int dst) { return (unsigned)((dst + 1) << 8) | (unsigned)src; }
 static float RouteDepth(unsigned w) { return (int(w >> 16) - 32768) / 32767.f; }
 void PercPatch::setRoute(int src, int dst, float d) {
-  if (src < 0 || src == kPercTransMod || src >= kPercTransMod + MS_COUNT || !PercSynthParam(dst) || !isfinite(d)) return;
+  if (!PercValidSource(src) || !PercModDestination(dst) || !isfinite(d)) return;
   const unsigned key = RouteKey(src, dst);
   const int amount = (int)lroundf(32767 * Clamp(d, -1.f, 1.f));
   const unsigned packed = amount ? key | (unsigned(amount + 32768) << 16) : 0;
@@ -165,7 +251,7 @@ u32 PercPatch::transModSources(int destination) const {
   for (int i = 0; i < kRoutes; ++i) {
     int src, dst;
     float amount;
-    if (routeAt(i, src, dst, amount) && src > kPercTransMod && (destination < 0 || dst == destination))
+    if (routeAt(i, src, dst, amount) && src > kPercTransMod && src < kPercTransMod + MS_COUNT && (destination < 0 || dst == destination))
       sources |= 1u << (src - kPercTransMod);
   }
   return sources;
@@ -173,12 +259,17 @@ u32 PercPatch::transModSources(int destination) const {
 bool PercPatch::modified() const {
   if (AtomicLoad(&mode) != PS_SAMPLE) return true;
   for (int i = 0; i < PS_COUNT; ++i) if (get(i) != kPercParams[i].initial) return true;
+  for (int i = 0; i < 4; ++i) if (AtomicLoad(&graphs[i].length)) return true;
   for (const auto& slot : route) if (AtomicLoad(&slot)) return true;
   return false;
 }
 bool PercPatch::equals(const PercPatch& p) const {
   if (AtomicLoad(&mode) != AtomicLoad(&p.mode)) return false;
   for (int i = 0; i < PS_COUNT; ++i) if (get(i) != p.get(i)) return false;
+  for (int i = 0; i < 4; ++i) {
+    const PercGraph a = getGraph(i), b = p.getGraph(i);
+    if (a.length != b.length || (a.length && (a.stepBeats != b.stepBeats || memcmp(a.value, b.value, a.length)))) return false;
+  }
   int a = 0, b = 0;
   for (int i = 0; i < kRoutes; ++i) {
     int src, dst;
@@ -208,6 +299,14 @@ Str PercSaveSynthPreset(const PercPatch& patch) {
     snprintf(line, sizeof line, "route %d %d %.9g\n", source, destination, depth);
     text += line;
   }
+  for (int i = 0; i < 4; ++i) {
+    const PercGraph g = patch.getGraph(i);
+    if (g.length) {
+      char graphLine[312];
+      snprintf(graphLine, sizeof graphLine, "graph %d %s\n", i, PercGraphText(g).c());
+      text += graphLine;
+    }
+  }
   text += "end\n";
   return text;
 }
@@ -217,6 +316,7 @@ bool PercLoadSynthPreset(const char* text, PercPatch& patch) {
   if (strncmp(text, kSynthPresetHeader, headerLength)) return false;
   PercPatch next(patch);
   next.removeRoutes();
+  for (int i = 0; i < 4; ++i) next.setGraph(i, PercGraph());
   for (int parameter = 0; parameter < PS_COUNT; ++parameter)
     if (PercSynthParam(parameter)) next.set(parameter, kPercParams[parameter].initial);
 
@@ -233,19 +333,44 @@ bool PercLoadSynthPreset(const char* text, PercPatch& patch) {
         PercSynthParam(parameter) && isfinite(value)) {
       next.set(parameter, value);
     } else if (sscanf(line, "route %d %d %f%n", &source, &parameter, &value, &count) == 3 && line + count == end &&
-               source >= 0 && source != kPercTransMod && source < kPercTransMod + MS_COUNT &&
+               PercValidSource(source) &&
                PercSynthParam(parameter) && isfinite(value)) {
       next.setRoute(source, parameter, value);
       if (value != 0 && next.depth(source, parameter) == 0) return false;
+    } else if (sscanf(line, "graph %d %n", &source, &count) == 1 && count && source >= 0 && source < 4) {
+      PercGraph graph;
+      if (!PercParseGraph(line + count, graph)) return false;
+      next.setGraph(source, graph);
     } else return false;
     line = end + 1;
   }
   return false;
 }
 
+// Tremor uses a shared time law with separate Amp, Fast and Slow multipliers.
+static bool PercTremorTime(int i) {
+  return i == PS_AMP_A || i == PS_AMP_H || i == PS_AMP_D ||
+         i == PS_FAST_A || i == PS_FAST_H || i == PS_FAST_D ||
+         i == PS_SLOW_A || i == PS_SLOW_H || i == PS_SLOW_D;
+}
+static bool PercTremorHold(int i) {
+  return i == PS_AMP_H || i == PS_FAST_H || i == PS_SLOW_H;
+}
+
+static float PercTremorTimeScale(int i) {
+  if (i >= PS_FAST_A && i <= PS_FAST_D) return .05f;
+  if (i >= PS_SLOW_A && i <= PS_SLOW_D) return .5f;
+  return 1.f;
+}
+
 float PercToUnit(int i, float value) {
   auto& p = kPercParams[i];
   value = Fit(i, value);
+  if (PercTremorTime(i)) {
+    const float seconds = value / PercTremorTimeScale(i);
+    const float power = PercTremorHold(i) ? seconds / 5.f : (seconds - .004f) / 9.996f;
+    return powf(Clamp(power, 0.f, 1.f), .4f);
+  }
   if (!p.log) return (value - p.lo) / (p.hi - p.lo);
   const float offset = p.lo == 0 ? .0001f : 0;
   return logf((value + offset) / (p.lo + offset)) / logf((p.hi + offset) / (p.lo + offset));
@@ -253,23 +378,65 @@ float PercToUnit(int i, float value) {
 float PercFromUnit(int i, float t) {
   auto& p = kPercParams[i];
   t = Clamp(t, 0.f, 1.f);
+  if (PercTremorTime(i)) {
+    const float power = powf(t, 2.5f);
+    return PercTremorTimeScale(i) * (PercTremorHold(i) ? 5.f * power : .004f + 9.996f * power);
+  }
   if (!p.log) return Mix(p.lo, p.hi, t);
   const float offset = p.lo == 0 ? .0001f : 0;
   return (p.lo + offset) * powf((p.hi + offset) / (p.lo + offset), t) - offset;
 }
+
+// Imported controls retain the original normalized travel where the native
+// parameter uses different units. Routes must operate in that same travel.
+float PercTremorToUnit(int i, float v) {
+  if (TremorFader(i)) return TremorFaderTravel(v);
+  if (i == PS_PRE_MODE || i == PS_POST_MODE) return Clamp((v - 1) / 6, 0.f, 1.f);
+  if (i == PS_TREMOR_FILTER_MODE) return Clamp(v, 0.f, 1.f);
+  if (i == PS_FILTER) return v == PS_BYPASS ? 0.f : 1.f;
+  if (i == PS_SPECTRUM) return v == PS_OVERTONES ? 1.f : 0.f;
+  if (i == PS_PITCH) return (v + 60.f) / 127.f;
+  if (i == PS_NOISE_TONE) return powf(Clamp((v - 30) / 14970, 0.f, 1.f), .25f);
+  if (i == PS_CUTOFF) return (log2f(Max(v, 1.f) / 440.f) + 6.f) / 12.f;
+  if (i == PS_LFO1_RATE || i == PS_LFO2_RATE || i == PS_SH_RATE)
+    return (log2f(Max(v, .001f)) + 2.f) / 12.f;
+  return PercToUnit(i, v);
+}
+float PercTremorFromUnit(int i, float u) {
+  u = Clamp(u, 0.f, 1.f);
+  if (TremorFader(i)) return TremorFaderGain(u);
+  if (i == PS_PRE_MODE || i == PS_POST_MODE) return 1 + roundf(6 * u);
+  if (i == PS_TREMOR_FILTER_MODE) return u;
+  if (i == PS_FILTER) return u >= .5f ? PS_LP12 : PS_BYPASS;
+  if (i == PS_SPECTRUM) return u > .5f ? PS_OVERTONES : PS_MEMBRANE;
+  if (i == PS_PITCH) return 127.f * u - 60.f;
+  if (i == PS_NOISE_TONE) return 30 + 14970 * u * u * u * u;
+  if (i == PS_CUTOFF) return Fit(i, 440.f * exp2f(12.f * u - 6.f));
+  if (i == PS_LFO1_RATE || i == PS_LFO2_RATE || i == PS_SH_RATE)
+    return Fit(i, exp2f(12.f * u - 2.f));
+  return PercFromUnit(i, u);
+}
+float PercPatch::toUnit(int param, float v) const {
+  return get(PS_TREMOR_FADERS) ? Clamp(PercTremorToUnit(param, v), 0.f, 1.f) : PercToUnit(param, v);
+}
+float PercPatch::fromUnit(int param, float v) const {
+  return get(PS_TREMOR_FADERS) ? PercTremorFromUnit(param, v) : PercFromUnit(param, v);
+}
 void PercSpectrum(int mode, float peak, float roll, float space, float decay,
                   float* ratios, float* weights, float* damping) {
-  constexpr float membrane[8] = {1, 1.593341f, 2.135549f, 2.295417f, 2.653066f, 2.917295f, 3.155465f, 3.500147f};
+  // Tremor uses membrane or harmonic spacing. Legacy Cluster falls back to Membrane.
+  constexpr float membrane[8] = {1, 1.59f, 2.14f, 2.30f, 2.65f, 2.92f, 3.16f, 3.50f};
+  constexpr float harmonic[8] = {0, 3, -3, 6, -6, 9, -9, 12};
   const float centre = peak * 7;
-  const float sigma = .25f + 4.f * roll;
-  const float norm = (1.f - roll) / (2 * sigma * sigma);
+  const float rollSlope = 8 * (1 - roll) * (1 - roll);
   float sum = 0;
   for (int i = 0; i < 8; ++i) {
-    const float d = i - centre;
-    const float oct = mode == PS_CLUSTER ? i / 8.f : log2f(mode == PS_OVERTONES ? float(i + 1) : membrane[i]);
-    ratios[i] = exp2f(2 * space * oct);
-    weights[i] = expf(-norm * d * d);
-    damping[i] = decay * decay * (14 * fabsf(d) + 2 * d * d);
+    const float distance = fabsf(i - centre);
+    if (mode != PS_MEMBRANE) ratios[i] = exp2f(space * harmonic[i] / 12);
+    else ratios[i] = 1 + 2 * space * (membrane[i] - 1);
+    weights[i] = exp2f(-rollSlope * distance);
+    // Convert exponential decay to the rate used by the per-sample smoother.
+    damping[i] = 1.38629436f * decay * distance;
     sum += weights[i];
   }
   for (int i = 0; i < 8; ++i) weights[i] /= sum;
@@ -339,11 +506,12 @@ float PercVoice::Filter::run(float x, float g, float k, int response, bool fat, 
 
   // Four trapezoidal one-poles. Solve the linear loop before applying input-stage compression.
   const float G = g / (1 + g), H = 1 - G;
-  const float fb = Clamp((1.414214f - k) * 2.65f, 0.f, 3.7f) * (1 - .5f * drive);
+  const float fb = Clamp((1.414214f - k) * 2.72f, 0.f, 4.08f) * (1 - .5f * drive);
   x *= 1 + 4 * drive;
   if (drive > 0) x /= sqrtf(1 + .25f * drive * x * x);
   const float gg = G * G;
-  const float u = (x - fb * H * (d + G * c + gg * b + gg * G * a)) / (1 + fb * gg * gg);
+  float u = (x - fb * H * (d + G * c + gg * b + gg * G * a)) / (1 + fb * gg * gg);
+  if (fb > 3.8f) u /= sqrtf(1 + .12f * (fb - 3.8f) * u * u);
   const float p1 = G * (u - a) + a, p2 = G * (p1 - b) + b;
   const float p3 = G * (p2 - c) + c, p4 = G * (p3 - d) + d;
   a = Tiny(2 * p1 - a); b = Tiny(2 * p2 - b); c = Tiny(2 * p3 - c); d = Tiny(2 * p4 - d);
@@ -360,6 +528,126 @@ float PercVoice::Filter::run(float x, float g, float k, int response, bool fat, 
     case PS_HP_BP: return hp + bp;
     default: return u;
   }
+}
+
+float PercVoice::Filter::tremorNoise(float x, float g, float k) {
+  a = Tiny(a + g * b);
+  b = Tiny(b + g * (x - k * b - a));
+  const float first = b;
+  a = Tiny(a + g * b);
+  b = Tiny(b + g * (x - k * b - a));
+  return .5f * (first + b);
+}
+static float TremorAsym(float x) {
+  const float a = 2 * 5.0726f / (5.0726f + 4.234f);
+  const float t = tanhf(x / 105.6f);
+  return 105.6f * t / (1 + (a - 1) * t);
+}
+static float TremorDiode(float x) {
+  const bool positive = x >= 0;
+  const float v = Min(fabsf(x) * .728155f, 48.f);
+  const float is = positive ? 5.09e-9f : 3.07e-9f;
+  const float n = positive ? .05f : .049f;
+  const float r = 4077.67f;
+  float current = Max(0.f, (v - n * log1pf(v / (r * is))) / r);
+  for (int j = 0; j < 3; ++j) {
+    const float residual = r * current + n * log1pf(current / is) - v;
+    current = Max(0.f, current - residual / (r + n / (current + is)));
+  }
+  return copysignf(1.37333f * Max(0.f, v - r * current), x);
+}
+static float TremorFilterDiode(float x) {
+  const float v = .5f * fabsf(x), r = 1500.f, is = 5.09e-9f, n = .05f;
+  float current = Max(0.f, (v - n * log1pf(v / (r * is))) / r);
+  for (int j = 0; j < 3; ++j) {
+    const float residual = r * current + n * log1pf(current / is) - v;
+    current = Max(0.f, current - residual / (r + n / (current + is)));
+  }
+  return copysignf(2000 * current, x);
+}
+#include "aftershock_tables.inc"
+
+static float TremorDrive(int mode, float x, float gain, float* state, const float* coeff) {
+  const float z = x * gain;
+  if (mode == 4) return Clamp(TremorSat(10 * z) / TremorSat(10 * gain), -1.f, 1.f);
+  if (mode == 5) return .75f * Clamp(10 * z, -1.f, 1.f) / Clamp(10 * gain, -1.f, 1.f);
+  if (mode == 6) {
+    const float v = 10 * z;
+    return TremorSat((3 * TremorSat(v) - 2 * v) / TremorSat(10 * gain));
+  }
+  const float high = coeff[0], low = coeff[1], dc = coeff[2];
+  state[0] += high * (z - state[0]);
+  state[1] += low * (state[0] - state[1]);
+  float u = (state[0] - state[1]) * (1 - low);
+  if (mode == 0) u = asTables.read(asTables.diode, 4096 + 64 * u);
+  else if (mode == 1) u = asTables.soft(u);
+  else {
+    const float y = 20.1f * u;
+    const float h = y < 0 ? (mode == 3 ? -1.f : -19.f) : 19.f;
+    const float t = Clamp(y - h, -2.f, 2.f);
+    if (y < (mode == 3 ? -1.f : -19.f) || y > 19.f)
+      u = (h + t * (1 - .25f * t * t + .0625f * fabsf(t * t * t))) / 20.1f;
+  }
+  state[2] += high * (u - state[2]);
+  const float out = state[2] - state[3];
+  state[3] = Tiny(state[3] + dc * out);
+  return out;
+}
+
+float PercVoice::Filter::tremor(float x, const float* k, int mode, bool fat, float dcStep) {
+  const int key = mode + (fat ? 32 : 0);
+  if (key != tremorMode) {
+    a = b = c = d = dc = low2 = band2 = tap1 = tap2 = 0;
+    tremorMode = key;
+  }
+  if (!fat) {
+    auto limit = [](float y) { return 105.6f * asTables.soft(y / 105.6f); };
+    static constexpr float weights[22][5] = {
+      {0,0,1,0,0},{0,0,0,0,1},{0,-1,1,0,0},{0,0,2,-4,2},
+      {1,-2,1,0,0},{1,-4,6,-4,1},{1,0,0,0,0},{1,-2,3,-2,1},
+      {1,-2,1.25f,0,0},{0,0,4,-8,5},{0,-2,6,-6.5f,2.5f},
+      {.25f,-.5f,1.25f,0,0},{1,-4,10,-12,5},{0,-.5f,1.5f,-3.5f,2.5f},
+      {1,-4,10.25f,-12.5f,6.25f},{1,-2,2,0,0},{1,-4,8,-8,4},
+      {0,0,1,-2,2},{1,-4,7,-6,2},{0,-2,6,-8,4},{.25f,-1,2.75f,-3.5f,2.5f},
+      {1,-4,7.25f,-6.5f,2.5f}
+    };
+    const float input = 48 * x;
+    const float u = input - dc - limit(k[1] * d);
+    dc = Tiny(dc + dcStep * (input - dc));
+    const float oa = a, ob = b, oc = c;
+    a = Tiny(a + k[0] * limit(.74f * u + .26f * tap1 - a));
+    b = Tiny(b + k[0] * limit(.74f * a + .26f * oa - b));
+    c = Tiny(c + k[0] * limit(.74f * b + .26f * ob - c));
+    d = Tiny(d + k[0] * limit(.74f * c + .26f * oc - d));
+    tap1 = u;
+    const float* w = weights[Clamp(mode, 0, 21)];
+    return (w[0]*u + w[1]*a + w[2]*b + w[3]*c + w[4]*d) / 32;
+  }
+  float low = a + k[4] * TremorSat(b);
+  float high = TremorSat(x) - low - k[2] * b - asTables.read(asTables.feedback, 4096 + 64 * b);
+  float band = b + k[4] * TremorSat(high);
+  a = Tiny(low); b = Tiny(band);
+  const int kind = Clamp(mode, 0, 9) / 2;
+  auto select = [kind](float l, float h, float v) {
+    switch (kind) { case 0: return l; case 1: return h; case 2: return v;
+      case 3: return l + h; default: return l - h; }
+  };
+  float out = select(low, high, band);
+  const float smoothed = out + .25f * k[4] * (tap1 - out);
+  tap1 = out;
+  out = smoothed;
+  if (mode & 1) {
+    low = low2 + k[5] * TremorSat(band2);
+    high = TremorSat(out) - low - k[3] * band2 - asTables.read(asTables.feedback, 4096 + 64 * band2);
+    band = band2 + k[5] * TremorSat(high);
+    low2 = Tiny(low); band2 = Tiny(band);
+    out = select(low, high, band);
+    const float v = out + .25f * k[5] * (tap2 - out);
+    tap2 = out; out = v;
+  }
+  out = TremorSat(out);
+  dc = Tiny(dc + dcStep * (out - dc));
+  return out - dc;
 }
 
 static float Random(unsigned& r) {
@@ -383,11 +671,16 @@ static float Wave(float p, float dt, float shape, float pw) {
   const float tri = 1 - 4 * fabsf(p - .5f) + 8 * (Blamp(p, dt) - Blamp(Wrap(p - .5f), dt));
   return Mix(pulse, tri, 2 * shape - 1);
 }
-float PercOscillatorShape(float phase, float shape, float pulseWidth) {
+float PercOscillatorShape(float phase, float shape, float pulseWidth, bool imported) {
+  if (imported) {
+    const float p = Wrap(phase), s = shape * 2 - 1;
+    return 2 * (Max(-s, 0.f) * p + (1 - fabsf(s)) * (p > pulseWidth ? 1.f : 0.f) +
+                Max(s, 0.f) * (1 - fabsf(2*p - 1))) - 1;
+  }
   return Wave(Wrap(phase), 1.f / 256, shape, pulseWidth);
 }
 
-static float Lfo(float p, int wave) {
+static float LfoAnchor(float p, int wave) {
   switch (wave) {
     case 1: return 1 - 4 * fabsf(p - .5f);
     case 2: return 2 * p - 1;
@@ -396,12 +689,65 @@ static float Lfo(float p, int wave) {
     default: return sinf(2 * pi * p);
   }
 }
-float PercLfoShape(float phase, int wave) { return Lfo(Wrap(phase), wave); }
+static float Lfo(float p, float shape) {
+  shape = Clamp(shape, 0.f, 4.f);
+  const int a = (int)shape;
+  const float t = shape - a;
+  if (t == 0 || a == 4) return LfoAnchor(p, a);
+  // Move the ramp's turning point through a triangle rather than cancelling
+  // opposing saws halfway through the morph.
+  if (a == 2) {
+    const float peak = Clamp(t, .00001f, .99999f);
+    return p < peak ? 1 - 2 * p / peak : -1 + 2 * (p - peak) / (1 - peak);
+  }
+  return Mix(LfoAnchor(p, a), LfoAnchor(p, a + 1), t);
+}
+float PercImportedLfoShape(float p, float shape) {
+  p = Wrap(p);
+  const float t = p < .25f ? p : p < .75f ? .5f - p : p - 1;
+  const float anchors[] = {1 - 2 * p, p < .5f ? 1.f : -1.f,
+    asTables.sinCycle(p), 4 * t, 2 * asinf(Clamp(4 * t, -1.f, 1.f)) / pi};
+  shape = Clamp(shape, 0.f, 4.f);
+  const int a = Min((int)shape, 3);
+  return Mix(anchors[a], anchors[a + 1], shape - a);
+}
+float PercLfoShape(float phase, float wave) { return Lfo(Wrap(phase), wave); }
+float PercGlobalLfo::get(int lfo, int param) const {
+  float v;
+  __atomic_load(&settings[lfo][param], &v, __ATOMIC_RELAXED);
+  return v;
+}
+void PercGlobalLfo::set(int lfo, int param, float value) {
+  if (lfo < 0 || lfo > 1 || param < 0 || param > 3 || !isfinite(value)) return;
+  const float lo = param == 0 ? .01f : 0.f;
+  const float hi = param == 0 ? (AtomicLoad(&imported) ? 1024.f : 128.f) : param == 1 ? 4.f : 1.f;
+  value = Clamp(value, lo, hi);
+  if (param == 3) value = roundf(value);
+  __atomic_store(&settings[lfo][param], &value, __ATOMIC_RELAXED);
+}
+float PercGlobalLfo::output(int lfo) const {
+  if (AtomicLoad(&imported)) return .5f + .5f * PercImportedLfoShape((float)phase[lfo] + get(lfo, 2), get(lfo, 1));
+  return PercLfoShape((float)phase[lfo] + get(lfo, 2), get(lfo, 1));
+}
+void PercGlobalLfo::advance(int frames, double sampleRate, float bpm) {
+  if (sampleRate <= 0) return;
+  for (int i = 0; i < 2; ++i) {
+    phase[i] += (AtomicLoad(&imported) ? PercImportedClockRate : PercClockRate)(get(i, 0), get(i, 3) != 0, bpm) * frames / sampleRate;
+    phase[i] -= floor(phase[i]);
+  }
+}
 float PercClockRate(float v, bool sync, float bpm) {
   if (!sync) return v;
   constexpr float divisions[] = {.0625f, .125f, .25f, .333333f, .5f, .666667f, 1, 1.5f, 2, 3, 4, 6, 8, 12, 16, 24, 32};
   const int i = Clamp((int)lroundf(log2f(v) * 2) + 6, 0, 16);
   return bpm * divisions[i] / 60.f;
+}
+float PercImportedClockRate(float hz, bool sync, float bpm) {
+  if (!sync) return hz;
+  const float u = Clamp((log2f(Max(hz, .001f)) + 2) / 12, 0.f, 1.f);
+  const int i = Clamp((int)floorf(38 * u + .5f), 0, 38);
+  const float m[] = {1.5f, 1.f, 2.f / 3};
+  return bpm * exp2f((float)(i / 3 - 6)) / (240 * m[i % 3]);
 }
 void PercVoice::start(const PercPatch& patch, float rate, float vel, float midiNote, float graph, float repeat,
                       unsigned seed, double clock, float bpm, const PercTransModInputs* transMod, const signed char* offsets) {
@@ -413,8 +759,11 @@ void PercVoice::start(const PercPatch& patch, float rate, float vel, float midiN
   step = graph;
   ramp = repeat;
   rng[0] = seed | 1; rng[1] = (seed ^ 0xA29ED29Bu) | 1; rng[2] = (seed ^ 0x9E3779B9u) | 1;
-  random = Random(rng[2]);
-  shValue = shTarget = Random(rng[2]);
+  rng[3] = (seed ^ 0x6C8E9CF5u) | 1;
+  const bool imported = patch.get(PS_TREMOR_FADERS) != 0;
+  random = imported ? AftershockRandom(rng[2]) : Random(rng[2]);
+  shValue = shPrevious = shTarget = imported ? .5f + .5f * AftershockRandom(rng[2]) : Random(rng[2]);
+  spanSh = shValue;
   float macros[4] = {};
   if (transMod) for (int i = 0; i < 4; ++i) macros[i] = transMod->source[MS_MACRO1 + i];
   float onsetMod[PS_COUNT] = {};
@@ -422,6 +771,7 @@ void PercVoice::start(const PercPatch& patch, float rate, float vel, float midiN
   modulation(patch, macros, transMod, initialLfo, onsetMod);
   const auto initial = [&](int parameter) {
     const float base = patch.get(parameter), amount = onsetMod[parameter];
+    if (imported && amount) return Fit(parameter, PercTremorFromUnit(parameter, PercTremorToUnit(parameter, base) + amount));
     return amount ? Fit(parameter, PercFromUnit(parameter, PercToUnit(parameter, base) + amount)) : base;
   };
   repeats = (int)initial(PS_REPEATS);
@@ -432,9 +782,9 @@ void PercVoice::start(const PercPatch& patch, float rate, float vel, float midiN
     filter[0].a = filter[1].a = 1e-6f;
   }
   const int quality = (int)initial(PS_QUALITY);
-  os = quality ? (1 << (quality - 1)) : (initial(PS_SYNC) > 0 || initial(PS_FM) > 0 ||
+  os = quality ? (1 << (quality - 1)) : patch.get(PS_TREMOR_FADERS) ? 1 : (initial(PS_SYNC) > 0 || initial(PS_FM) > 0 ||
        initial(PS_FILTER) > 0 || initial(PS_PRE_MODE) > 0 || initial(PS_POST_MODE) > 0 ? 2 : 1);
-  if (!quality) for (const auto& slot : patch.route) {
+  if (!quality && !patch.get(PS_TREMOR_FADERS)) for (const auto& slot : patch.route) {
     const unsigned route = AtomicLoad(&slot);
     if (!route) continue;
     const int dst = int((route >> 8) & 255) - 1;
@@ -443,43 +793,135 @@ void PercVoice::start(const PercPatch& patch, float rate, float vel, float midiN
   for (int i = 0; i < 2; ++i) {
     const int j = PS_LFO1_RATE + i * 6;
     if (initial(j + 4)) {
-      const double cycles = clock * PercClockRate(initial(j), initial(j + 3) != 0, bpm);
+      const double cycles = clock * (imported ? PercImportedClockRate : PercClockRate)(initial(j), initial(j + 3) != 0, bpm);
       lfoPhase[i] = (float)(cycles - floor(cycles));
     }
   }
-  const float ph = initial(PS_PHASE);
+  const float ph = 0.f;
   for (int i = 0; i < 8; ++i) {
     auto& p = partial[i];
-    p.phaseOffset = ph * (i + 1) + initial(PS_PART_PHASE + i);
+    p.phaseOffset = ph * (i + 1);
     p.phase = Wrap(p.phaseOffset);
   }
   decimationG = tanf(pi * .43f / os);
   dcPole = expf(-2 * pi * 8 / sr);
+  const float fs = sr * os;
+  filterDC = 1 - expf(-2 * pi * 10 / fs);
+  driveCoeff[0] = 1 - expf(-2 * pi * 18000 / fs);
+  driveCoeff[1] = 1 - expf(-2 * pi * 20 / fs);
+  driveCoeff[2] = 1 - expf(-2 * pi * 2 / fs);
 }
 void PercVoice::modulation(const PercPatch& patch, const float* macros, const PercTransModInputs* transMod,
                            const float* lfo, float* amounts) const {
   for (int i = 0; i < PS_COUNT; ++i) amounts[i] = stepOffsets[i] * .01f;
+  const bool imported = patch.get(PS_TREMOR_FADERS) != 0;
+  const unsigned polarity = imported ? (unsigned)patch.get(PS_AS_POLARITY) : 0;
   const float local[PS_SOURCES] = {env[0], env[1], env[2], lfo[0], lfo[1], shValue, velocity,
-    Clamp((note - 60) / 48, -1.f, 1.f), random, ramp, step,
+    Clamp((note - 60) / 48, -1.f, 1.f), imported ? .5f + .5f * random : random, ramp, step,
     macros[0], macros[1], macros[2], macros[3], env[0] * velocity, env[1] * velocity, env[2] * velocity};
   const float voice[] = {0, env[0], env[1], velocity, (random + 1.f) * .5f};
   for (int i = 0; i < PercPatch::kRoutes; ++i) {
     int source, destination;
     float depth;
     if (!patch.routeAt(i, source, destination, depth)) continue;
-    if (source < PS_SOURCES) amounts[destination] += depth * local[source];
-    else if (transMod) {
+    float x = 0;
+    if (PercGlfoSource(source)) {
+      if (!transMod) continue;
+      x = transMod->glfo[source - kPercGlfo1];
+    } else if (source >= kPercAsMacro1 && source <= kPercAsMacro4)
+      x = patch.get(PS_AS_MACRO1 + source - kPercAsMacro1);
+    else if (source >= kPercGraph1 && source <= kPercGraph4) {
+      if (!transMod) continue;
+      x = patch.graphValue(source - kPercGraph1, transMod->beat);
+    } else if (source < PS_SOURCES) x = local[source];
+    else {
+      if (!transMod) continue;
       const int src = source - kPercTransMod;
       const float value = src >= MS_SLOT1 ? transMod->source[src]
         : transMod->bipolar[src] ? voice[src] * 2.f - 1.f : voice[src];
       amounts[destination] += depth * value;
+      continue;
     }
+    amounts[destination] += depth * ((polarity & PercPolarityBit(source)) ? 2 * x - 1 : x);
   }
 }
 
-void PercVoice::render(const PercPatch& patch, float semitones, float bpm, const float* macros, float& left, float& right, const PercTransModInputs* transMod) {
+// Compute the voice control buffers once, retaining the audio-rate LFO for
+// FM and span maxima for modulation. Split interpolation at envelope corners.
+void PercVoice::prepareControls(int n, int samples, float bpm) {
+  const float fs = sr * os;
+  const float start = (float)Max(0.0, time - lastRepeat) * fs;
+  for (int j = 0; j < 3; ++j) {
+    const float* e = target + PS_AMP_A + 5*j;
+    const float attack = Max(16.f, fs * e[0]), holdEnd = attack + fs * e[1];
+    const float decay = Max(16.f, fs * e[2]);
+    const float exponent = 1 + 9 * e[3] * e[3] * e[3];
+    const float a = Max(start, holdEnd), b = Min(start + samples, holdEnd + decay);
+    auto tail = [&](float t) { return powf(Clamp(1 - (t - holdEnd) / decay, 0.f, 1.f), exponent); };
+    const float from = tail(a), slope = b > a ? (tail(b) - from) / (b - a) : 0;
+    spanEnv[j] = 0;
+    for (int i = 0; i < n; ++i) {
+      const float t = start + i * os;
+      float v = t < attack ? t / attack : t < holdEnd ? 1.f :
+                t >= holdEnd + decay ? 0.f : from + slope * (t - a);
+      controls[i].env[j] = v * Mix(1.f, velocity, e[4]);
+      spanEnv[j] = Max(spanEnv[j], controls[i].env[j]);
+    }
+  }
+  for (int j = 0; j < 2; ++j) {
+    const int param = PS_LFO1_RATE + j * 6;
+    const float inc = PercImportedClockRate(target[param], target[param+3] != 0, bpm) / fs;
+    spanLfo[j] = 0;
+    for (int i = 0; i < n; ++i) {
+      for (int k = 0; k < os; ++k) {
+        const float y = .5f + .5f * PercImportedLfoShape(lfoPhase[j] + target[param+2], target[param+1]);
+        spanLfo[j] = Max(spanLfo[j], y);
+        if (!k) controls[i].lfo[j] = y;
+        lfoPhase[j] = Wrap(lfoPhase[j] + inc);
+      }
+    }
+  }
+  const int length = Max(1, (int)Min(1.e9f, fs / Max(.0001f, PercImportedClockRate(target[PS_SH_RATE], target[PS_SH_SYNC] != 0, bpm))));
+  const float slew = Clamp(2 * target[PS_SH_SLEW], 0.f, 1.f);
+  spanSh = 0;
+  for (int i = 0; i < n; ++i) {
+    if (shCounter >= length) {
+      shCounter %= length;
+      shPrevious = shTarget;
+      shTarget = .5f + .5f * AftershockRandom(rng[2]);
+    }
+    shPhase = (float)shCounter / length;
+    const float t = shTarget >= shPrevious ? shPhase : 1 - shPhase;
+    controls[i].sh = Mix(shPrevious, Min(shPrevious, shTarget) +
+        fabsf(shTarget - shPrevious) * powf(t, 1 + 4 * slew), slew);
+    spanSh = Max(spanSh, controls[i].sh);
+    shCounter += os;
+  }
+  frameIndex = 0;
+}
+
+static float ImportedFrequency(const float* params) {
+  const float n = Clamp(params[PS_PITCH] + 60.f, 0.f, 127.f);
+  const float q = Clamp(params[PS_FINE] / 100.f, -1.f, 1.f);
+  const float h = 440 * exp2f((n - 69) / 12);
+  const float adjacent = 440 * exp2f((Clamp(n + (q < 0 ? -1.f : 1.f), 0.f, 127.f) - 69) / 12);
+  return Mix(h, adjacent, fabsf(q));
+}
+static float ImportedDriveGain(float v) {
+  const float g = 1 + 5.812921f * v * v;
+  return g * g * g;
+}
+
+void PercVoice::render(const PercPatch& patch, float semitones, float bpm, const float* macros, float& left, float& right, const PercTransModInputs* transMod, int remaining) {
   left = right = 0;
   if (ended) return;
+  const bool imported = patch.get(PS_TREMOR_FADERS) != 0;
+  if (importedMode != imported) {
+    importedMode = imported;
+    control = 0;
+    initialized = false;
+  }
+  const int period = imported ? Clamp(remaining, 1, 32 / os) : controlPeriod;
   const float fs = sr * os;
   if (repeated < repeats && time + .5 / sr >= nextRepeat) {
     ++repeated;
@@ -493,42 +935,134 @@ void PercVoice::render(const PercPatch& patch, float semitones, float bpm, const
     const double progress = (time - lastRepeat) / (nextRepeat - lastRepeat);
     ramp = Clamp(1.f - ((float)repeated + (float)progress) / repeats, 0.f, 1.f);
   }
-  float lfo[2];
-  for (int j = 0; j < 2; ++j) {
-    int i = PS_LFO1_RATE + j * 6;
-    lfo[j] = Lfo(Wrap(lfoPhase[j] + value[i + 2]), (int)value[i + 1]);
-    if (value[i + 5]) lfo[j] = .5f + .5f * lfo[j];
-  }
   if (!control) {
+    const float previousModel = value[PS_MODEL];
+    control = period;
+    const int samples = os * period;
+    float lfo[2] = {};
+    if (!imported) for (int j = 0; j < 2; ++j) {
+      const int i = PS_LFO1_RATE + j * 6;
+      lfo[j] = Lfo(Wrap(lfoPhase[j] + value[i + 2]), value[i + 1]);
+      if (value[i + 5]) lfo[j] = .5f + .5f * lfo[j];
+    }
     for (int i = 0; i < PS_COUNT; ++i) target[i] = patch.get(i);
     float mod[PS_COUNT] = {};
-    modulation(patch, macros, transMod, lfo, mod);
+    auto snapshot = [&]() {
+      if (imported) {
+        for (int j = 0; j < 3; ++j) env[j] = spanEnv[j];
+        shValue = spanSh;
+      }
+      modulation(patch, macros, transMod, imported ? spanLfo : lfo, mod);
+    };
+    auto apply = [&](int i) {
+      if (!mod[i]) return;
+      const float unit = imported ? PercTremorToUnit(i, target[i]) : PercToUnit(i, target[i]);
+      target[i] = Fit(i, imported ? PercTremorFromUnit(i, unit + mod[i]) : PercFromUnit(i, unit + mod[i]));
+    };
+    snapshot();
+    if (imported) {
+      for (int i = PS_AMP_A; i <= PS_SH_SYNC; ++i) apply(i);
+      prepareControls(period, samples, bpm);
+      snapshot();
+    }
     for (int i = 0; i < PS_COUNT; ++i) {
-      if (mod[i] != 0) target[i] = Fit(i, PercFromUnit(i, PercToUnit(i, target[i]) + mod[i]));
+      if (!imported || i < PS_AMP_A || i > PS_SH_SYNC) apply(i);
       if (!initialized || kPercParams[i].option) value[i] = target[i];
-      delta[i] = kPercParams[i].option ? 0.f : (target[i] - value[i]) / controlPeriod;
+      delta[i] = kPercParams[i].option ? 0.f : (target[i] - value[i]) / period;
     }
     float r[8], w[8], d[8];
     PercSpectrum((int)target[PS_SPECTRUM], target[PS_PEAK_PART], target[PS_ROLL], target[PS_SPACE], target[PS_DAMP], r, w, d);
+    const float pitchHz = imported ? Min(ImportedFrequency(target) * exp2f(semitones / 12), fs * .5f)
+                                   : 440 * exp2f((target[PS_PITCH] + 60 - 69) / 12);
+    const float jitter = (.02f + .18f * Clamp((500 - pitchHz) / 400, 0.f, 1.f)) *
+                         (.01f + .09f * (1 - powf(2 * pitchHz / fs, .25f)));
     for (int i = 0; i < 8; ++i) {
-      d[i] = expf(-(d[i] + target[PS_PART_DAMP + i]) / fs);
-      r[i] *= exp2f(target[PS_PART_PITCH + i] / 12);
-      w[i] *= target[PS_PART_GAIN + i];
-      if (!initialized) { ratio[i] = r[i]; weight[i] = w[i]; dampingStep[i] = d[i]; }
-      ratioDelta[i] = (r[i] - ratio[i]) / controlPeriod;
-      weightDelta[i] = (w[i] - weight[i]) / controlPeriod;
-      dampDelta[i] = (d[i] - dampingStep[i]) / controlPeriod;
+      if (imported) {
+        // Interpolate final frequencies, not MIDI notes or detune ratios.
+        r[i] = Clamp(pitchHz * r[i] * (1 + jitter * AftershockRandom(rng[3])), 0.f, .5f * fs);
+        w[i] *= Clamp((21000 - r[i]) * .001f, 0.f, 1.f);
+      }
+      d[i] = expf(-d[i] / fs);
+      if (!initialized) { ratio[i] = r[i]; weight[i] = imported ? .5f : w[i]; dampingStep[i] = d[i]; }
+      ratioDelta[i] = (r[i] - ratio[i]) / period;
+      weightDelta[i] = (w[i] - weight[i]) / period;
+      dampDelta[i] = (d[i] - dampingStep[i]) / period;
     }
     const float fg = tanf(pi * Min(target[PS_CUTOFF], sr * .45f) / fs);
-    const float ng = tanf(pi * Min(target[PS_NOISE_TONE], sr * .45f) / fs);
+    const float noiseHz = 30 + (Min(15000.f, .49f * fs) - 30) * Clamp((target[PS_NOISE_TONE] - 30) / 14970, 0.f, 1.f);
+    const float ng = imported ? 2 * sinf(pi * Min(noiseHz / (2 * fs), .25f))
+                              : tanf(pi * Min(target[PS_NOISE_TONE], sr * .45f) / fs);
     if (!initialized) { filterG = fg; noiseG = ng; }
-    filterGDelta = (fg - filterG) / controlPeriod;
-    noiseGDelta = (ng - noiseG) / controlPeriod;
+    filterGDelta = (fg - filterG) / period;
+    noiseGDelta = (ng - noiseG) / period;
+    if (imported) {
+      const float k = Min(Min(2.f, 2 / Max(ng, .00001f) - ng / 2),
+                          2 * (1 - powf(.7f * target[PS_NOISE_PEAK], .25f)));
+      if (!initialized) noiseK = k;
+      noiseKDelta = (k - noiseK) / period;
+    }
+    if (imported) {
+      const float shape = 2 * target[PS_SHAPE] - 1;
+      shapeMix[0].aim(Max(0.f, -shape), samples);
+      shapeMix[1].aim(1 - fabsf(shape), samples);
+      shapeMix[2].aim(Max(0.f, shape), samples);
+      fmAmount.aim(target[PS_FM] / 48, samples);
+      pulseWidth.aim(target[PS_WIDTH], samples);
+      syncFactor.aim(2 * AftershockExp(target[PS_SYNC]), samples);
+      masterFactor.aim(.5f, samples);
+      const float increment = r[0] / (1 << Clamp((int)target[PS_SUB_OCT], 1, 3)) / fs;
+      if (!initialized) subIncrement.current = increment;
+      subIncrement.aim(increment, samples);
+      subGain.aim(.5f * target[PS_SUB], samples);
+      const float pan = .5f + .5f * target[PS_PAN];
+      for (int ch = 0; ch < 2; ++ch) {
+        const float gain = ImportedDriveGain(target[ch ? PS_POST : PS_PRE]);
+        if (!initialized) driveGain[ch].current = gain;
+        driveGain[ch].aim(gain, period);
+        outputGain[ch].aim(target[PS_LEVEL] * sqrtf(ch ? pan : 1 - pan), period);
+      }
+      const float fgain = Max(0.f, AftershockExp(10 * target[PS_FILTER_DRIVE] - 6) - .0163678f);
+      if (!initialized) filterGain.current = fgain;
+      filterGain.aim(fgain, period);
+      const float c = Min(440 * AftershockExp(log2f(target[PS_CUTOFF] / 440)) / fs, 1.f);
+      const float r = target[PS_RESO];
+      float coeff[6] = {};
+      if (target[PS_MODEL] == 0) {
+        coeff[0] = c;
+        coeff[1] = 4.03f * 1.01f * r;
+      } else {
+        const float K = 2 * asTables.sinCycle(.5f * Min(c, .25f));
+        const float d = 2 - 2 * sqrtf(1.01f * (.1f + .9f * r));
+        const float p = 1 + d * d * .25f;
+        coeff[0] = K; coeff[1] = d;
+        coeff[2] = d * (1 - K * K / 8);
+        coeff[3] = p * (1 - K * K / 8);
+        coeff[4] = K - d * K * K / 8;
+        coeff[5] = K - p * K * K / 8;
+      }
+      for (int i = 0; i < 6; ++i) {
+        if (!initialized || value[PS_MODEL] != previousModel) tremorCoeff[i] = coeff[i];
+        tremorDelta[i] = (coeff[i] - tremorCoeff[i]) / period;
+      }
+    }
     initialized = true;
   }
-  control = (control + 1) % controlPeriod;
+  --control;
   for (int i = 0; i < PS_PART_PITCH; ++i) value[i] += delta[i];
   for (int i = PS_PART_PHASE; i < PS_SAMPLE_PAN; ++i) value[i] += delta[i];
+  value[PS_NOISE_PEAK] += delta[PS_NOISE_PEAK];
+  value[PS_PRE_BYPASS] = target[PS_PRE_BYPASS];
+  value[PS_POST_BYPASS] = target[PS_POST_BYPASS];
+  value[PS_TREMOR_FILTER_MODE] += delta[PS_TREMOR_FILTER_MODE];
+  float coeff[6] = {};
+  if (imported) {
+    for (int i = 0; i < 6; ++i) coeff[i] = (tremorCoeff[i] += tremorDelta[i]);
+    if (value[PS_MODEL] == 0) {
+      const float g = 1 - AftershockExp(-9.06472f * Clamp(coeff[0], 0.f, 1.f));
+      coeff[0] = g * (.991549f + g * (.111105f + g * (-.131474f + .393442f * g)));
+      coeff[1] *= 1.00175f + g * (-.0635353f + g * (-.0408209f - .22f * g));
+    }
+  }
   for (int i = 0; i < 8; ++i) {
     ratio[i] += ratioDelta[i];
     weight[i] += weightDelta[i];
@@ -536,75 +1070,118 @@ void PercVoice::render(const PercPatch& patch, float semitones, float bpm, const
   }
   filterG += filterGDelta;
   noiseG += noiseGDelta;
+  noiseK += noiseKDelta;
   const float t = (float)Max(0.0, time - lastRepeat);
-  for (int i = 0; i < 3; ++i) {
-    const float* e = value + PS_AMP_A + 5 * i;
-    env[i] = PercEnvelope(t, e[0], e[1], e[2], e[3]) * Mix(1.f, velocity, e[4]);
+  float base = 0, lfoStep[2] = {};
+  if (imported) {
+    const auto& frame = controls[frameIndex++];
+    for (int i = 0; i < 3; ++i) env[i] = frame.env[i];
+    shValue = frame.sh;
+  } else {
+    for (int i = 0; i < 3; ++i) {
+      const float* e = value + PS_AMP_A + 5*i;
+      env[i] = PercEnvelope(t, e[0], e[1], e[2], e[3]) * Mix(1.f, velocity, e[4]);
+    }
+    shPhase += PercClockRate(value[PS_SH_RATE], value[PS_SH_SYNC] != 0, bpm) / sr;
+    if (shPhase >= 1) {
+      shPhase = Wrap(shPhase);
+      shPrevious = shTarget;
+      shTarget = Random(rng[2]);
+    }
+    shValue += (shTarget - shValue) / (1 + sr * value[PS_SH_SLEW]);
+    base = Min(440 * exp2f((60 - 69 + value[PS_PITCH] + .01f * value[PS_FINE] + semitones) / 12), sr * .49f);
+    for (int j = 0; j < 2; ++j) {
+      int i = PS_LFO1_RATE + 6*j;
+      lfoStep[j] = PercClockRate(value[i], value[i + 3] != 0, bpm) / fs;
+    }
   }
-  if (t >= value[PS_AMP_A] + value[PS_AMP_H] + value[PS_AMP_D] && repeated == repeats) {
-    ended = true;
-    return;
-  }
-  const float shInc = PercClockRate(value[PS_SH_RATE], value[PS_SH_SYNC] != 0, bpm) / sr;
-  shPhase += shInc;
-  if (shPhase >= 1) { shPhase = Wrap(shPhase); shTarget = Random(rng[2]); }
-  shValue += (shTarget - shValue) / (1 + sr * value[PS_SH_SLEW]);
-  const float base = Min(440 * exp2f((60 - 69 + value[PS_PITCH] + .01f * value[PS_FINE] + semitones) / 12), sr * .44f);
-  const float subStep = base / (float)(1 << (int)value[PS_SUB_OCT]) / fs;
-  const float lfoStep[2] = {
-    PercClockRate(value[PS_LFO1_RATE], value[PS_LFO1_SYNC] != 0, bpm) / fs,
-    PercClockRate(value[PS_LFO2_RATE], value[PS_LFO2_SYNC] != 0, bpm) / fs
-  };
+  const float duration = imported ? Max(16.f / fs, target[PS_AMP_A]) + target[PS_AMP_H] + Max(16.f / fs, target[PS_AMP_D])
+                                  : value[PS_AMP_A] + value[PS_AMP_H] + value[PS_AMP_D];
+  if (t >= duration && repeated == repeats) { ended = true; return; }
   const float sync = value[PS_SYNC], pwm = value[PS_WIDTH], shape = value[PS_SHAPE];
-  const float preGain = 1 + 19 * value[PS_PRE] * value[PS_PRE], postGain = 1 + 19 * value[PS_POST] * value[PS_POST];
+  const float preGain = imported ? driveGain[0].tick() : 1 + 19 * value[PS_PRE] * value[PS_PRE];
+  const float postGain = imported ? driveGain[1].tick() : 1 + 19 * value[PS_POST] * value[PS_POST];
+  const float inputGain = imported ? filterGain.tick() : 1.f;
   const float width = .08f + 2.3f * value[PS_NOISE_BW];
+  const float noiseDamping = width * (1 - .82f * value[PS_NOISE_PEAK]);
   const float k = 1.414214f - 1.494214f * value[PS_RESO];
   const float filterDrive = value[PS_FILTER_DRIVE];
   float frame[2] = {};
   for (int j = 0; j < os; ++j) {
-    float fm = Lfo(Wrap(lfoPhase[0] + value[PS_LFO1_PHASE]), (int)value[PS_LFO1_WAVE]);
-    if (value[PS_LFO1_UNI]) fm = .5f + .5f * fm;
-    const float cloudHz = base * exp2f(value[PS_FM] * fm / 12 + 3 * sync);
-    const float sub = value[PS_SUB] * sinf(2 * pi * subPhase);
+    const float subStep = imported ? subIncrement.tick() : base / (float)(1 << (int)value[PS_SUB_OCT]) / fs;
+    const float sub = imported ? subGain.tick() * asTables.sinCycle(subPhase) : value[PS_SUB] * sinf(2 * pi * subPhase);
     const float nextSub = subPhase + subStep;
     const bool reset = sync > 0 && nextSub >= 1;
     const float fraction = reset ? (1 - subPhase) / subStep : 1;
     float cloud = 0;
-    if (value[PS_CLOUD] > 0) for (int i = 0; i < 8; ++i) {
-      auto& p = partial[i];
-      const float phaseOffset = value[PS_PHASE] * (i + 1) + value[PS_PART_PHASE + i];
-      p.phase = Wrap(p.phase + phaseOffset - p.phaseOffset);
-      p.phaseOffset = phaseOffset;
-      const float hz = cloudHz * ratio[i];
-      const float dt = Clamp(hz / fs, .000001f, .45f);
-      const float fade = Clamp((.48f - hz / sr) * 16, 0.f, 1.f);
-      float s = Wave(p.phase, dt, shape, pwm) + p.syncResidual;
-      p.syncResidual = 0;
-      if (reset) {
-        const float before = Wrap(p.phase + dt * fraction);
-        const float after = Wrap(phaseOffset);
-        const float jump = Wave(after, dt, shape, pwm) - Wave(before, dt, shape, pwm);
-        s += .5f * jump * (1 - fraction) * (1 - fraction);
-        p.syncResidual = -.5f * jump * fraction * fraction;
-        p.phase = Wrap(after + dt * (1 - fraction));
-      } else p.phase = Wrap(p.phase + dt);
-      cloud += s * fade * weight[i] * p.damping;
-      p.damping = Tiny(p.damping * dampingStep[i]);
+    if (imported) {
+      const float fm = controls[frameIndex-1].lfo[0];
+      const float scale = masterFactor.tick() * (1 + fmAmount.tick() * fm) / fs;
+      const float mult = syncFactor.tick(), pw = pulseWidth.tick();
+      const float saw = shapeMix[0].tick(), pulse = shapeMix[1].tick(), tri = shapeMix[2].tick();
+      if (value[PS_CLOUD] > 0) for (int i = 0; i < 8; ++i) {
+        auto& p = partial[i];
+        const float master = Clamp(ratio[i] * scale, 0.f, .5f);
+        const float wave = CloudSample(p, master, master * mult, pw, saw, pulse, tri);
+        cloud += wave * weight[i] * p.damping;
+        p.damping = Tiny(p.damping * dampingStep[i]);
+      }
+    } else if (value[PS_CLOUD] > 0) {
+      float fm = Lfo(Wrap(lfoPhase[0] + value[PS_LFO1_PHASE]), value[PS_LFO1_WAVE]);
+      if (value[PS_LFO1_UNI]) fm = .5f + .5f * fm;
+      const float cloudHz = base * exp2f(value[PS_FM] * fm / 12 + 3 * sync);
+      for (int i = 0; i < 8; ++i) {
+        auto& p = partial[i];
+        const float phaseOffset = 0.f;
+        const float hz = cloudHz * ratio[i];
+        const float dt = Clamp(hz / fs, .000001f, .45f);
+        const float fade = Clamp((.48f - hz / sr) * 16, 0.f, 1.f);
+        float s = Wave(p.phase, dt, shape, pwm) + p.syncResidual;
+        p.syncResidual = 0;
+        if (reset) {
+          const float before = Wrap(p.phase + dt * fraction);
+          const float after = Wrap(phaseOffset);
+          const float jump = Wave(after, dt, shape, pwm) - Wave(before, dt, shape, pwm);
+          s += .5f * jump * (1 - fraction) * (1 - fraction);
+          p.syncResidual = -.5f * jump * fraction * fraction;
+          p.phase = Wrap(after + dt * (1 - fraction));
+        } else p.phase = Wrap(p.phase + dt);
+        cloud += s * fade * weight[i] * p.damping;
+        p.damping = Tiny(p.damping * dampingStep[i]);
+      }
     }
     subPhase = Wrap(nextSub);
     float white[2] = {};
     if (value[PS_NOISE] > 0) {
-      white[0] = 2 * noise[0].run(Random(rng[0]), noiseG, width, PS_BP, true, 0);
-      white[1] = 2 * noise[1].run(Random(rng[1]), noiseG, width, PS_BP, true, 0);
+      if (imported) {
+        white[0] = noise[0].tremorNoise(AftershockRandom(rng[0]), noiseG, noiseK);
+        white[1] = noise[1].tremorNoise(AftershockRandom(rng[1]), noiseG, noiseK);
+      } else {
+        white[0] = 2 * noise[0].run(Random(rng[0]), noiseG, noiseDamping, PS_BP, true, 0);
+        white[1] = 2 * noise[1].run(Random(rng[1]), noiseG, noiseDamping, PS_BP, true, 0);
+      }
     }
     const float common = value[PS_CLOUD] * cloud + sub;
     const float mid = .5f * (white[0] + white[1]);
     for (int ch = 0; ch < 2; ++ch) {
-      float x = .65f * (common + value[PS_NOISE] * Mix(mid, white[ch], value[PS_STEREO]));
+      float x = imported ? .7f * common + value[PS_NOISE] * Mix(mid, white[ch], value[PS_STEREO])
+                         : .65f * (common + value[PS_NOISE] * Mix(mid, white[ch], value[PS_STEREO]));
       const int pre = (int)value[PS_PRE_MODE], post = (int)value[PS_POST_MODE];
-      if (pre && value[PS_PRE] > 0) x = Mix(x, PercDrive(pre, x * preGain), Min(1.f, 8 * value[PS_PRE]));
-      x = filter[ch].run(x, filterG, k, (int)value[PS_FILTER], value[PS_MODEL] != 0, filterDrive);
-      if (post && value[PS_POST] > 0) x = Mix(x, PercDrive(post, x * postGain), Min(1.f, 8 * value[PS_POST]));
+      if (imported) {
+        if (!value[PS_PRE_BYPASS] && pre) x = TremorDrive(pre - 1, x, preGain, driveState[0][ch], driveCoeff);
+        if (value[PS_FILTER] != PS_BYPASS) {
+          const bool fat = value[PS_MODEL] != 0;
+          const float mode = value[PS_TREMOR_FILTER_MODE];
+          const int index = mode < 0 ? (int)value[PS_FILTER] - 1 :
+            (int)floorf(Clamp(mode, 0.f, 1.f) * (fat ? 9 : 21) + .5f);
+          x = filter[ch].tremor(x * inputGain, coeff, index, fat, filterDC);
+        }
+        if (!value[PS_POST_BYPASS] && post) x = TremorDrive(post - 1, x, postGain, driveState[1][ch], driveCoeff);
+      } else {
+        if (!value[PS_PRE_BYPASS] && pre && value[PS_PRE] > 0) x = Mix(x, PercDrive(pre, x * preGain), Min(1.f, 8 * value[PS_PRE]));
+        x = filter[ch].run(x, filterG, k, (int)value[PS_FILTER], value[PS_MODEL] != 0, filterDrive);
+        if (!value[PS_POST_BYPASS] && post && value[PS_POST] > 0) x = Mix(x, PercDrive(post, x * postGain), Min(1.f, 8 * value[PS_POST]));
+      }
       if (os > 1) {
         constexpr float poles[] = {1.961571f, 1.662939f, 1.111140f, .390181f};
         for (int pole = 0; pole < 4; ++pole)
@@ -612,17 +1189,24 @@ void PercVoice::render(const PercPatch& patch, float semitones, float bpm, const
       }
       frame[ch] = x;
     }
-    for (int i = 0; i < 2; ++i) lfoPhase[i] = Wrap(lfoPhase[i] + lfoStep[i]);
+    if (!imported) for (int i = 0; i < 2; ++i) lfoPhase[i] = Wrap(lfoPhase[i] + lfoStep[i]);
   }
-  const float level = env[0] * value[PS_LEVEL];
-  for (int ch = 0; ch < 2; ++ch) {
-    float y = Tiny(frame[ch] - lastDC[ch] + dcPole * outDC[ch]);
-    outDC[ch] = y;
-    lastDC[ch] = frame[ch];
-    frame[ch] = y * level;
+  if (imported) {
+    // The filter and drive stages have their own DC trackers. Applying
+    // Heist's additional 8 Hz high-pass here would also thin the sub.
+    const float amp = Max(0.f, AftershockExp(-12 * (1 - env[0])) - 1.f / 4096);
+    left = Tiny(frame[0] * amp * outputGain[0].tick());
+    right = Tiny(frame[1] * amp * outputGain[1].tick());
+  } else {
+    for (int ch = 0; ch < 2; ++ch) {
+      float y = Tiny(frame[ch] - lastDC[ch] + dcPole * outDC[ch]);
+      outDC[ch] = y;
+      lastDC[ch] = frame[ch];
+      frame[ch] = y * env[0] * value[PS_LEVEL];
+    }
+    left = frame[0] * (1 - Max(0.f, value[PS_PAN]));
+    right = frame[1] * (1 + Min(0.f, value[PS_PAN]));
   }
-  left = frame[0] * (1 - Max(0.f, value[PS_PAN]));
-  right = frame[1] * (1 + Min(0.f, value[PS_PAN]));
   if (!isfinite(left) || !isfinite(right)) { left = right = 0; ended = true; }
   time += 1.0 / sr;
 }
@@ -667,6 +1251,22 @@ const char* PercPresetCategory(int i) {
   if (i < 0 || i >= kPercPresetCount) return "";
   return i < kOriginalPercPresets ? original[i] : kAftershockPresets[i - kOriginalPercPresets].category;
 }
+// Keep each patch's amp duration and tune its modulation envelopes to the
+// sound's role. These are physical seconds, independent of knob travel.
+static void FactoryEnvelopeTiming(PercPatch& p, const char* category, int variant = -1) {
+  float fast = .20f, slow = .90f;
+  if (!strcmp(category, "Kicks")) { fast = .16f; slow = .70f; }
+  else if (!strcmp(category, "Hats")) { fast = .30f; slow = 1.10f; }
+  else if (!strcmp(category, "Cymbals")) { fast = .24f; slow = 1.35f; }
+  else if (!strcmp(category, "Claps and percussion")) { fast = .18f; slow = .95f; }
+  else if (!strcmp(category, "Toms")) { fast = .25f; slow = .85f; }
+  else if (!strcmp(category, "Bass and textures")) { fast = .40f; slow = 1.50f; }
+  const float duration = p.get(PS_AMP_D);
+  const float variation = variant < 0 ? 1.f : .85f + .06f * Clamp(variant, 0, 5);
+  p.set(PS_FAST_D, Clamp(duration * fast * variation, .0002f, .5f));
+  p.set(PS_SLOW_D, Clamp(duration * slow * variation, .002f, 5.f));
+}
+
 void PercPreset(PercPatch& p, int i) {
   if (i >= kOriginalPercPresets && i < kPercPresetCount) {
     const auto& v = kAftershockPresets[i - kOriginalPercPresets];
@@ -675,6 +1275,7 @@ void PercPreset(PercPatch& p, int i) {
     p.set(PS_CUTOFF, v.cutoff); p.set(PS_NOISE, v.noise); p.set(PS_CLOUD, v.cloud);
     p.set(PS_SUB, v.sub); p.set(PS_PRE, v.drive);
     p.setRoute(PS_SRC_FAST, PS_PITCH, v.sweep / 144.f);
+    FactoryEnvelopeTiming(p, v.category, v.variant);
     if (v.variant >= 0) {
       // Vary the excitation and resonances as well as the main envelope.
       static constexpr float width[] = {.50f, .38f, .61f, .44f, .70f, .32f};
@@ -698,7 +1299,6 @@ void PercPreset(PercPatch& p, int i) {
         if (v.base == 19) p.setRoute(PS_SRC_LFO2, PS_SPACE, .12f + .04f * j);
       } else {
         p.set(PS_RESO, .06f + .035f * j);
-        p.set(PS_FAST_D, .018f + .006f * j);
       }
     }
     return;
@@ -735,13 +1335,14 @@ void PercPreset(PercPatch& p, int i) {
   for (int slot = 0; slot < PercPatch::kRoutes; ++slot) {
     int source, destination;
     float depth;
-    if (p.routeAt(slot, source, destination, depth) && source > kPercTransMod) next.setRoute(source, destination, depth);
+    if (p.routeAt(slot, source, destination, depth) && source > kPercTransMod && source < kPercTransMod + MS_COUNT)
+      next.setRoute(source, destination, depth);
   }
   next.set(PS_LEVEL, p.get(PS_LEVEL));
   next.set(PS_PAN, p.get(PS_PAN));
   next.set(PS_SAMPLE_LEVEL, p.get(PS_SAMPLE_LEVEL));
   next.set(PS_SAMPLE_PAN, p.get(PS_SAMPLE_PAN));
-  for (int parameter = PS_BALANCE; parameter < PS_COUNT; ++parameter) next.set(parameter, p.get(parameter));
+  for (int parameter = PS_BALANCE; parameter < PS_NOISE_PEAK; ++parameter) next.set(parameter, p.get(parameter));
   next.set(PS_PITCH, v.pitch); next.set(PS_SHAPE, v.shape);
   next.set(PS_PEAK_PART, v.peak); next.set(PS_ROLL, v.roll); next.set(PS_SPACE, v.space); next.set(PS_DAMP, v.damp);
   next.set(PS_CLOUD, v.cloud); next.set(PS_NOISE, v.noise); next.set(PS_SUB, v.sub);
@@ -766,5 +1367,8 @@ void PercPreset(PercPatch& p, int i) {
     next.setRoute(PS_SRC_SH, PS_SPACE, .31f);
     next.setRoute(PS_SRC_SLOW, PS_CUTOFF, -.31f);
   }
+  FactoryEnvelopeTiming(next, PercPresetCategory(i));
   p = next;
 }
+
+#include "tremor_import.inc"

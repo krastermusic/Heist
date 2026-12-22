@@ -2,6 +2,45 @@
 #include "../src/editor_mac.mm"
 #include <cassert>
 
+@interface HeistTestWindow : NSWindow
+@end
+@implementation HeistTestWindow
+- (BOOL)isKeyWindow { return YES; }
+@end
+
+static void checkGalaxy() {
+  assert(FxTypeByName("Galaxy") == FX_GALAXY);
+  const auto& def = FxInfo(FX_GALAXY);
+  assert(def.nParams == 12 && def.syncP == 3 && def.noteP == 4 && def.msP == 2);
+  constexpr int rate = 48000, frames = rate * 3;
+  auto* fx = FxCreate(FX_GALAXY, rate);
+  assert(fx);
+  float p[kFxParams] = {};
+  for (int j = 0; j < def.nParams; ++j) p[j] = def.p[j].def;
+  float l[128], r[128], forward = 0, inverse = 0;
+  for (int mode = 0; mode < 3; ++mode) {
+    fx->reset();
+    p[0] = mode == 0 ? .7f : -.8f;
+    p[1] = 1; p[2] = 1; p[3] = 0; p[7] = .7f;
+    p[9] = 1; p[11] = 0;
+    for (int at = 0; at < frames; at += 128) {
+      int n = Min(128, frames - at);
+      memset(l, 0, sizeof(l)); memset(r, 0, sizeof(r));
+      if (!at) l[0] = 1;
+      if (mode == 2 && at >= rate) p[11] = 1;
+      fx->process(l, r, n, p, 120);
+      for (int j = 0; j < n; ++j) {
+        assert(isfinite(l[j]) && isfinite(r[j]));
+        assert(fabsf(l[j]) < 8 && fabsf(r[j]) < 8);
+        if (mode == 0) forward = Max(forward, fabsf(l[j]) + fabsf(r[j]));
+        if (mode == 1) inverse = Max(inverse, fabsf(l[j]) + fabsf(r[j]));
+      }
+    }
+  }
+  assert(forward > .0001f && inverse > .0001f);
+  delete fx;
+}
+
 static void checkSteelPlate() {
   assert(FxTypeByName("Steel Plate") == FX_STEELPLATE);
   assert(FxTypeByName("Plate Reverb") == FX_PLATE);
@@ -146,7 +185,9 @@ static void checkPercussionEngine(const char* wave) {
   PercTransModInputs inputs;
   inputs.source[MS_SLOT1] = 1;
   inputs.source[MS_MACRO1] = 1;
+  routed.set(PS_QUALITY, 3);
   routed.setRoute(kPercTransMod + MS_SLOT1, PS_QUALITY, 1);
+  assert(routed.depth(kPercTransMod + MS_SLOT1, PS_QUALITY) == 0.f);
   routed.setRoute(kPercTransMod + MS_SLOT1, PS_REPEATS, .25f);
   routed.setRoute(kPercTransMod + MS_MACRO1, PS_FILTER, .75f);
   routed.setRoute(kPercTransMod + MS_MACRO1, PS_LEVEL, -1);
@@ -160,8 +201,8 @@ static void checkPercussionEngine(const char* wave) {
   for (int i = 0; i < 32; ++i) modulated.render(routed, 0, 120, macros, left, rightOut, &inputs);
   assert(modulated.value[PS_FILTER] == 0 && modulated.value[PS_LEVEL] > .7f);
   PercPreset(routed, 4);
-  assert(routed.depth(kPercTransMod + MS_SLOT1, PS_QUALITY) == 1.f);
-  fprintf(stderr, "Synth TransMod updates stepped and continuous controls and sets per-hit quality and repeats\n");
+  assert(routed.depth(kPercTransMod + MS_SLOT1, PS_QUALITY) == 0.f);
+  fprintf(stderr, "Synth TransMod updates stepped and continuous controls and sets per-hit repeats and retains fixed quality\n");
 
   auto* steps = new Pattern;
   const int levelGraph = LaneSynth(PS_LEVEL), qualityGraph = LaneSynth(PS_QUALITY);
@@ -180,6 +221,7 @@ static void checkPercussionEngine(const char* wave) {
     voice.active = false;
   }
   AtomicStore(&pad.percussion.mode, (int)PS_SYNTH);
+  pad.percussion.set(PS_QUALITY, 3);
   engine->triggerPad(4, 1, 0, &stepMods);
   int newVoice = -1;
   for (int i = 0; i < Engine::kVoices; ++i)
@@ -187,7 +229,7 @@ static void checkPercussionEngine(const char* wave) {
   assert(newVoice >= 0 && engine->percussionVoices[newVoice].os == 4);
   engine->render(hybrid, right, frames);
   for (float value : hybrid) assert(value == 0.f);
-  assert(pad.percussion.get(PS_LEVEL) > 0.f && pad.percussion.get(PS_QUALITY) == 1.f);
+  assert(pad.percussion.get(PS_LEVEL) > 0.f && pad.percussion.get(PS_QUALITY) == 3.f);
   delete steps;
   fprintf(stderr, "Synth graph offsets applied to the individual hit, including modulation at voice start\n");
 
@@ -236,22 +278,21 @@ static void checkPercussionEngine(const char* wave) {
     assert(attack > .0001f);
   }
 
+  // The legacy balance slot is retained for state compatibility. Both sources
+  // now play at their individual levels regardless of the stored balance.
   pad.percussion.set(PS_QUALITY, 1);
-  pad.percussion.set(PS_BALANCE, -1);
-  play(PS_HYBRID, hybrid);
-  assert(fabsf(dry[1] - hybrid[1]) < 1e-6f);
+  play(PS_SYNTH, synth);
+  for (float balance : {-1.f, .5f, 1.f}) {
+    pad.percussion.set(PS_BALANCE, balance);
+    play(PS_HYBRID, hybrid);
+    for (int i = 0; i < frames; ++i)
+      assert(fabsf(hybrid[i] - (dry[i] + synth[i])) < .00001f);
+  }
   pad.percussion.set(PS_SAMPLE_PAN, 1);
-  play(PS_HYBRID, hybrid);
+  play(PS_SAMPLE, hybrid);
   for (float value : hybrid) assert(value == 0.f);
   assert(fabsf(right[10] - dry[10]) < 1e-6f);
   pad.percussion.set(PS_SAMPLE_PAN, 0);
-  play(PS_SYNTH, synth);
-  pad.percussion.set(PS_BALANCE, 1);
-  play(PS_HYBRID, hybrid);
-  for (int i = 0; i < frames; ++i) assert(fabsf(hybrid[i] - synth[i]) < 1e-6f);
-  pad.percussion.set(PS_BALANCE, .5f);
-  play(PS_HYBRID, hybrid);
-  for (int i = 0; i < frames; ++i) assert(fabsf(hybrid[i] - (.5f * dry[i] + synth[i])) < .00001f);
   pad.percussion.set(PS_BALANCE, 0);
   pad.percussion.set(PS_PAD_ENV, 1);
   pad.percussion.set(PS_PAD_ATTACK, .005f);
@@ -765,6 +806,21 @@ static void checkMelody(Plugin& plugin, const char* wave) {
   seq.swingDepth = 0;
   SeqHit hits[32] = {};
   const double spb = 24000;
+  {
+    Melody rendered = {};
+    auto c = pitched(0, 960, 60);
+    c.tones = 3; c.intervals[0] = 4; c.intervals[1] = 7; c.intervals[2] = 12;
+    assert(rendered.add(c) && ForkMelodyChords(rendered, 3840));
+    auto& rhythm = rendered.rhythm[0];
+    rhythm.enabled = 1; rhythm.rate = 3; rhythm.steps = 4;
+    rhythm.length[0] = 1; rhythm.setGateTicks(0, 120);
+    rhythm.length[2] = 1; rhythm.setGateTicks(2, 120);
+    assert(seq.collectMelody(rendered, 0, 24000, spb, 0, hits, 32, 1) == 6);
+    for (int i = 0; i < 6; ++i) assert(!hits[i].melodicMono && hits[i].gate == 3000);
+    assert(ApplyMelodyRhythm(rendered, 0, 3840));
+    assert(rendered.count == 7 && rendered.events[0].hasExpandedNotes && rendered.events[0].length == 960);
+    assert(seq.collectMelody(rendered, 0, 24000, spb, 0, hits, 32, 1) == 6);
+  }
   assert(seq.collectMelody(lane, 0, 2999, spb, 0, hits, 32) == 0);
   assert(seq.collectMelody(lane, 2999 / spb, 8000, spb, 17, hits, 32) == 2);
   assert(hits[0].offset == 18 && hits[0].melodicPitch == 62 && hits[0].mods.pitch == 2);
@@ -919,6 +975,22 @@ static void checkMelody(Plugin& plugin, const char* wave) {
   engine.allNotesOff();
   float testL[512] = {}, testR[512] = {};
   engine.render(testL, testR, 512);
+  {
+    SeqHit arp = lead;
+    arp.melodicMono = 0; arp.melodicEnd = 1; arp.mods.pitch = 2;
+    engine.triggerMelody(arp, .9, spb);
+    engine.render(testL, testR, 80);
+    Voice* tail = nullptr;
+    for (auto& v : engine.voices) if (v.active && v.melodic && v.hitSemis == 2) tail = &v;
+    assert(tail);
+    engine.clockMelody(1.01, spb);
+    assert(tail->eRelT >= 0);
+    arp.mods.pitch = 9; arp.melodicEnd = 1.1;
+    engine.triggerMelody(arp, 1.01, spb);
+    assert(tail->active && tail->eRelT >= 0 && !tail->melodyFadeTotal);
+    engine.allNotesOff();
+    engine.render(testL, testR, 512);
+  }
   SeqHit mono = lead;
   mono.melodicMono = 1;
   mono.melodicEnd = 1;
@@ -1218,6 +1290,7 @@ int main(int argc, char** argv) {
     assert(SliceZeroCrossing(&sample, 12, 1, 15) == 12);
   }
   checkSteelPlate();
+  checkGalaxy();
   checkLofi();
   checkLofiNoise(argv[1]);
   checkLofiStages();
@@ -1237,14 +1310,31 @@ int main(int argc, char** argv) {
       AtomicStore(&p->mix.limiterOn, 0);
     }
     auto* e = static_cast<MacEditor*>(p->editor);
-    auto window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1600, 1000)
+    auto window = [[HeistTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1600, 1000)
                                               styleMask:NSWindowStyleMaskBorderless
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
     assert(e->open(window.contentView));
     auto& a = *e->app;
     auto v = e->view;
-    assert([window makeFirstResponder:v]);
+    assert(![v acceptsFirstResponder]);
+    {
+      const bool controls = a.settings.keyControls, extended = a.settings.extKeys;
+      const bool text = a.textFocus, last = a.textFocusLast;
+      const int rename = a.renameTarget;
+      a.textFocus = a.textFocusLast = false; a.renameTarget = -1;
+      a.settings.keyControls = true; a.settings.extKeys = false;
+      assert(a.keyRoute(KEY_SPACE) == App::KEYS_HOST);
+      assert(!a.hostKey(' ', 0, 0, true));
+      a.settings.extKeys = true;
+      assert(a.keyRoute(KEY_SPACE) == App::KEYS_HEIST);
+      a.textFocus = true;
+      assert(a.keyRoute(KEY_SPACE) == App::KEYS_HEIST);
+      a.settings.keyControls = controls; a.settings.extKeys = extended;
+      a.textFocus = text; a.textFocusLast = last; a.renameTarget = rename;
+      fprintf(stderr, "Host Space and text-entry routing passed\n");
+    }
+
     auto move = [&](int x, int y) {
       a.in.setMouse(x, y);
       a.in.any = true;
@@ -2178,6 +2268,22 @@ int main(int argc, char** argv) {
       p->midiIn(0, 0x80 | channel, 64, 0);
       p->processBlock(nullptr, out, 256);
       assert(p->keyboardArpRun[channel].next < 0);
+      {
+        auto advanced = p->S().keyboardArp;
+        advanced.shape.swing = 100;
+        advanced.shape.length = 4;
+        advanced.shape.steps[0] = 5;  // accent, two ratchets
+        advanced.shape.velocityVariation = 15;
+        advanced.shape.envelope = ARP_ENV_SHORT;
+        p->setKeyboardArp(channel, advanced);
+        assert(strstr(p->saveEngineText(channel, false).c(), "marps 1 100 4 1 15 20 5"));
+        p->midiIn(0, 0x90 | channel, 60, 100);
+        p->processBlock(nullptr, out, 256);
+        const auto& run = p->keyboardArpRun[channel];
+        assert(run.step == 0 && run.subdivision == 1 && run.divisions == 2);
+        p->midiIn(0, 0x80 | channel, 60, 0);
+        p->processBlock(nullptr, out, 256);
+      }
       const auto engineState = p->saveEngineText(channel, false);
       assert(strstr(engineState.c(), "mkeys 71") && strstr(engineState.c(), "marp 1 6 1 100"));
       click(1205, 162);
@@ -2508,7 +2614,7 @@ int main(int argc, char** argv) {
     a.padAction(32, 46);
     move(800, 170);
     assert(a.soundTab == App::SOUND_SYNTH && a.panel == App::PANEL_NONE && p->selPad == 32);
-    const int editorTop = a.H - 851 + 447, editorLeft = 437;
+    const int editorTop = a.H - 851 + 447, editorLeft = 465;
     auto& synthPad = p->E().pads[32];
     assert(AtomicLoad(&synthPad.percussion.mode) == PS_SAMPLE);
     click(editorLeft + 332, editorTop + 12);
@@ -2849,41 +2955,35 @@ int main(int argc, char** argv) {
     assert(a.soundTab == App::SOUND_SYNTH && synthPad.percussion.get(PS_BALANCE) == padMixerBalance);
     click(editorLeft + 332, editorTop + 12);
     assert(AtomicLoad(&synthPad.percussion.mode) == PS_SYNTH);
-    // The Aftershock faceplate exposes its internal modulators in the toolbar.
+    // At default width the tools share the Sound header and AStransmod is below the envelopes.
     a.percDetail = -1;
-    click(a.W - 42, editorTop + 36);
+    const int toolsX = editorLeft + 355, toolsY = editorTop + 12;
+    click(a.W - 306, toolsY);
     assert(p->learnOn && a.soundTab == App::SOUND_SYNTH);
-    click(a.W - 42, editorTop + 36);
+    click(a.W - 306, toolsY);
     assert(!p->learnOn);
-    click(editorLeft + 316 + 44 + 20, editorTop + 36);
+    const int fastX = editorLeft + 137, srcY = editorTop + 349;
+    click(fastX, srcY);
     assert(a.percSource == PS_SRC_FAST && a.modSel == MS_NONE);
-    const int faceW = 1393 - editorLeft - 12 - 4;
-    const int faceX = editorLeft + 8;
-    const int oscLeft = faceX + 8 + 3 * (faceW - 16) / 22;
-    const int oscRight = faceX + 8 + 10 * (faceW - 16) / 22;
-    const int pitchX = oscLeft + 3 + (oscRight - oscLeft - 6) / 14;
-    const int pitchY = editorTop + 60 + 19 + (98 - 21 - 14) / 2 + 3;
+    const int pitchX = editorLeft + 103, pitchY = editorTop + 64;
     const float oldPitch = synthPad.percussion.get(PS_PITCH);
     synthPad.percussion.setRoute(PS_SRC_FAST, PS_PITCH, 0);
     a.in.wheel = 60;
     move(pitchX, pitchY);
     assert(synthPad.percussion.depth(PS_SRC_FAST, PS_PITCH) > .25f);
     assert(synthPad.percussion.get(PS_PITCH) == oldPitch);
-    click(editorLeft + 316 + 44 + 20, editorTop + 36);
+    click(fastX, srcY);
     assert(a.percSource == -1);
-    click(editorLeft + 164, editorTop + 36);
-    assert(a.ui.menu.open && a.ui.menu.owner == HashId("perc.face.source"));
-    a.in.down[0] = false;
-    a.ui.menu.resultOwner = a.ui.menu.owner;
-    a.ui.menu.result = PS_SRC_SH + 1;
-    a.ui.menu.open = false;
-    move(editorLeft + 164, editorTop + 36);
-    assert(a.percSource == PS_SRC_SH);
-    a.percSource = -1;
+    // Source selection now lives on the strip below the faceplate.
+    click(fastX, srcY);
+    assert(a.percSource == PS_SRC_FAST);
+    click(fastX, srcY);
+    assert(a.percSource == -1);
     a.modSel = MS_MACRO1;
     a.in.wheel = 15;
     move(pitchX, pitchY);
     assert(synthPad.percussion.depth(kPercTransMod + MS_MACRO1, PS_PITCH) > .25f);
+    assert(synthPad.percussion.depth(PS_SRC_FAST, PS_PITCH) > .25f);
     assert(synthPad.percussion.get(PS_PITCH) == oldPitch);
     a.modSel = MS_NONE;
     a.percDetail = 0;
@@ -2903,7 +3003,7 @@ int main(int argc, char** argv) {
     synthPad.percussion.setRoute(PS_SRC_FAST, PS_PITCH, .37f);
     const auto savedSynth = synthPad.percussion;
     const auto presetItem = [&](const char* title) {
-      click(editorLeft + 58, editorTop + 36);
+      click(toolsX + 58, toolsY);
       assert(a.ui.menu.open && a.ui.menu.owner == HashId("perc.presets"));
       int item = -1;
       for (int i = 0; i < a.ui.menu.items.n; ++i)
@@ -2912,7 +3012,7 @@ int main(int argc, char** argv) {
       a.ui.menu.resultOwner = a.ui.menu.owner;
       a.ui.menu.result = item;
       a.ui.menu.open = false;
-      move(editorLeft + 58, editorTop + 36);
+      move(toolsX + 58, toolsY);
     };
     const auto saveMySynth = [&] {
       presetItem("Save preset...");
@@ -2932,13 +3032,13 @@ int main(int argc, char** argv) {
 
     presetItem("Deep Coil");
     assert(synthPad.percussion.get(PS_PITCH) != savedSynth.get(PS_PITCH));
-    click(editorLeft + 118, editorTop + 36);
+    click(toolsX + 107, toolsY);
     auto& browser = a.synthBrowser[p->cur][p->selPad];
     assert(browser.factory >= 0 && !strcmp(PercPresetCategory(browser.factory), "Kicks"));
-    click(editorLeft + 138, editorTop + 36);
+    click(toolsX + 126, toolsY);
     assert(browser.factory == 0);
     synthPad.p.dlock = 1;
-    click(editorLeft + 138, editorTop + 36);
+    click(toolsX + 126, toolsY);
     assert(browser.factory == 0);
     synthPad.p.dlock = 0;
     synthPad.percussion.set(PS_SAMPLE_LEVEL, .42f);
@@ -2952,9 +3052,9 @@ int main(int argc, char** argv) {
     assert(synthPad.percussion.depth(kPercTransMod + MS_MACRO1, PS_PRE_MODE) == savedSynth.depth(kPercTransMod + MS_MACRO1, PS_PRE_MODE));
     assert(synthPad.percussion.get(PS_SAMPLE_LEVEL) == .42f && synthPad.percussion.get(PS_BALANCE) == -.28f);
     assert(synthPad.percussion.get(PS_PAD_ENV) == 0 && AtomicLoad(&synthPad.percussion.mode) == PS_HYBRID);
-    click(editorLeft + 138, editorTop + 36);
+    click(toolsX + 126, toolsY);
     assert(!browser.userPath.empty() && strcmp(browser.userPath.c(), firstFile.c()));
-    click(editorLeft + 118, editorTop + 36);
+    click(toolsX + 107, toolsY);
     assert(browser.userPath == firstFile.c());
     assert(!PercLoadSynthPreset("HEIST SYNTH 1\nparam 0 42\n", synthPad.percussion));
     assert(synthPad.percussion.get(PS_PITCH) == -11.5f);

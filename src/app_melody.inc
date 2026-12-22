@@ -1,3 +1,109 @@
+// Bake the current arpeggiator settings while retaining the source events.
+static bool RenderRecordedArp(Melody& lane, int end, const KeyboardArp& settings, const u32* selection, int selected) {
+  Melody result = lane;
+  MelodyArp arp = settings.settings;
+  if (arp.mode == ARP_OFF) arp.mode = ARP_UP;
+  arp.rate = Clamp(int(arp.rate), 0, kArpRates - 1);
+  arp.octaves = Clamp(int(arp.octaves), 1, 4);
+  bool used[kMelodyEvents] = {};
+  bool changed = false;
+  auto eligible = [&](int i) {
+    const auto& e = lane.events[i];
+    if (e.locked || e.expandedNote || e.hasExpandedNotes || e.start >= end || !e.probability) return false;
+    if (!selected) return true;
+    for (int j = 0; j < selected; ++j) if (selection[j] == e.id) return true;
+    return false;
+  };
+  for (;;) {
+    int first = -1;
+    for (int i = 0; i < lane.count; ++i)
+      if (!used[i] && eligible(i) && (first < 0 || lane.events[i].start < lane.events[first].start)) first = i;
+    if (first < 0) break;
+    const int start = lane.events[first].start;
+    int members[kMelodyEvents], count = 0, finish = start;
+    for (int i = 0; i < lane.count; ++i) if (!used[i] && eligible(i)) {
+      const auto& e = lane.events[i];
+      if (e.start < start || e.start > start + 60) continue;
+      used[i] = true; members[count++] = i;
+      finish = Max(finish, Min(end, e.start + MelodyTiedTicks(lane, e)));
+      result.events[i].hasExpandedNotes = true;
+    }
+    if (finish <= start) continue;
+    int step = 0, tick = start, heldBass = -1;
+    while (tick < finish) {
+      int pitches[128], velocities[128] = {}, n = 0;
+      for (int j = 0; j < count; ++j) {
+        const auto& e = lane.events[members[j]];
+        if (e.start > tick || e.start + MelodyTiedTicks(lane, e) <= tick) continue;
+        const int voices = e.tones ? e.tones : 1;
+        for (int v = 0; v < voices; ++v) {
+          const int pitch = Clamp(int(e.pitch) + (e.tones ? int(e.intervals[v]) : 0), 0, 127);
+          if (!velocities[pitch]) pitches[n++] = pitch;
+          velocities[pitch] = Max(velocities[pitch], Clamp(int(e.velocity) + (e.tones ? int(e.dynamics[v]) : 0), 1, 127));
+        }
+        const int bass = e.tones ? MelodyBassPitch(e) : -1;
+        if (bass >= 0 && bass < 128) {
+          if (!velocities[bass]) pitches[n++] = bass;
+          velocities[bass] = Max(velocities[bass], int(e.velocity));
+        }
+      }
+      const auto& shape = settings.shape;
+      const int cell = shape.steps[step % Clamp(int(shape.length), 1, 32)];
+      const int divisions = (cell & 3) + 1;
+      const double swing = Clamp(int(shape.swing), 0, 100) * .005;
+      const double duration = kArpRateTicks[arp.rate] * (step % 2 ? 1 - swing : 1 + swing);
+      if (n) {
+        if (arp.keepBass && n) {
+          if (!step && n > 1) {
+            int low = 0;
+            for (int j = 1; j < n; ++j) if (pitches[j] < pitches[low]) low = j;
+            heldBass = pitches[low];
+            MelodyEvent bass = lane.events[first];
+            bass.id = 0; bass.start = start; bass.length = finish - start; bass.pitch = pitches[low];
+            bass.velocity = Clamp(velocities[pitches[low]], 1, 127);
+            bass.tones = bass.tied = bass.bass = bass.arpBass = 0;
+            bass.arp = {}; bass.chordRhythm = {}; bass.scaleDegrees = false;
+            bass.hasExpandedNotes = false; bass.expandedNote = bass.rhythmBypass = true;
+            bass.gate = 100; bass.setEditValue(LANE_REPEAT, 1);
+            if (!result.add(bass)) return false;
+            changed = true;
+          }
+          for (int j = 0; j < n; ++j) if (pitches[j] == heldBass) {
+            for (int k = j; k + 1 < n; ++k) pitches[k] = pitches[k + 1];
+            --n; break;
+          }
+        }
+        if (n && arp.mode != ARP_AS_PLAYED) std::sort(pitches, pitches + n);
+        for (int sub = 0; n && sub < divisions; ++sub) {
+          const int at = tick + (int)lround(duration * sub / divisions);
+          if (at >= finish) break;
+          const int pitch = ArpPitch(pitches, n, arp, step);
+          const int baseVel = velocities[pitch] ? velocities[pitch] : velocities[pitches[step % n]];
+          double gate = ArpGate(arp, step * 4 + sub) / 100.0;
+          if (shape.envelope == ARP_ENV_SHORT) gate *= .5;
+          if (shape.envelope == ARP_ENV_LEGATO) gate = 1.05;
+          MelodyEvent note = lane.events[first];
+          note.id = 0; note.start = at;
+          note.length = Min(finish - at, Max(1, (int)lround(duration / divisions * gate)));
+          note.pitch = pitch;
+          note.velocity = ArpVelocity(Clamp(baseVel, 1, 127), shape.velocityVariation, shape.accentAmount, (cell & 4) && !sub, step * 4 + sub);
+          note.tones = note.tied = note.bass = note.arpBass = 0;
+          note.arp = {}; note.chordRhythm = {}; note.scaleDegrees = false;
+          note.hasExpandedNotes = false; note.expandedNote = true; note.rhythmBypass = true;
+          note.gate = 100; note.setEditValue(LANE_REPEAT, 1);
+          if (!result.add(note)) return false;
+          changed = true;
+        }
+      }
+      ++step;
+      tick = start + (int)lround((step / 2) * 2.0 * kArpRateTicks[arp.rate] +
+                                 (step % 2 ? kArpRateTicks[arp.rate] * (1 + swing) : 0));
+    }
+  }
+  if (!changed) return false;
+  result.renderedPlayback = 2; lane = result; return true;
+}
+
 bool App::melodySelectedId(u32 id) const {
   for (int i = 0; i < melodySelectionCount; ++i) if (melodySelected[i] == id) return true;
   return false;
@@ -324,7 +430,8 @@ void App::drawMelody() {
   };
   static const char* const views[] = {"Step", "Melody", "Chord"};
   for (int i = 0; i < 3; ++i) if (btn(HashId("melody.view", i), slot(i == 1 ? 60 : 48), views[i], melodyView == i, true, nullptr, FONT_CAP)) {
-    if (melodyUtility && (i == 0 || (melodyUtility == 2 && i != 2))) { melodyUtility = 0; genOpen = false; }
+    if (melodyUtility && (i == 0 || (melodyUtility == 2 && i != 2) ||
+                          (melodyUtility == 3 && i != phraseFrom))) { melodyUtility = 0; genOpen = false; }
     sq.editorView = melodyView = i;
     // Chord mode starts in its explicit single-key input mode. Keep the
     // setting once the user has changed it, rather than silently forcing it
@@ -339,8 +446,6 @@ void App::drawMelody() {
   // of the header for the connected arpeggiator control.
   x = Max(RX + 5, controlsW - 214); y = 153;
   auto engineArp = sq.keyboardArp;
-  static const char* const arpDirections[] = {"Up", "Down", "Up/Down", "Down/Up", "Random", "Outside In", "Inside Out"};
-  static const char* const arpRates[] = {"1/16", "1/8", "1/8T", "1/16T", "1/32", "1/32T", "1/64"};
   Rect arpPower = slot(65);
   Rect arpSettings(arpPower.r(), arpPower.y, 145, arpPower.h);
   x = arpSettings.r() + 8;
@@ -350,20 +455,9 @@ void App::drawMelody() {
     engineArp.enabled = !engineArp.enabled;
     p->setKeyboardArp(p->cur, engineArp);
   }
-  const int direction = Clamp(int(engineArp.settings.mode) - 1, 0, ARP_MODES - 2);
   if (btn(HashId("melody.arpPanel"), arpSettings,
-          Str::fmt("%s %s  v", arpDirections[direction], arpRates[engineArp.settings.rate]).c(),
-          melodyArpPanel, true, "Open arpeggiator settings")) melodyArpPanel = !melodyArpPanel;
-  if (melodyArpPanel) {
-    auto arp = sq.keyboardArp;
-    auto& settings = arp.settings;
-    int selected = menu("arp.dir", arpDirections[direction], arpDirections, ARP_MODES - 1, 90);
-    if (selected >= 0) settings.mode = selected + 1;
-    selected = menu("arp.rate", arpRates[settings.rate], arpRates, kArpRates, 56);
-    if (selected >= 0) settings.rate = selected;
-    settings.octaves = number("arp.oct", "Arp octave range", settings.octaves, 1, 4, 54, "%.0f oct");
-    settings.gate = number("arp.gate", "Arp gate", settings.gate, 1, 100, 64, "%.0f%% gate");
-    p->setKeyboardArp(p->cur, arp);
+          "Arp Settings...", melodyArpPanel, true, "Open arpeggiator settings")) {
+    melodyArpPanel = !melodyArpPanel; arpAnchorX = arpSettings.x;
   }
   x = RX + 5; y = 153;
   const int root = rebinding ? Clamp(source.p.note, 0, 127) : lane.root;
@@ -523,8 +617,20 @@ void App::drawMelody() {
     if (genOpen && melodyUtility == 2) { genOpen = false; melodyUtility = 0; }
     else {
       if (rhythmPreviewEngine >= 0) cancelRhythmPreview();
-      melodyUtility = 2; genOpen = true; bassTarget = (p->cur + 1) % Plugin::kEngines;
+      bassFromIdeas = false; melodyUtility = 2; genOpen = true; bassTarget = (p->cur + 1) % Plugin::kEngines;
       bassPad = p->enginePadView[bassTarget].pad;
+      bassPattern = p->seqs[bassTarget].current;
+    }
+  }
+  if (button("melody.copyEngine", "Copy to...", 76, genOpen && melodyUtility == 3, canEdit,
+             "Copy this phrase to another engine or pattern")) {
+    if (genOpen && melodyUtility == 3) { genOpen = false; melodyUtility = 0; }
+    else {
+      if (rhythmPreviewEngine >= 0) cancelRhythmPreview();
+      phraseFrom = chordMode ? 2 : 1; phraseTo = phraseFrom;
+      phraseTarget = (p->cur + 1) % Plugin::kEngines;
+      phrasePattern = p->seqs[phraseTarget].current;
+      melodyUtility = 3; genOpen = true;
     }
   }
   if (!chordMode) melodyVoicingPanel = false;
@@ -1015,8 +1121,12 @@ void App::drawMelody() {
       cv.fill(Rect(r.x + 2, y, Min(12, r.w - 8), 3), InkOnShown(color));
     }
     if (r.w > 8) cv.fill(Rect(r.r() - 3, r.y + 2, 1, Max(1, r.h - 4)), InkOnShown(color));
-    if (r.w > 32 && (e.tones || e.tied))
-      cv.textBox(FONT_CAP, r.inset(3, 0), e.tones ? kMelodyChords[e.quality].name : "Tie", InkOnShown(color));
+    if (r.w > 32 && (e.tones || e.tied)) {
+      char chordName[96];
+      if (e.tones) FormatMelodyChord(e, chordName, sizeof chordName);
+      else snprintf(chordName, sizeof chordName, "Tie");
+      cv.textBox(FONT_CAP, r.inset(3, 0), chordName, InkOnShown(color));
+    }
     if (ui.mouseIn(roll) && r.contains(in.mx, in.my)) hovered = i;
   }
   if (melodyDrag == 3 && in.down[0]) {
@@ -1041,6 +1151,10 @@ void App::drawMelody() {
         char value[64];
         FormatLane(editLane, e.editValue(editLane), value);
         hint = Str::fmt("%s  %s", kLanes[editLane].name, value);
+      } else if (e.tones) {
+        char chordName[96];
+        FormatMelodyChord(e, chordName, sizeof chordName);
+        hint = Str::fmt("%s  Velocity %d  Gate %d%%  Probability %d%%", chordName, e.velocity, e.gate, e.probability);
       } else {
         hint = Str::fmt("%s%d  Velocity %d  Gate %d%%  Probability %d%%", kNoteNames[e.pitch % 12],
                         e.pitch / 12 + gOctBase, e.velocity, e.gate, e.probability);

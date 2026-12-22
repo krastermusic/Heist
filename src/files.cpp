@@ -4,6 +4,7 @@
 #include "files.h"
 #include "synthkit.h"
 #include "rex.h"
+#include "batteryimport.h"
 #include <ctype.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -64,6 +65,7 @@ int HeistFileKind(const char* name) {
 
 // 10.8: imported files by their type, as HeistFileKind's (1 preset .. 7 mappings); 0 other (read by xmlimport.cpp)
 int ForeignFileKind(const char* name) {
+  if (IsBatteryKit(name)) return 3;
   const char* dot = strrchr(name, '.');
   if (!dot) return 0;
   char e[16] = {0};
@@ -93,8 +95,19 @@ bool IsMidiFile(const char* name) {
   for (int i = 0; i < 6 && dot[i + 1]; i++) e[i] = Lower(dot[i + 1]);
   return !strcmp(e, "mid") || !strcmp(e, "midi");
 }
+int TremorFileKind(const char* name) {
+  const char* dot = name ? strrchr(name, '.') : nullptr;
+  if (!dot) return 0;
+  // Match the entire final extension, ignoring case.
+  static const char* const extensions[] = {".tremordrum", ".tremorkit", ".tremor"};
+  for (int i = 0; i < 3; ++i)
+    if (!strcasecmp(dot, extensions[i])) return i + 1;
+  return 0;
+}
+
 int EntryKind(const DirEntry& e) {
   if (e.dir) return FK_FOLDER;
+  if (int kind = TremorFileKind(e.name.c())) return kind == 2 ? FK_KIT : FK_PRESET;
   if (IsMidiFile(e.name.c())) return FK_MIDI;
   if (IsSynthKitFile(e.name.c())) return FK_KIT;   // 9.34: a synth drum kit (sounds + patterns)
   switch (HeistFileKind(e.name.c())) {
@@ -265,7 +278,7 @@ bool ListFolder(const char* path, Vec<DirEntry>& out, const char* onlyExt) {
     Str name = FromWide(fd.cFileName);
     if (name.c()[0] == '.') continue;
     bool dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    if (onlyExt ? (dir || !HasExt(name.c(), onlyExt)) : (!dir && !IsAudioFile(name.c()) && !HeistFileKind(name.c()) && !IsMidiFile(name.c()) && !IsSynthKitFile(name.c()))) continue;
+    if (onlyExt ? (dir || !HasExt(name.c(), onlyExt)) : (!dir && !IsAudioFile(name.c()) && !HeistFileKind(name.c()) && !IsMidiFile(name.c()) && !IsSynthKitFile(name.c()) && !TremorFileKind(name.c()))) continue;
     DirEntry& e = out.add();
     e.name = name;
     e.path = JoinPath(path, name.c());
@@ -448,7 +461,7 @@ bool ListFolder(const char* path, Vec<DirEntry>& out, const char* onlyExt) {
     struct stat st;
     if (stat(full.c(), &st) != 0) continue;
     bool dir = S_ISDIR(st.st_mode);
-    if (onlyExt ? (dir || !HasExt(de->d_name, onlyExt)) : (!dir && !IsAudioFile(de->d_name) && !HeistFileKind(de->d_name) && !IsMidiFile(de->d_name) && !IsSynthKitFile(de->d_name))) continue;
+    if (onlyExt ? (dir || !HasExt(de->d_name, onlyExt)) : (!dir && !IsAudioFile(de->d_name) && !HeistFileKind(de->d_name) && !IsMidiFile(de->d_name) && !IsSynthKitFile(de->d_name) && !TremorFileKind(de->d_name))) continue;
     DirEntry& e = out.add();
     e.name = de->d_name;
     e.path = full;
@@ -596,6 +609,16 @@ void Settings::load() {
     else if (!strncmp(l.c(), "favsound ", 9)) favSounds.push(Str(l.c() + 9));
     else if (!strncmp(l.c(), "recent ", 7)) { if (recent.n < kRecent && RecentPreset(l.c() + 7)) recent.push(Str(l.c() + 7)); }
     else if (!strncmp(l.c(), "last ", 5)) lastFolder = l.c() + 5;
+    else if (!strncmp(l.c(), "tremorflat ", 11)) tremorFlat = atoi(l.c() + 11) != 0;
+    else if (!strncmp(l.c(), "tremorfolder ", 13)) tremorFolder = l.c() + 13;
+    else if (!strncmp(l.c(), "tremorroot ", 11) && l.len > 13) {
+      tremorTrees.push(l.c()[11] == '1' ? 1 : 0); tremorFolders.push(Str(l.c() + 13));
+    }
+    else if (!strncmp(l.c(), "tremorpatterns ", 15)) tremorPatterns = atoi(l.c() + 15) != 0;
+    else if (!strncmp(l.c(), "tremorfx ", 9)) tremorFx = atoi(l.c() + 9) != 0;
+    // The old default kept master FX. Start the new import preference in
+    // match mode once, then retain any explicit choice made in the UI.
+    else if (!strncmp(l.c(), "tremormastermatch ", 18)) tremorMasterFx = atoi(l.c() + 18) != 0;
     else if (!strncmp(l.c(), "autopreview ", 12)) autoPreview = atoi(l.c() + 12) != 0;
     else if (!strncmp(l.c(), "padstrack ", 10)) padsTrack = atoi(l.c() + 10) != 0;
     else if (!strncmp(l.c(), "skinname ", 9)) {   // 9.39: the skin by its name (the numbers moved when Frostline and Ivory went)
@@ -736,6 +759,10 @@ void Settings::load() {
     line = eol + 1;
   }
   gDocsPath = docsPath;
+  if (!tremorFolder.empty() && !tremorFolders.n) {
+    tremorFolders.push(tremorFolder); tremorTrees.push(1);
+  }
+
 }
 
 void Settings::save() {
@@ -745,6 +772,9 @@ void Settings::save() {
   for (int i = 0; i < favourites.n; i++) s += Str::fmt("fav %s\n", favourites[i].c()).c();
   for (int i = 0; i < favSounds.n; i++) s += Str::fmt("favsound %s\n", favSounds[i].c()).c();
   if (!lastFolder.empty()) s += Str::fmt("last %s\n", lastFolder.c()).c();
+  for (int i = 0; i < tremorFolders.n; ++i) s += Str::fmt("tremorroot %d %s\n", i < tremorTrees.n ? int(tremorTrees[i]) : 1, tremorFolders[i].c()).c();
+  s += Str::fmt("tremorflat %d\n", tremorFlat).c();
+  s += Str::fmt("tremorpatterns %d\ntremorfx %d\ntremormastermatch %d\n", tremorPatterns, tremorFx, tremorMasterFx).c();
   for (int i = 0; i < recent.n; i++) s += Str::fmt("recent %s\n", recent[i].c()).c();
   s += Str::fmt("autopreview %d\npadstrack %d\n", autoPreview ? 1 : 0, padsTrack ? 1 : 0).c();
   s += Str::fmt("skinname %s\nuiscale %d\ntreew %d\npadsplit %d\nutilw %d\n", kThemeNames[Clamp(theme, 0, THEME_COUNT - 1)], uiScale, treeW,

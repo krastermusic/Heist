@@ -8,7 +8,7 @@ fi
 
 bundles=(Heist.vst3 Heist.clap Heist.component)
 folders=("$HOME/Library/Audio/Plug-Ins/VST3" "$HOME/Library/Audio/Plug-Ins/CLAP" "/Library/Audio/Plug-Ins/Components")
-backup_root="$HOME/Library/Application Support/Heist/Plug-in Backups"
+backup_root="${HEIST_BACKUP_ROOT:-$HOME/Library/Application Support/Heist/Plug-in Backups}"
 lock="$backup_root/.install-lock"
 backup=""
 stages=()

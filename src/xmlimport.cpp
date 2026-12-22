@@ -8,6 +8,7 @@
 #include "mod.h"
 #include "filter.h"
 #include "gui.h"   // (10.15: HashId - the mappable buttons' ids)
+#include "tremor.h"
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -699,24 +700,39 @@ int LaneValue(int lane, float n) {
   return Clamp((int)lroundf(L.mn + n * (L.mx - L.mn)), (int)L.mn, (int)L.mx);
 }
 
-void ConvertPattern(const XN& S, int pi, Out& o, Ctx& c) {
+// rowOverride maps a single Tremor part to a Heist pad. A common grid is
+// used when several parts are combined in one engine.
+void ConvertPattern(const XN& S, int pi, Out& o, Ctx& c, int rowOverride = -1,
+                    int targetRes = -1, bool writeHeader = true, int targetLen = 0) {
   int len = S.i("PatternSteps", 16, 1, 1 << 20);
   if (len > Pattern::kMaxSteps) c.cutSteps++;
   len = Clamp(len, 1, Pattern::kMaxSteps);
   int res = ResByName(S.a("Resolution") ? S.a("Resolution") : "1/16");
+  const int sourceRes = res;
+  const double gridRatio = targetRes >= 0 ? StepBeats(sourceRes) / StepBeats(targetRes) : 1.0;
+  if (targetRes >= 0) res = targetRes;
   const char* sm = S.a("SyncMode") ? S.a("SyncMode") : "";
   bool gated = strstr(sm, "Gate") != nullptr, restart = strstr(sm, "Restart") != nullptr || strstr(sm, "Retrig") != nullptr;
-  o.put("pat %d len=%d res=%d gated=%d restart=%d remix=0 mute=0,0 solo=0,0 lock=0 tlock=0,0\n", pi, len, res, gated ? 1 : 0, restart ? 1 : 0);
-  if (const char* nm = S.str("VFixedString_64", "PatternName")) if (*nm) o.put("pname %d %s\n", pi, nm);
+  if (writeHeader) {
+    o.put("pat %d len=%d res=%d gated=%d restart=%d remix=0 mute=0,0 solo=0,0 lock=0 tlock=0,0\n",
+          pi, targetLen > 0 ? targetLen : len, res, gated ? 1 : 0, restart ? 1 : 0);
+    if (const char* nm = S.str("VFixedString_64", "PatternName")) if (*nm) o.put("pname %d %s\n", pi, nm);
+  }
   u8 tl[Pattern::kRows] = {};
   bool anyTl = false;
   for (int t = 0; t < S.kids.n; t++) {
     const XN& T = *S.kids[t];
     if (!(T.tag == "Track")) continue;
     int r = Index(T.name(), "Track");
+    if (rowOverride >= 0) {
+      if (r != 0) continue;
+      r = rowOverride;
+    }
     if (r < 0 || r >= Pattern::kRows) continue;
     int tlen = T.i("TrackLength", len, 1, Pattern::kMaxSteps);
-    if (tlen != len) { tl[r] = (u8)tlen; anyTl = true; }
+    if (targetRes >= 0) tlen = Clamp((int)lround(tlen * gridRatio), 1, Pattern::kMaxSteps);
+    const int mappedLen = targetLen > 0 ? targetLen : len;
+    if (tlen != mappedLen) { tl[r] = (u8)tlen; anyTl = true; }
     u8 vel[Pattern::kMaxSteps] = {};
     static signed char lane[LANE_PFX1][Pattern::kMaxSteps];
     bool laneUsed[LANE_PFX1] = {};
@@ -728,13 +744,14 @@ void ConvertPattern(const XN& S, int pi, Out& o, Ctx& c) {
     for (int s = 0; s < T.kids.n; s++) {
       const XN& St = *T.kids[s];
       if (!(St.tag == "Step")) continue;
-      int k = Index(St.name(), "S");
-      if (k < 0) continue;
-      if (k >= Pattern::kMaxSteps) { if (St.b("State", false)) c.cutSteps++; continue; }
+      const int sourceStep = Index(St.name(), "S");
+      if (sourceStep < 0) continue;
+      int k = (int)lround(sourceStep * gridRatio);
+      if (k >= Pattern::kMaxSteps || (targetLen > 0 && k >= targetLen)) { if (St.b("State", false)) c.cutSteps++; continue; }
       bool on = St.b("State", false);
-      if (on && St.b("LinkToPrevious", false) && evStart >= 0 && prevOn == k - 1) {
-        dur[evStart] = (dur[evStart] ? dur[evStart] : 16) + 16;   // (16ths of a step)
-        prevOn = k;
+      if (on && St.b("LinkToPrevious", false) && evStart >= 0 && prevOn == sourceStep - 1) {
+        dur[evStart] = (dur[evStart] ? dur[evStart] : (int)lround(16 * gridRatio)) + (int)lround(16 * gridRatio);
+        prevOn = sourceStep;
         continue;
       }
       if (on) {
@@ -742,7 +759,8 @@ void ConvertPattern(const XN& S, int pi, Out& o, Ctx& c) {
         // (127 plays as 128, 64 as 65 ... 63 and below as themselves - only its 64 has no 1..127 of its own: 63)
         int q = Clamp((int)lroundf(Clamp(St.f("Velocity", 1.f), 0.f, 1.f) * 128.f), 1, 128);
         vel[k] = (u8)Clamp(q <= 63 ? q : q - 1, 1, 127);
-        evStart = prevOn = k;
+        evStart = k; prevOn = sourceStep;
+        if (gridRatio > 1.01) dur[k] = (int)lround(16 * gridRatio);
       }
       for (int a = 0; a < St.k.n; a++) {
         const char* key = St.k[a].c();
@@ -775,7 +793,7 @@ void ConvertPattern(const XN& S, int pi, Out& o, Ctx& c) {
       o.put("dur %d %d %s\n", pi, r, hex);
     }
   }
-  if (anyTl) {
+  if (anyTl && rowOverride < 0) {
     Str t = Str::fmt("tlen %d ", pi);
     for (int r = 0; r < Pattern::kRows; r++) t += Str::fmt(r ? ",%d" : "%d", tl[r]).c();
     o.put("%s\n", t.c());
@@ -1144,6 +1162,249 @@ void ConvertEngine(const XN& E, int e, bool kitOnly, Out& o, Out& global, Ctx& c
 }
 
 }  // namespace
+
+// Serialized device order is independent of the order of Heist's controls.
+// Use the same translation for base values and automation destinations.
+static int TremorFxTarget(int type, int index) {
+  if (index < 0 || index >= kFxParams) return -1;
+  static constexpr int eq[] = {2, 0, 1, 5, 3, 4}; // Q, frequency, gain per band
+  static constexpr int channel[] = {0, 3, 4, 2, 1}; // input, attack, release, ratio, output
+  if (type == FX_PEQ) return index < 6 ? eq[index] : -1;
+  if (type == FX_CHCOMP) return index < 5 ? channel[index] : -1;
+  return index;
+}
+
+bool ReadTremorSounds(const char* xml, TremorSounds& out, float decayScale) {
+  if (!xml || strlen(xml) > 8 * 1024 * 1024) return false;
+  XN* root = Parse(xml);
+  if (!root || !(root->tag == "root")) { delete root; return false; }
+  out.count = out.skippedFx = 0;
+  out.hasMaster = false;
+  out.master = TremorVoice();
+  auto readChain = [&](const XN* chain, TremorVoice& v) {
+    v.nFx = 0; v.fxActive = 1; v.fxMix = 1;
+    for (auto& fx : v.fx) fx = TremorFx();
+    if (chain) {
+      v.fxActive = chain->b("IsActive", true);
+      v.fxMix = Clamp(chain->f("ChainMix", 1), 0.f, 1.f);
+      for (int j = 0; j < chain->kids.n; ++j) {
+        const XN& effect = *chain->kids[j];
+        if (!(effect.tag == "Effect")) continue;
+        const int slot = Index(effect.name(), "Effect");
+        const char* typeName = effect.a("EffectType");
+        const int type = typeName ? FxByName(typeName) : 0;
+        if (slot < 0 || slot >= FxChain::kSlots || type <= 0) { ++out.skippedFx; continue; }
+        TremorFx& fx = v.fx[slot];
+        fx = TremorFx(); fx.type = type; fx.active = effect.b("IsActive", true);
+        fx.mix = Clamp(effect.f("Mix0", 1), 0.f, 1.f);
+        fx.level = Clamp(effect.f("Level", 1), 0.f, 1.f);
+        const FxDef& def = FxInfo(type);
+        for (int idx = 0; idx < kFxParams; ++idx) {
+          const int k = TremorFxTarget(type, idx);
+          if (k < 0 || k >= def.nParams) continue;
+          char key[24]; snprintf(key, sizeof key, "Parameter%d", idx);
+          if (!effect.has(key)) continue;
+          const float n = Clamp(effect.f(key, 0), 0.f, 1.f);
+          const auto& d = def.p[k];
+          fx.p[k] = d.kind == FK_BOOL ? (n >= .5f ? 1.f : 0.f)
+                  : d.kind == FK_MENU || d.kind == FK_STEP
+                  ? Clamp(d.mn + floorf(n * (d.mx - d.mn) + 1e-4f), d.mn, d.mx)
+                  : FxFromNorm(d, n);
+          fx.has[k] = true;
+        }
+        for (int k = 0; k < effect.k.n; ++k) {
+          char base[64]; int src;
+          const char* key = effect.k[k].c();
+          if (!strchr(key, '_')) continue;
+          if (!SplitMod(key, base, sizeof base, &src) ||
+              src < MS_MODWHEEL || src > MS_TRANSPORT) {
+            if (effect.f(key, 0) != 0 && (!strncmp(key, "Parameter", 9) || !strncmp(key, "Mix0_", 5))) ++out.skippedFx;
+            continue;
+          }
+          int param = -1;
+          if (!strncmp(base, "Parameter", 9)) param = TremorFxTarget(type, Index(base, "Parameter"));
+          else if (!strcmp(base, "Mix0")) param = FXI_MIX;
+          else if (!strcmp(base, "Level")) param = FXI_LEVEL;
+          if (param < 0 || (param >= def.nParams && param != FXI_MIX && param != FXI_LEVEL) ||
+              fx.nRoutes >= 32) { ++out.skippedFx; continue; }
+          const float depth = Clamp(effect.f(effect.k[k].c(), 0), -1.f, 1.f);
+          if (depth) fx.routes[fx.nRoutes++] = {src, param, depth};
+        }
+        v.nFx = Max(v.nFx, slot + 1);
+      }
+    }
+  };
+  const bool kit = root->has("KitVer"), preset = root->has("StateVersion");
+  if (!kit && !preset && !root->kid("Engine")) { delete root; return false; }
+  out.hasGlobalLfo = false;
+  PercGraph graphs[4];
+  if (preset) {
+    for (int l = 0; l < 2; ++l) {
+      char key[32];
+      snprintf(key, sizeof key, "GLFO%dFreq", l);
+      if (!root->has(key)) continue;
+      out.hasGlobalLfo = true;
+      out.globalLfo[l][0] = PercTremorFromUnit(PS_LFO1_RATE, root->f(key, .5f));
+      snprintf(key, sizeof key, "GLFO%dShape", l);
+      const float shape = Clamp(root->f(key, .5f), 0.f, 1.f) * 4;
+      out.globalLfo[l][1] = shape;
+      snprintf(key, sizeof key, "GLFO%dPhase", l);
+      out.globalLfo[l][2] = Clamp(root->f(key, .5f), 0.f, 1.f);
+      snprintf(key, sizeof key, "GLFO%dSync", l);
+      out.globalLfo[l][3] = root->b(key, false) ? 1.f : 0.f;
+    }
+    for (int g = 0; g < 4; ++g) {
+      char name[16]; snprintf(name, sizeof name, "Graph%d", g);
+      const XN* engine = root->kid("GraphEngine", name);
+      if (!engine) continue;
+      const XN* state = engine->kid("EngineState");
+      if (state && !state->b("PatternPower", true)) continue;
+      const int current = state ? state->i("CurrentPattern", 0, 0, 23) : 0;
+      char patternName[24]; snprintf(patternName, sizeof patternName, "StepPattern%d", current);
+      const XN* pattern = engine->kid("StepPattern", patternName);
+      const XN* track = pattern ? pattern->kid("Track", "Track0") : nullptr;
+      if (!track || track->b("Mute", false)) continue;
+      PercGraph& graph = graphs[g];
+      graph.length = pattern->i("PatternSteps", 16, 1, 128);
+      graph.stepBeats = (float)StepBeats(ResByName(pattern->a("Resolution") ? pattern->a("Resolution") : "1/16"));
+      for (int k = 0; k < track->kids.n; ++k) {
+        const XN& step = *track->kids[k];
+        if (!(step.tag == "Step") || !step.b("State", false)) continue;
+        const int n = Index(step.name(), "S");
+        if (n >= 0 && n < graph.length)
+          graph.value[n] = (u8)Clamp((int)lroundf(127 * Clamp(step.f("Velocity", 1), 0.f, 1.f)), 0, 127);
+      }
+    }
+  }
+  for (int i = 0; i < root->kids.n && out.count < 8; ++i) {
+    const XN& e = *root->kids[i];
+    if (!(e.tag == "Engine")) continue;
+    TremorVoice& v = out.voice[out.count];
+    Str engine("<root><Engine");
+    for (int k = 0; k < e.k.n; ++k) {
+      // The drum reader consumes numeric attributes from the opening tag.
+      if (strchr(e.v[k].c(), '"') || strchr(e.v[k].c(), '<')) continue;
+      engine += Str::fmt(" %s=\"%s\"", e.k[k].c(), e.v[k].c()).c();
+    }
+    engine += "/></root>";
+    if (!PercImportTremorDrum(engine.c(), v.patch, nullptr, decayScale)) continue;
+    for (int g = 0; g < 4; ++g) if (graphs[g].length) v.patch.setGraph(g, graphs[g]);
+    v.hasMixer = e.has("Gain") || e.has("Pan") || e.has("Pitch") || e.has("ChokeGroup");
+    v.gain = Clamp(e.f("Gain", .7937005f), 0.f, 1.f);
+    v.pan = Clamp(e.f("Pan", .5f), 0.f, 1.f);
+    v.pitch = Clamp(e.f("Pitch", .5f), 0.f, 1.f);
+    v.mute = e.b("Mute", false); v.solo = e.b("Solo", false);
+    v.cutsSelf = e.b("CutsSelf", true);
+    v.chokeGroup = e.i("ChokeGroup", 0, 0, 8);
+    v.patch.setSourceEnabled(false, false);
+    v.patch.setSourceEnabled(true, true);
+    const char* name = e.str("FixedString", "Name");
+    snprintf(v.name, sizeof v.name, "%s", name && *name ? name : e.name());
+    readChain(e.kid("EffectChain"), v);
+    ++out.count;
+  }
+  if (const XN* master = root->kid("MasterChannel")) {
+    out.master.hasMixer = master->has("Gain") || master->has("Pan");
+    out.master.gain = Clamp(master->f("Gain", .7937005f), 0.f, 1.f);
+    out.master.pan = Clamp(master->f("Pan", .5f), 0.f, 1.f);
+    if (const XN* chain = master->kid("EffectChain")) {
+      readChain(chain, out.master);
+      out.hasMaster = true;
+    }
+  }
+  delete root;
+  return out.count > 0;
+}
+
+// Convert a full Tremor preset's eight single-track parts into one Heist
+// engine. Existing unrelated tracks retain their grid when present.
+bool ReadTremorPatternBank(const char* xml, const int pads[8], const Sequencer& dest,
+                          Str& text, bool present[Sequencer::kPatterns],
+                          int& current, int& quantized, int& clipped) {
+  memset(present, 0, sizeof(bool) * Sequencer::kPatterns);
+  current = quantized = clipped = 0;
+  if (!xml || strlen(xml) > 8 * 1024 * 1024) return false;
+  XN* root = Parse(xml);
+  if (!root || !root->has("StateVersion")) { delete root; return false; }
+  const XN* patterns[8][Sequencer::kPatterns] = {};
+  int part = 0;
+  for (int i = 0; i < root->kids.n && part < 8; ++i) {
+    const XN& e = *root->kids[i];
+    if (!(e.tag == "Engine")) continue;
+    if (part == 0) if (const XN* st = e.kid("EngineState"))
+      current = st->i("CurrentPattern", 0, 0, Sequencer::kPatterns - 1);
+    for (int k = 0; k < e.kids.n; ++k) if (e.kids[k]->tag == "StepPattern") {
+      int n = Index(e.kids[k]->name(), "StepPattern");
+      if (n >= 0 && n < Sequencer::kPatterns) patterns[part][n] = e.kids[k];
+    }
+    ++part;
+  }
+  if (part != 8) { delete root; return false; }
+  Out out;
+  out.put("HEIST 2 %d\npart patterns\n", PLUG_VERSION);
+  Ctx ctx;
+  bool any = false;
+  for (int n = 0; n < Sequencer::kPatterns; ++n) {
+    const Pattern& old = dest.pats[n];
+    const XN* first = nullptr;
+    int sourceRes[8] = {}, sourceLen[8] = {};
+    for (int i = 0; i < 8; ++i) if (const XN* p = patterns[i][n]) {
+      if (!first) first = p;
+      sourceRes[i] = ResByName(p->a("Resolution") ? p->a("Resolution") : "1/16");
+      sourceLen[i] = p->i("PatternSteps", 16, 1, Pattern::kMaxSteps);
+    }
+    if (!first) continue;
+    present[n] = any = true;
+    bool mapped[Pattern::kRows] = {};
+    for (int i = 0; i < 8; ++i) if (pads[i] >= 0 && pads[i] < Pattern::kRows) mapped[pads[i]] = true;
+    bool keepGrid = old.melody.count != 0;
+    for (int r = 0; r < Pattern::kRows; ++r) if (!mapped[r] && !old.rowEmpty(r)) keepGrid = true;
+    int res = old.res, len = old.length;
+    if (!keepGrid) {
+      // Prefer a grid on which every source step lands exactly, within 128 steps.
+      double best = 1e30;
+      for (int candidate = 0; candidate < RES_COUNT; ++candidate) {
+        double maxEnd = 0, error = 0;
+        for (int i = 0; i < 8; ++i) if (patterns[i][n]) {
+          double ratio = StepBeats(sourceRes[i]) / StepBeats(candidate);
+          maxEnd = Max(maxEnd, sourceLen[i] * ratio);
+          error += fabs(ratio - round(ratio));
+        }
+        double overflow = Max(0.0, maxEnd - Pattern::kMaxSteps);
+        double score = overflow * 10000 + error * 1000 + maxEnd * .001;
+        if (score < best) {
+          best = score; res = candidate;
+          len = Clamp((int)ceil(maxEnd - 1e-8), 1, Pattern::kMaxSteps);
+        }
+      }
+    }
+    out.put("pat %d len=%d res=%d gated=%d restart=%d remix=0 mute=0,0 solo=0,0 lock=0 tlock=0,0\n",
+            n, len, res, keepGrid ? old.gated : strstr(first->a("SyncMode") ? first->a("SyncMode") : "", "Gate") != nullptr,
+            keepGrid ? old.restart : 0);
+    if (const char* name = first->str("VFixedString_64", "PatternName")) if (*name) out.put("pname %d %s\n", n, name);
+    int lengths[Pattern::kRows] = {};
+    for (int i = 0; i < 8; ++i) if (const XN* p = patterns[i][n]) {
+      int pad = pads[i];
+      if (pad < 0 || pad >= Pattern::kRows) continue;
+      double ratio = StepBeats(sourceRes[i]) / StepBeats(res);
+      if (fabs(ratio - round(ratio)) > 1e-6) ++quantized;
+      int trackLen = sourceLen[i];
+      if (const XN* track = p->kid("Track", "Track0")) trackLen = track->i("TrackLength", trackLen, 1, Pattern::kMaxSteps);
+      lengths[pad] = Clamp((int)lround(trackLen * ratio), 1, len);
+      if (lengths[pad] == len) lengths[pad] = 0;
+      ConvertPattern(*p, n, out, ctx, pad, res, false, len);
+    }
+    out.put("tlen %d ", n);
+    for (int r = 0; r < Pattern::kRows; ++r) out.put(r ? ",%d" : "%d", lengths[r]);
+    out.put("\n");
+  }
+  clipped = ctx.cutSteps;
+  delete root;
+  if (!any) return false;
+  out.b.push(0);
+  text = out.b.d;
+  return true;
+}
 
 // the XML of such a file -> Heist's own text (a preset: the whole project; a kit: an engine's pads, as a .heistkit holds)
 bool ConvertForeignText(const char* xml, const char* path, int kind, Str* out, Str* note) {

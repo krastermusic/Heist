@@ -488,6 +488,8 @@ bool Engine::liveSrc(int pad, int layer, int src, float* out) const {
 }
 
 void Engine::percTransMod(PercTransModInputs& inputs) const {
+  for (int i = 0; i < 2; ++i) inputs.glfo[i] = percussionGlfo.output(i);
+  inputs.beat = beatNow >= 0 ? beatNow : 0;
   for (int src = MS_AENV; src < MS_SLOT1; ++src) inputs.bipolar[src] = srcBipolar(src);
   for (int src = MS_SLOT1; src < MS_COUNT; ++src) liveSrc(-1, -1, src, &inputs.source[src]);
 }
@@ -1315,7 +1317,7 @@ void Engine::render(MixBus& bus, int off, int n) {
         const float glide = v.glideEnd > v.et && v.glideEnd > v.glideStart
           ? float(v.glideFrom * (v.glideEnd - v.et) / (v.glideEnd - v.glideStart)) : 0.f;
         float l, r;
-        synth.render(pad.percussion, semis + glide, (float)tempo, bank->extra, l, r, &transMod);
+        synth.render(pad.percussion, semis + glide, (float)tempo, bank->extra, l, r, &transMod, n - i);
         if (synth.ended) { v.active = false; break; }
         outL[i] += l * (gain * blend) * (1 - Max(0.f, v.mpan));
         outR[i] += r * (gain * blend) * (1 + Min(0.f, v.mpan));
@@ -1631,6 +1633,7 @@ void Engine::render(MixBus& bus, int off, int n) {
   }
   if (monitorVoice >= 0) percussionMonitor.publish(monitorPad, percussionVoices[monitorVoice]);
   else if (AtomicLoad(&percussionMonitor.pad) >= 0) AtomicStore(&percussionMonitor.pad, -1);
+  percussionGlfo.advance(n, sr, (float)tempo);
   percussionClock += n / sr;
   voiceCount = count;
   // ---- layer and pad mixer channels

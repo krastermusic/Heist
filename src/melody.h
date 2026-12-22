@@ -48,13 +48,16 @@ struct MelodyGeneration {
 constexpr int kMelodyRanges = 8;
 struct MelodyRange { int start, end; };
 
-enum { ARP_OFF, ARP_UP, ARP_DOWN, ARP_UP_DOWN, ARP_DOWN_UP, ARP_RANDOM, ARP_OUTSIDE_IN, ARP_INSIDE_OUT, ARP_MODES };
+enum { ARP_OFF, ARP_UP, ARP_DOWN, ARP_UP_DOWN, ARP_DOWN_UP, ARP_RANDOM, ARP_OUTSIDE_IN, ARP_INSIDE_OUT, ARP_AS_PLAYED, ARP_MODES };
 inline constexpr int kArpRateTicks[] = {240, 480, 320, 160, 120, 80, 60};
 inline constexpr int kArpRates = sizeof kArpRateTicks / sizeof *kArpRateTicks;
 struct MelodyArp {
   u8 mode = ARP_OFF, rate = 0, octaves = 1, gate = 75;
+  u8 gateVariation = 0, keepBass = 0;
 };
 int ArpPitch(const int* sortedPitches, int count, const MelodyArp& arp, int step);
+int ArpGate(const MelodyArp& arp, int step);
+int ArpVelocity(int velocity, int variation, int accent, bool accented, int step);
 
 inline constexpr int kRhythmCells = 128;
 inline constexpr int kRhythmTicks[] = {960, 480, 320, 240, 160, 120, 60};
@@ -67,6 +70,9 @@ struct MelodyRhythm {
   u16 duration[kRhythmCells] = {};  // units of two PPQ ticks
   u8 ties[(kRhythmCells + 7) / 8] = {};
   int snap = 0;
+  // Per-trigger offsets. Pitch units follow pitchMode: semitones, octaves, degrees.
+  int pitchMode = 0;
+  signed char velocityOffset[kRhythmCells] = {}, pitchOffset[kRhythmCells] = {};
   bool tied(int cell) const { return (ties[cell / 8] & (1u << (cell % 8))) != 0; }
   void setTie(int cell, bool on) {
     const u8 bit = (u8)(1u << (cell % 8));
@@ -119,6 +125,8 @@ struct ChordIdeaBlock {
   int extension = 0;  // 0 follows chord quality, 1..5 selects triad through 13th
   int strum = 0;
   bool tie = false;
+  int customCount = 0;
+  signed char custom[kMelodyTones] = {};
 };
 struct ChordIdeas {
   int initialized = 0, count = 0, rate = kMelodyPPQ, movement = 2, movementVariation = 1, restAmount = 15;
@@ -127,12 +135,28 @@ struct ChordIdeas {
   u32 seed = 1;
   ChordIdeaBlock blocks[kChordIdeaBlocks];
 };
+// Portable chord-ideas snapshot, independent of the pattern's note list.
+struct ChordIdeasPreset {
+  ChordIdeas ideas;
+  MelodyVoicing voicing;
+  int key = 0, scale = 0;
+};
+
+constexpr int kProjectChordSlots = 32;
+struct ProjectChordSlot {
+  char name[32] = {};
+  ChordIdeasPreset preset;
+};
+Str EncodeChordIdeasPreset(const ChordIdeasPreset& preset);
+bool DecodeChordIdeasPreset(const char* text, ChordIdeasPreset& preset);
+
 // A non-destructive rhythm grid. Each nonzero cell starts a gate lasting
 // that many grid divisions. Grids repeat from the start of the pattern.
 struct RhythmSlices {
   const MelodyRhythm& rhythm;
   int start, end, first, last, cycle = 0, cell = 0;
   bool done = false;
+  int lastCell = -1;
   RhythmSlices(const MelodyRhythm& r, int a, int b, int lo, int hi, int origin = 0)
       : rhythm(r), start(a), end(b), first(lo), last(hi) {
     if (r.enabled && r.steps > 0) {
@@ -143,7 +167,7 @@ struct RhythmSlices {
   bool next(int& a, int& b) {
     if (done) return false;
     if (!rhythm.enabled || rhythm.steps <= 0) {
-      done = true; a = start; b = end;
+      done = true; lastCell = -1; a = start; b = end;
       return a < last && b > first;
     }
     const int steps = Clamp(rhythm.steps, 1, kRhythmCells);
@@ -163,7 +187,7 @@ struct RhythmSlices {
           if (!rhythm.length[linked]) break;
         }
         b = Min(end, b);
-        if (b > first) return true;
+        if (b > first) { lastCell = c; return true; }
       }
       cell = 0; cycle += span;
     }
@@ -179,6 +203,7 @@ struct Melody {
   MelodyRange protectedRanges[kMelodyRanges];
   bool chordKeys = false;
   int renderedPlayback = 0;  // 0 follows editor, 1 original chords, 2 rendered melody
+  int auditionLengthTicks = 0;  // transient preview length, never serialized
   int chordDegree = 0, chordRoot = 0;
   MelodyVoicing chordKeyVoicing;
   ChordIdeas chordIdeas;
@@ -190,6 +215,8 @@ struct Melody {
   int nearestPitch(int pitch) const;
   int transposeDegree(int pitch, int degrees) const;
 };
+// Apply the trigger's pitch and velocity offsets to a temporary event.
+void ShapeRhythmEvent(const Melody& lane, MelodyEvent& event, const MelodyRhythm& rhythm, int cell);
 inline const MelodyRhythm& ChordRhythm(const Melody& lane, const MelodyEvent& chord) {
   return chord.chordRhythm.steps > 0 ? chord.chordRhythm : lane.rhythm[1];
 }
@@ -217,12 +244,14 @@ constexpr int kMelodyChordCount = sizeof kMelodyChords / sizeof *kMelodyChords;
 void QuantizeMelodyEvent(const Melody& lane, MelodyEvent& event);
 MelodyVoicing ReadMelodyVoicing(const MelodyEvent& event);
 void VoiceMelodyChord(const Melody& lane, MelodyEvent& event, const MelodyVoicing& voicing);
+void FormatMelodyChord(const MelodyEvent& event, char* out, size_t capacity);
 void GenerateMelody(Melody& lane, const MelodyGeneration& settings, int end, int grid, int barTicks = 4 * kMelodyPPQ);
 void ReadChordIdeas(ChordIdeas& ideas, const Melody& lane, int end);
 void GenerateChordIdeas(ChordIdeas& ideas, const Melody& lane, int end, bool regenerate);
 bool ApplyChordIdeas(Melody& lane, const ChordIdeas& ideas, int end);
 void SetChordIdeaDegree(ChordIdeaBlock& block, const Melody& lane, int degree, int octave);
 void SetChordIdeaPitch(ChordIdeaBlock& block, const Melody& lane);
+void FreeChordIdeas(ChordIdeas& ideas, const Melody& lane);
 MelodyVoicing ChordIdeaVoicing(const Melody& lane, const ChordIdeaBlock& block);
 inline constexpr const char* kChordStyles[] = {"Pop","House","Trance","Jazz","Cinematic","Ambient","Soul / R&B","Experimental"};
 inline constexpr int kChordStylesCount = sizeof kChordStyles / sizeof *kChordStyles;
@@ -258,4 +287,7 @@ int MelodyPitchRows(const Melody& lane, bool chords, int end, int* pitches);
 
 // Bass extraction from the main build.
 int ExtractBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest, int octaves, int end);
+// Copy a phrase without modifying its source. Views are 1 (melody), 2 (chords).
+int CopyMelodyPhrase(const Melody& lane, int fromView, int toView, MelodyEvent* out, int capacity, int end);
+int ExtractRhythmicBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest, int octaves, int end, bool sustained);
 bool ApplyMelodyRhythm(Melody& lane, int kind, int end);

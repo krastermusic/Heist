@@ -128,9 +128,17 @@ struct SeqHit {
   bool rep = false;         // 9.27: a Pad Repeat hit (recorded like a played one)
 };
 
+enum { ARP_ENV_FOLLOW, ARP_ENV_SHORT, ARP_ENV_LEGATO, ARP_ENV_COUNT };
+struct ArpShape {
+  u8 envelope = ARP_ENV_FOLLOW, swing = 0, length = 16, reset = 1;
+  u8 velocityVariation = 0, accentAmount = 20;
+  // Low two bits encode 1–4 ratchets; bit 2 marks an accent.
+  u8 steps[32] = {};
+};
 struct KeyboardArp {
   MelodyArp settings = {ARP_UP};
   bool enabled = false;
+  ArpShape shape;
 };
 
 struct Sequencer {
@@ -182,7 +190,7 @@ struct Sequencer {
   int collectMelody(const Melody& lane, double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut,
                     int view = 0, bool legacyArp = true, bool resume = false) const;
   void melodyTiming(const Pattern& pattern, const MelodyEvent& note, int tick, int length,
-                    double& on, double& off) const;
+                    double& on, double& off, int previewTicks = 0) const;
   void updatePlayhead(double beat);
   double stepBeats() const;  // with the tempo modifier
   double patternBeats(int pat) const;   // length of a pattern in beats

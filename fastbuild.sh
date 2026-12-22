@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p build/obj
-SRCS="base wav rex engine filter fx fxdev sampler mod mixer seq melody song slice plugin drumsynth percussion synthkit kitimport xmlimport gui themes decor_bricks decor_arcade decor_heat files library sound soundid genre app editor_x11 clap_entry vst3_entry"
+SRCS="base wav rex engine filter fx fxdev sampler mod mixer seq melody song slice plugin drumsynth percussion synthkit kitimport batteryimport xmlimport gui themes decor_bricks decor_arcade decor_heat files library sound soundid genre app editor_x11 clap_entry vst3_entry"
 FL="-std=c++17 -O2 -fPIC -fvisibility=hidden -fno-exceptions -fno-rtti -Wall -Wno-unused-function"
 pids=()
 for s in $SRCS; do

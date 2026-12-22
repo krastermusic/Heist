@@ -33,6 +33,7 @@ const FxMenuEntry kFxMenuList[kFxMenu] = {   // in the design's order (chapter 7
     {"Bit Crusher", 0, FX_BITCRUSH}, {"Ring Mod", 0, FX_RINGMOD}, {"Dirty DAC", 0, FX_DIRTYDAC}, {"Analog Ring Mod", 0, FX_ANALOGRM},
     {"Gain", 1, FX_GAIN}, {"Stereo Width", 1, FX_WIDTH}, {"Channel Compressor", 1, FX_CHCOMP}, {"Bus Compressor", 1, FX_BUSCOMP},
     {"VCA Compressor", 1, FX_VCACOMP}, {"Noise Gate", 1, FX_GATE}, {"Envelope Shaper", 1, FX_ENVSHAPER}, {"Drum Dynamics", 1, FX_DRUMDYN},
+    {"Transient Processor", 1, FX_TRANSIENT},
     {"Limiter", 1, FX_LIMITER}, {"FET Compressor", 1, FX_FET1176}, {"Ducker", 1, FX_DUCKER},
     {"Parametric EQ", 2, FX_PEQ}, {"DJ EQ", 2, FX_DJEQ}, {"Vari-EQ", 2, FX_VARIEQ}, {"Hi-Lo Balance", 2, FX_HILO}, {"Enhancer", 2, FX_ENHANCER},
     {"Filter", 3, FX_FILTER}, {"Modulated Filter", 3, FX_MODFILTER}, {"Comb Filter", 3, FX_COMB}, {"Three Oh! Three Filter", 3, FX_F303},
@@ -44,7 +45,7 @@ const FxMenuEntry kFxMenuList[kFxMenu] = {   // in the design's order (chapter 7
     {"Stereo Tape Delay", 4, FX_TAPE_DELAY},
     {"HI SPEED DUPE", 0, FX_HISPEEDDUPE},
     {"Hall Reverb", 5, FX_HALL}, {"Plate Reverb", 5, FX_PLATE}, {"Room Reverb", 5, FX_ROOM}, {"Inverse Reverb", 5, FX_INVERSE},
-    {"Tin Can Verb", 5, FX_TINCAN}, {"Reverb", 5, FX_REVERB}, {"Steel Plate", 5, FX_STEELPLATE},
+    {"Tin Can Verb", 5, FX_TINCAN}, {"Reverb", 5, FX_REVERB}, {"Steel Plate", 5, FX_STEELPLATE}, {"Galaxy", 5, FX_GALAXY}, {"Plate", 5, FX_SPACE_PLATE}, {"Hall", 5, FX_SPACE_HALL}, {"Ambient", 5, FX_SPACE_AMBIENT},
 };
 
 // 9.31: the Input control is "for certain devices such as delays and reverbs" (it keeps their tails)
@@ -570,6 +571,63 @@ static const FxDef kDefs[FX_TYPES] = {
       {"Drive", "Tape saturation in the feedback loop", FK_PCT, 0, 1, .25f, false, nullptr, 299, 131, 38},
       {"Ping Pong", "Cross-feed the left and right repeat paths", FK_BOOL, 0, 1, 0, false, nullptr, 91, 150, 88}},
      347, 0, 4, 2, 0},
+    {"Galaxy", 12,
+     {{"Gravity", "Forward decay or inverse swell", FK_BIP, -1, 1, .48f, false, nullptr, 52, 65, 42},
+      {"Size", "Scale the space and diffusion delays", FK_PCT, 0, 1, .72f, false, nullptr, 116, 65, 42},
+      {"Predelay", "Delay before the reverb", FK_MS, 1, 2000, 25, false, nullptr, -1, 0, 0},
+      {"Sync", "Sync predelay to host tempo", FK_BOOL, 0, 1, 0, false, nullptr, 179, 132, 44},
+      {"Predelay", "Tempo-synced predelay", FK_NOTE, 0, kFxNotes - 1, 9, false, nullptr, 180, 65, 38},
+      {"Low", "Low shelf at 350 Hz", FK_DB, -18, 12, 0, false, nullptr, 244, 65, 38},
+      {"High", "High shelf at 2 kHz", FK_DB, -18, 12, -3, false, nullptr, 308, 65, 38},
+      {"Mod Depth", "Delay modulation depth", FK_PCT, 0, 1, .28f, false, nullptr, 52, 135, 38},
+      {"Mod Rate", "Delay modulation rate", FK_HZ, .05f, 5, .45f, false, nullptr, 116, 135, 38},
+      {"Feedback", "Extend the reverb decay", FK_PCT, 0, 1, .38f, false, nullptr, 244, 135, 38},
+      {"Resonance", "Resonance of the low and high shelves", FK_PCT, 0, 1, 0, false, nullptr, 308, 135, 38},
+      {"Freeze", "Hold the tail and stop new input", FK_BOOL, 0, 1, 0, false, nullptr, 379, 100, 66}},
+     433, 0, 3, 4, 2},
+    {"Plate", 11,
+     {{"Decay", "Low-mid decay time (RT60)", FK_MS, 200, 60000, 2200, false, nullptr, 52, 65, 42},
+      {"Size", "Scale the delay network", FK_PCT, 0, 1, 0.48f, false, nullptr, 116, 65, 42},
+      {"Predelay", "Delay before the reverb", FK_MS, 0, 500, 12, false, nullptr, 180, 65, 38},
+      {"Diffusion", "Input diffusion amount", FK_PCT, 0, 1, 0.82f, false, nullptr, 244, 65, 38},
+      {"Damping", "Shorten high-frequency decay", FK_PCT, 0, 1, 0.25f, false, nullptr, 308, 65, 38},
+      {"Low Time", "Low-frequency decay multiplier", FK_NUM, .5f, 2, 1, false, nullptr, 52, 135, 38},
+      {"High Time", "High-frequency decay multiplier", FK_NUM, .25f, 1.5f, 0.85f, false, nullptr, 116, 135, 38},
+      {"Mod Rate", "Modulation speed", FK_HZ, .05f, 5, 0.65f, false, nullptr, 180, 135, 38},
+      {"Mod Depth", "Modulation depth", FK_PCT, 0, 1, 0.22f, false, nullptr, 244, 135, 38},
+      {"Width", "Wet stereo width", FK_PCT, 0, 1, 1, false, nullptr, 308, 135, 38},
+      {"Freeze", "Hold the tail and stop new input", FK_BOOL, 0, 1, 0, false, nullptr, 379, 100, 66}},
+     433, 0},
+    {"Hall", 11,
+     {{"Decay", "Low-mid decay time (RT60)", FK_MS, 200, 60000, 4200, false, nullptr, 52, 65, 42},
+      {"Size", "Scale the delay network", FK_PCT, 0, 1, 0.72f, false, nullptr, 116, 65, 42},
+      {"Predelay", "Delay before the reverb", FK_MS, 0, 500, 28, false, nullptr, 180, 65, 38},
+      {"Diffusion", "Input diffusion amount", FK_PCT, 0, 1, 0.78f, false, nullptr, 244, 65, 38},
+      {"Damping", "Shorten high-frequency decay", FK_PCT, 0, 1, 0.32f, false, nullptr, 308, 65, 38},
+      {"Low Time", "Low-frequency decay multiplier", FK_NUM, .5f, 2, 1, false, nullptr, 52, 135, 38},
+      {"High Time", "High-frequency decay multiplier", FK_NUM, .25f, 1.5f, 0.8f, false, nullptr, 116, 135, 38},
+      {"Mod Rate", "Modulation speed", FK_HZ, .05f, 5, 0.4f, false, nullptr, 180, 135, 38},
+      {"Mod Depth", "Modulation depth", FK_PCT, 0, 1, 0.28f, false, nullptr, 244, 135, 38},
+      {"Width", "Wet stereo width", FK_PCT, 0, 1, 1, false, nullptr, 308, 135, 38},
+      {"Freeze", "Hold the tail and stop new input", FK_BOOL, 0, 1, 0, false, nullptr, 379, 100, 66}},
+     433, 0},
+    {"Ambient", 11,
+     {{"Decay", "Low-mid decay time (RT60)", FK_MS, 200, 60000, 12000, false, nullptr, 52, 65, 42},
+      {"Size", "Scale the delay network", FK_PCT, 0, 1, 0.9f, false, nullptr, 116, 65, 42},
+      {"Predelay", "Delay before the reverb", FK_MS, 0, 500, 60, false, nullptr, 180, 65, 38},
+      {"Diffusion", "Input diffusion amount", FK_PCT, 0, 1, 0.9f, false, nullptr, 244, 65, 38},
+      {"Damping", "Shorten high-frequency decay", FK_PCT, 0, 1, 0.22f, false, nullptr, 308, 65, 38},
+      {"Low Time", "Low-frequency decay multiplier", FK_NUM, .5f, 2, 1, false, nullptr, 52, 135, 38},
+      {"High Time", "High-frequency decay multiplier", FK_NUM, .25f, 1.5f, 0.9f, false, nullptr, 116, 135, 38},
+      {"Mod Rate", "Modulation speed", FK_HZ, .05f, 5, 0.24f, false, nullptr, 180, 135, 38},
+      {"Mod Depth", "Modulation depth", FK_PCT, 0, 1, 0.65f, false, nullptr, 244, 135, 38},
+      {"Width", "Wet stereo width", FK_PCT, 0, 1, 1, false, nullptr, 308, 135, 38},
+      {"Freeze", "Hold the tail and stop new input", FK_BOOL, 0, 1, 0, false, nullptr, 379, 100, 66}},
+     433, 0},
+    {"Transient Processor", 2,
+     {{"Transient", "Boost or reduce the start of hits", FK_DB, -18, 18, 0, false, nullptr, 92, 83, 50},
+      {"Sustain", "Boost or reduce the body and tail", FK_DB, -18, 18, 0, false, nullptr, 172, 83, 50}},
+     230, 0},
 };
 
 const FxDef& FxInfo(int type) { return kDefs[(type > 0 && type < FX_TYPES) ? type : 0]; }
@@ -1312,6 +1370,7 @@ static float FxDefaultMix(int type) {
     case FX_INVERSE: return 0.11f;
     case FX_PLATE: return 0.1698f;
     case FX_STEELPLATE: return 0.22f;
+    case FX_GALAXY: case FX_SPACE_PLATE: case FX_SPACE_HALL: case FX_SPACE_AMBIENT: return 0.32f;
     case FX_ROOM: return 0.2097f;
     case FX_BUSCOMP: case FX_FMORPH: case FX_DRUMDYN: case FX_ENHANCER: case FX_FLANGER: case FX_HILO: case FX_PHASEMOD: case FX_PHASER:
       return 0.5f;
