@@ -1156,7 +1156,8 @@ struct X11Editor : Editor {
       XFreePixmap(dpy, pm);
     }
     if (!cursors[c] && CursorArgbOf(c)) cursors[c] = makeArgbCursor(*CursorArgbOf(c));
-    if (!cursors[c]) cursors[c] = CursorArtIndex(c) >= 0 ? makeArtCursor(kCursorArt[CursorArtIndex(c)]) : XCreateFontCursor(dpy, shapes[c]);
+    if (!cursors[c]) cursors[c] = c == CURSOR_CROSS ? XCreateFontCursor(dpy, 34 /* XC_crosshair */)
+      : CursorArtIndex(c) >= 0 ? makeArtCursor(kCursorArt[CursorArtIndex(c)]) : XCreateFontCursor(dpy, shapes[c]);
     XDefineCursor(dpy, win, cursors[c]);
     shownCursor = c;
   }

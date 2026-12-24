@@ -67,6 +67,10 @@ void App::drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool loc
     ~FaceColours() { gStyleOn = saved; }
   } colours;
   const ASFinish style(settings.theme);
+  if (percVizEngine != p->cur || percVizPad != padIndex) {
+    percVizEngine = p->cur; percVizPad = padIndex; percVizParam = PS_SHAPE;
+  }
+
   const int gap = 3, head = 17, labelH = 13;
   const int stripH = 34, half = (face.h - stripH - gap) / 2;
   const int split = face.y + half + gap, bottom = face.b() - stripH;
@@ -131,6 +135,8 @@ void App::drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool loc
     return false;
   };
   auto target = [&](int param, Rect hit) {
+    if (!locked && ui.mouseIn(hit) && (in.pressed[0] || in.wheel)) percVizParam = param;
+
     const auto& d = kPercParams[param];
     const u32 id = HashId("perc.face.control", param);
     ModT t;
@@ -171,7 +177,11 @@ void App::drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool loc
     float v = patch.toUnit(param, patch.get(param));
     const bool hot = ui.mouseIn(hit) || ui.active == id;
     if (!locked && source < 0 && edit(id, hit, v, patch.toUnit(param, d.initial), imported && (param == PS_PRE_MODE || param == PS_POST_MODE) ? 6 : d.option ? int(d.hi - d.lo) : 0, slider)) {
-      patch.set(param, patch.fromUnit(param, v));
+      float next = patch.fromUnit(param, v);
+      if (param == PS_PITCH && percPitchSnap[p->cur][padIndex]) next = roundf(next);
+      patch.set(param, next);
+      if (imported && (param == PS_PRE_MODE || param == PS_POST_MODE))
+        patch.set(param == PS_PRE_MODE ? PS_PRE_BYPASS : PS_POST_BYPASS, 0);
       v = patch.toUnit(param, patch.get(param));
     }
     if (slider) style.fader(cv, hit, v, depth, hot);
@@ -229,13 +239,18 @@ void App::drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool loc
     auto& previous = percLastMode[p->cur][padIndex][memory];
     if (power && v && !bypass) previous = v;
     const float depth = power ? 0.f : target(param, r);
-    if (ui.mouseIn(r) && source < 0) {
-      hint = Str::fmt("%s  %s", kPercParams[param].name, v ? "On" : "Off");
+    if (ui.mouseIn(r) && (source < 0 || power)) {
+      hint = Str::fmt("%s  %s", bypass ? (param == PS_PRE_BYPASS ? "Pre drive" : "Post drive") : kPercParams[param].name, v ? "On" : "Bypassed");
       if (!locked && in.pressed[0]) patch.set(param, bypass ? v : v ? 0 : power && previous ? previous : 1);
     }
-    const u32 color = v || depth || ui.mouseIn(r) ? style.led : MixColor(style.ink, style.panel, .38f);
+    const u32 color = v || depth ? style.led : MixColor(style.ink, style.panel, .38f);
     int x = r.x + r.w / 2, y = r.y + r.h / 2;
-    if (power) DrawIcon(&cv, ICON_POWER, x - 7, y - 7, 14, color);
+    if (power) {
+      if (ui.mouseIn(r)) cv.circle(x, y, 8.3f, style.ink);
+      cv.circle(x, y, 7.5f, v ? style.led : style.stroke);
+      cv.circle(x, y, 6.3f, v ? MixColor(style.led, style.panel, .18f) : style.panel);
+      DrawIcon(&cv, ICON_POWER, x - 6, y - 6, 12, v ? InkOn(style.led) : color);
+    }
     else {
       cv.line(x + 2, y - 5, x + 2, y + 3, 1.4f, color);
       cv.line(x + 2, y - 5, x + 6, y - 4, 2, color);
@@ -246,7 +261,19 @@ void App::drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool loc
   control(cell(ramp, 0, 1, 0, 3), PS_REPEATS, "RPTS", false, true);
   control(cell(ramp, 0, 1, 1, 3), PS_INTERVAL, "RATE", false, true);
   Rect osc = panel(145, 436, face.y, half, "OSCILLATOR", 6);
-  control(cell(osc, 0, 2, 0, 3), PS_PITCH, "PITCH");
+  const Rect pitchCell = cell(osc, 0, 2, 0, 3);
+  control(pitchCell, PS_PITCH, "");
+  const Rect pitchLabel(pitchCell.x + 1, pitchCell.b() - labelH, pitchCell.w - 24, labelH);
+  text(pitchLabel, "PITCH");
+  const Rect snap(pitchCell.r() - 22, pitchCell.b() - labelH, 20, labelH - 1);
+  bool& snapped = percPitchSnap[p->cur][padIndex];
+  if (!locked && ui.mouseIn(snap) && in.pressed[0]) {
+    snapped = !snapped;
+    if (snapped) patch.set(PS_PITCH, roundf(patch.get(PS_PITCH)));
+  }
+  cv.rrect(snap, 2, snapped ? style.led : style.unlit);
+  cv.textBox(FONT_CAP, snap, "ST", snapped ? InkOn(style.led) : style.ink, ALIGN_CENTER);
+  if (ui.mouseIn(snap)) hint = snapped ? "Semitone snap on" : "Semitone snap off";
   control(cell(osc, 1, 2, 0, 3), PS_SHAPE, "SHAPE");
   control(cell(osc, 0, 2, 1, 3), PS_FM, "FM");
   control(cell(osc, 1, 2, 1, 3), PS_FINE, "FINE");
@@ -307,19 +334,76 @@ void App::drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool loc
     cv.vline(scope.x + x, scope.y, scope.b(), MixColor(MixColor(style.scope, 0xff081426, .38f),
              MixColor(style.scope, style.led, .57f), float(x) / scope.w));
   for (int i : {1, 3}) cv.hline(scope.x + 4, scope.r() - 4, scope.y + scope.h * i / 4, WithA(style.trace, 72));
-  const float shape = patch.get(PS_SHAPE), pw = patch.get(PS_WIDTH), phase = patch.get(PS_PHASE);
-  auto waveY = [&](float t) {
-    return scope.y + scope.h * (.5f - .35f * Clamp(PercOscillatorShape(phase + t, shape, pw, imported), -1.f, 1.f));
-  };
-  float last = waveY(0);
-  for (int i = 1; i <= scope.w - 10; ++i) {
-    const float y = waveY(i / float(scope.w - 10));
-    cv.line(scope.x + 4 + i, last, scope.x + 5 + i, y, 2, style.trace);
-    last = y;
+  // The selected control chooses the plot. The audio thread supplies evaluated
+  // parameters, never audio samples. Edits fall back to the current base value.
+  const auto& monitor = p->E().percussionMonitor;
+  auto V = [&](int i) { return monitor.visualValue(padIndex, i, patch); };
+  const int selected = percVizParam;
+  const bool harmonics = selected >= PS_SPECTRUM && selected <= PS_DAMP;
+  const bool noisePlot = selected >= PS_NOISE_TONE && selected <= PS_STEREO || selected == PS_NOISE_PEAK;
+  const bool envPlot = selected >= PS_AMP_A && selected <= PS_SLOW_V;
+  const bool lfoPlot = selected >= PS_LFO1_RATE && selected <= PS_LFO2_UNI;
+  const bool shPlot = selected >= PS_SH_RATE && selected <= PS_SH_SYNC;
+  const bool filterPlot = selected >= PS_FILTER && selected <= PS_FILTER_DRIVE;
+  const bool oscPlot = selected <= PS_PHASE;
+  const char* plotName = harmonics ? "HARMONICS" : noisePlot ? "NOISE" : envPlot ? "ENVELOPE" :
+      lfoPlot ? "LFO" : shPlot ? "S+H" : filterPlot ? "FILTER" : oscPlot ? "OSCILLATOR" : "MIXER";
+  const int left = scope.x + 5, right = scope.r() - 5;
+  const int top = scope.y + Min(15, scope.h / 4), bottomY = scope.b() - 4;
+  const float height = Max(1, bottomY - top);
+  cv.textBox(FONT_CAP, Rect(left, scope.y, right - left, top - scope.y), plotName, style.trace);
+  if (harmonics) {
+    float ratios[8], weights[8], damping[8];
+    PercSpectrum((int)V(PS_SPECTRUM), V(PS_PEAK_PART), V(PS_ROLL), V(PS_SPACE), V(PS_DAMP), ratios, weights, damping);
+    float peak = 1.e-6f;
+    for (float w : weights) peak = Max(peak, w);
+    for (int i = 0; i < 8; ++i) {
+      const int x = left + i * (right-left)/8, w = Max(1, (right-left)/8-4);
+      const int h = (int)(height * weights[i]/peak);
+      cv.fill(Rect(x+2, bottomY-h, w, h), style.trace);
+    }
+  } else if (envPlot || lfoPlot || shPlot || oscPlot) {
+    const int first = envPlot ? PS_AMP_A + ((selected - PS_AMP_A)/5)*5 :
+                      lfoPlot ? (selected < PS_LFO2_RATE ? PS_LFO1_RATE : PS_LFO2_RATE) : 0;
+    const float a = envPlot ? V(first) : 0, h = envPlot ? V(first+1) : 0, d = envPlot ? V(first+2) : 0;
+    const float span = Max(.001f, (a+h+d)*1.12f);
+    unsigned seed = 1987;
+    float steps[9] = {};
+    for (float& step : steps) { seed = seed*1664525u+1013904223u; step = ((seed >> 8)&65535)/65535.f; }
+    auto Y = [&](float t) {
+      float y;
+      if (envPlot) y = (imported ? PercTremorEnvelope : PercEnvelope)(t*span, a, h, d, V(first+3));
+      else if (lfoPlot) y = .5f + .5f * (imported ? PercImportedLfoShape : PercLfoShape)(2*t + V(first+2), V(first+1));
+      else if (shPlot) {
+        const float u = Min(t*8, 7.999f); const int k = (int)u;
+        const float blend = powf(u-k, 1 + 4*V(PS_SH_SLEW));
+        y = steps[k] + (steps[k+1] - steps[k])*blend;
+      } else y = .5f + .5f * PercOscillatorShape(V(PS_PHASE)+t, V(PS_SHAPE), V(PS_WIDTH), imported);
+      return bottomY - Clamp(y, 0.f, 1.f)*height;
+    };
+    float y = Y(0);
+    for (int i = 1; i <= 120; ++i) {
+      const float yy = Y(i/120.f);
+      cv.line(left + (right-left)*(i-1)/120.f, y, left + (right-left)*i/120.f, yy, 1.8f, style.trace);
+      y = yy;
+    }
+  } else {
+    // Parameter bars for signal levels and filter controls.
+    const int ids[] = {PS_CLOUD, PS_NOISE, PS_SUB, PS_LEVEL};
+    const int filterIds[] = {PS_CUTOFF, PS_RESO, PS_FILTER_DRIVE};
+    const int noiseIds[] = {PS_NOISE_TONE, PS_NOISE_PEAK, PS_STEREO};
+    const int* list = filterPlot ? filterIds : noisePlot ? noiseIds : ids;
+    const int count = filterPlot || noisePlot ? 3 : 4;
+    for (int i = 0; i < count; ++i) {
+      const float v = Clamp(patch.toUnit(list[i], V(list[i])), 0.f, 1.f);
+      const int x = left + i*(right-left)/count, w = Max(1, (right-left)/count-5), h = (int)(height*v);
+      cv.fill(Rect(x, bottomY-h, w, h), style.trace);
+    }
   }
   if (ui.mouseIn(scope)) {
-    hint = "Oscillator shape. Click for phase and waveform controls.";
-    if (in.pressed[0]) percDetail = 6;
+    hint = Str::fmt("%s visualizer", plotName);
+    if (in.pressed[0]) percDetail = harmonics ? 7 : envPlot ? (selected-PS_AMP_A)/5 :
+      lfoPlot ? (selected < PS_LFO2_RATE ? 3 : 4) : shPlot ? 5 : 6;
   }
 
   auto drive = [&](int l, int r, const char* title, int param, int memory) {
@@ -398,23 +482,14 @@ void App::drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool loc
   Rect macros = panel(1847, 2100, split, lower, "MACRO");
   for (int i = 0; i < 4; ++i) {
     Rect r = cell(macros, 0, 1, i, 4);
-    const u32 id = HashId("perc.macro", i);
-    const int param = PARAM_MACRO1 + i;
-    const bool was = ui.active == id;
-    float v = p->params[param];
-    char name[40];
-    snprintf(name, sizeof name, "%s", p->macroName[i][0] ? p->macroName[i] : Str::fmt("Macro %d", i + 1).c());
-    if (p->learnOn) learnSpot(r, Plugin::MAPT_MACRO1 + i, name);
-    const bool changed = edit(id, r, v, 0, 0, false);
-    if (!was && ui.active == id) p->beginEdit(param);
-    if (changed) p->automate(param, v);
-    if (was && ui.active != id) p->endEdit(param);
+    const u32 id = HashId("perc.as.macro", i);
+    const int param = PS_AS_MACRO1 + i;
+    const char* names[] = {"C1", "C2", "FxC", "SxC"};
+    float v = patch.get(param);
+    if (!locked && source < 0 && edit(id, r, v, .5f, 0, false)) patch.set(param, v);
     style.dial(cv, r.x + 17, r.y + r.h / 2, Min(25, r.h - 6), v, 0, ui.mouseIn(r), false);
-    cv.textBox(FONT_SMALL, Rect(r.x + 34, r.y, r.w - 37, r.h), name, style.ink);
-    if (ui.mouseIn(r)) {
-      hint = Str::fmt("Heist %s  %.0f%%", name, v * 100);
-      if (in.pressed[1]) { renameTarget = 400 + i; renameBuf = p->macroName[i]; }
-    }
+    cv.textBox(FONT_SMALL, Rect(r.x + 34, r.y, r.w - 37, r.h), names[i], style.ink);
+    if (ui.mouseIn(r)) hint = Str::fmt("Aftershock %s  %.0f%%", names[i], v * 100);
   }
 
   // Local source IDs stay in the patch. The global strip and selector use MS_*.
@@ -446,15 +521,19 @@ void App::drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool loc
     hint = "Edit imported controls and graph sources";
     if (in.pressed[0]) { percDetail = 11; firstFrame = true; }
   }
-  if (ui.mouseIn(Rect(start + pitch * 18, bottom, pitch * 2, 15))) {
-    hint = "Edit shared Aftershock LFOs";
-    if (in.pressed[0]) { percDetail = 9; firstFrame = true; }
+  for (int lfo = 0; lfo < 2; ++lfo) {
+    const Rect editLfo(start + pitch * (18 + lfo), bottom, pitch - 1, 15);
+    const bool hot = ui.mouseIn(editLfo);
+    cv.textBox(FONT_TAB, editLfo, lfo ? "EDIT 2" : "EDIT 1", hot ? style.ink : style.led, ALIGN_CENTER);
+    if (hot) {
+      hint = Str::fmt("Edit Global LFO %d", lfo + 1);
+      if (in.pressed[0]) { percDetail = 9 + lfo; firstFrame = true; }
+    }
   }
-  cv.textBox(FONT_TAB, Rect(start + pitch * 18, bottom, pitch * 2, 15), "GLFO EDIT", style.led);
   sourceButton(Rect(face.x, bottom + 15, start - face.x - 7, 19), "SRC", -1);
   for (int i = 0; i < PS_SOURCES; ++i) {
     int gapLeft = i == 14 ? 4 : 0;
-    const int source = i >= 14 && patch.get(PS_TREMOR_FADERS) ? kPercAsMacro1 + i - 14 : ids[i];
+    const int source = i >= 14 ? kPercAsMacro1 + i - 14 : ids[i];
     sourceButton(Rect(start + pitch * i + gapLeft, bottom + 15, pitch - 2 - gapLeft, 19), labels[i], source);
   }
   for (int i = 0; i < 2; ++i)

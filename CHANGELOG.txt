@@ -1,3 +1,20 @@
+11.28.121
+
+- Add a keyboard badge to the pad corner for toggling and indicating Chromatic mode.
+- Badge clicks open the piano roll without triggering the pad.
+
+11.28.120
+
+- Add a shared per-pad Chromatic toggle to the Sound editor.
+- Open the Melody piano roll and enable MIDI Keys for the selected pad when Chromatic is engaged.
+- Return to Step view without deleting melodic notes when Chromatic is turned off.
+
+11.28.119
+
+- Restore Sound Mix with per-pad sample and Aftershock balance, levels, pan, output display and pad envelope.
+- Balance preserves both source volumes at centre and attenuates the opposite source toward either end.
+- Add a development switch for Sound Mix and its balance controls.
+
 11.28.118
 
 - Move slicer pattern variations to the main Pattern grid and keep per-pattern originals.
@@ -924,3 +941,45 @@ Heist - changelog
 - Built-in sampler, and a sample library that sorts your packs by sound type.
 - Several skins.
 - VST3 and CLAP, Windows 10 / 11 and Linux, 64-bit.
+11.28.127
+
+- Keep Cut, Copy, Paste and Delete visible in Step, Melody and Chord pattern views.
+- Shorten the pattern toolbar labels to Quant and Dup.
+
+11.28.128
+
+- Replace pattern Cut, Copy, Paste and Delete labels with toolbar icons beside Remix.
+- Keep Drag Edit controls accessible below the toolbar on wide layouts.
+
+11.28.129
+
+- Add a small marquee selection switch beside Pattern in the Step, Melody and Chord rulers.
+- In selection mode, click to toggle notes, Shift-click to add, and drag to add a selection box. Click empty space to clear.
+
+11.28.130
+
+- Reduce and space pattern edit icons, and move the Pattern label farther from the selection switch.
+- Show a crosshair in marquee mode and toggle notes on Shift-click.
+
+11.28.131
+
+- Right-align the Step ruler’s Pattern label beside the grid. Keep the marquee switch at the left.
+
+11.28.132
+
+- Open /Volumes from the browser’s drive entry on macOS.
+
+11.28.133
+
+- Add navigation-only Places shortcuts with a folder picker and folder context menu.
+- Remove a Places shortcut from its context menu without changing the folder or Library index.
+11.28.134
+
+- Fix Step note-end dragging for Gated and Looping pads, including at step boundaries.
+- Show the horizontal resize cursor over resizable note ends.
+
+11.28.135
+
+- Add Noise Machine with Lo-Fi tape hiss, vinyl crackle and hum textures.
+- Add additive noise and noise-driven amplitude modulation modes, including AM-only output.
+- Add high-pass and low-pass filters with shared resonance, plus noise follower routing.

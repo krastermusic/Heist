@@ -40,7 +40,7 @@ struct StateWriterMutex {
 #define PLUG_VENDOR "Heist"
 #define HEIST_VER_MAJOR 11
 #define HEIST_VER_MINOR 28
-#define HEIST_MAC_BUILD 118
+#define HEIST_MAC_BUILD 135
 #define HEIST_STRINGIFY_DETAIL(x) #x
 #define HEIST_STRINGIFY(x) HEIST_STRINGIFY_DETAIL(x)
 #define HEIST_BASE_VERSION HEIST_STRINGIFY(HEIST_VER_MAJOR) "." HEIST_STRINGIFY(HEIST_VER_MINOR)
@@ -95,6 +95,18 @@ struct Plugin {
   int cur = 0;               // engine shown in the editor
   Engine* ce = &engs[0];     // engine / sequencer that save, load and pad loading work on
   Sequencer* cs = &seqs[0];
+  // Resolve fixed-slot links with a bounded walk, including untrusted saved states.
+  int resolvePattern(int engine, int pattern) const {
+    int id = Clamp(engine, 0, kEngines - 1) * Sequencer::kPatterns + Clamp(pattern, 0, Sequencer::kPatterns - 1);
+    const int first = id;
+    for (int n = 0; n < kEngines * Sequencer::kPatterns; ++n) {
+      int link = AtomicLoad(&seqs[id / Sequencer::kPatterns].pats[id % Sequencer::kPatterns].link);
+      if (!link) return id;
+      if (link < 1 || link > kEngines * Sequencer::kPatterns) return first;
+      id = link - 1;
+    }
+    return first;
+  }
   Engine& E() { return engs[cur]; }
   Sequencer& S() { return seqs[cur]; }
   void selectEngine(int e);
@@ -320,7 +332,7 @@ struct Plugin {
   void liveClear();                  // (audio thread)
   u8 keyboardAliasEngine[2][128] = {};  // engine + 1 for held keyboard notes on channels 9 and 16
   u8 selectedInputOwner[16][128] = {};  // engine + 1 at note-on, so note-offs survive engine changes
-  int midiSelectedEngine = 0;           // 0: channel assigned, 1: notes from any channel play the selected engine
+  int midiSelectedEngine = 1;           // 0: channel assigned, 1: notes from any channel play the selected engine
   struct KeyboardArpRun {
     u8 held[128] = {};
     u32 order[128] = {}, orderCounter = 0;
@@ -573,6 +585,11 @@ struct Plugin {
   int nhits[kEngines];
   // The editor and state loader publish bounded copies. Audio never waits on
   // the editor and uses the last available snapshot if a publish is in flight.
+  struct StepPreview { int engine = -1, pattern = -1, pad = -1; u8 velocity[Pattern::kMaxSteps] = {}; };
+  StepPreview stepPreviewStaged, stepPreviewAudio;
+  int stepPreviewExchange = 0, stepPreviewPending = 0;
+  void publishStepPreview(int engine, int pattern, int pad, const u8* velocity);
+  void receiveStepPreview();
   int melodyExchange = 0, melodyPublished = 0;
   bool melodyPending[kEngines][Sequencer::kPatterns] = {};
   Melody melodyStaged[kEngines][Sequencer::kPatterns] = {};

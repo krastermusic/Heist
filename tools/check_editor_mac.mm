@@ -278,20 +278,25 @@ static void checkPercussionEngine(const char* wave) {
     assert(attack > .0001f);
   }
 
-  // The legacy balance slot is retained for state compatibility. Both sources
-  // now play at their individual levels regardless of the stored balance.
   pad.percussion.set(PS_QUALITY, 1);
   play(PS_SYNTH, synth);
-  for (float balance : {-1.f, .5f, 1.f}) {
+  for (float balance : {-1.f, -.5f, 0.f, .5f, 1.f}) {
     pad.percussion.set(PS_BALANCE, balance);
     play(PS_HYBRID, hybrid);
+    const float sampleGain = PercBlendGain(PS_HYBRID, balance, false);
+    const float synthGain = PercBlendGain(PS_HYBRID, balance, true);
     for (int i = 0; i < frames; ++i)
-      assert(fabsf(hybrid[i] - (dry[i] + synth[i])) < .00001f);
+      assert(fabsf(hybrid[i] - (sampleGain * dry[i] + synthGain * synth[i])) < .00001f);
   }
+  assert(PercBlendGain(PS_HYBRID, -1, false) == 1 && PercBlendGain(PS_HYBRID, -1, true) == 0);
+  assert(PercBlendGain(PS_HYBRID, 1, false) == 0 && PercBlendGain(PS_HYBRID, 1, true) == 1);
+  float dryRight[frames];
+  play(PS_SAMPLE, hybrid);
+  memcpy(dryRight, right, sizeof dryRight);
   pad.percussion.set(PS_SAMPLE_PAN, 1);
   play(PS_SAMPLE, hybrid);
   for (float value : hybrid) assert(value == 0.f);
-  assert(fabsf(right[10] - dry[10]) < 1e-6f);
+  assert(fabsf(right[10] - dryRight[10]) < 1e-6f);
   pad.percussion.set(PS_SAMPLE_PAN, 0);
   pad.percussion.set(PS_BALANCE, 0);
   pad.percussion.set(PS_PAD_ENV, 1);
@@ -1340,6 +1345,17 @@ int main(int argc, char** argv) {
       a.in.any = true;
       e->idle();
     };
+    a.setNavPlace("/Volumes", true);
+    assert(a.navPlaceIndex("/Volumes") >= 0);
+    {
+      Settings restored;
+      restored.load();
+      bool found = false;
+      for (int i = 0; i < restored.navPlaces.n; ++i) if (restored.navPlaces[i] == "/Volumes") found = true;
+      assert(found);
+    }
+    a.setNavPlace("/Volumes", false);
+    assert(a.navPlaceIndex("/Volumes") < 0);
     a.ui.menu.resultOwner = HashId("tr.gear"); a.ui.menu.result = 51;
     move(800, 170);
     assert(AtomicLoad(&p->midiSelectedEngine) == 1);
@@ -1362,21 +1378,75 @@ int main(int argc, char** argv) {
     pat.vel[0][0] = 90;
     pat.vel[1][1] = 100;
     pat.vel[40][1] = 95;
+    // The edit toolbar must remain available in each pattern view.
+    const int previousView = p->S().editorView;
+    for (int view = 0; view < 3; ++view) {
+      p->S().editorView = view;
+      a.firstFrame = true;
+      move(700, 300);
+      auto shot = [v bitmapImageRepForCachingDisplayInRect:v.bounds];
+      [v cacheDisplayInRect:v.bounds toBitmapImageRep:shot];
+      [[shot representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+        writeToFile:[NSString stringWithFormat:@"build/mac/pattern-edit-view-%d.png", view] atomically:YES];
+    }
+    p->S().editorView = previousView;
+    a.firstFrame = true;
     move(550, 330);
+    auto selectionClick = [&](int x, int y) {
+      a.in.down[0] = a.in.pressed[0] = true;
+      move(x, y);
+      a.in.down[0] = false; a.in.released[0] = true;
+      move(x, y);
+    };
+    a.clearSel();
+    selectionClick(326, 162);
+    assert(a.patternSelectMode);
+    selectionClick(495, 416);
+    selectionClick(550, 400);
+    assert(a.selCount() == 2);
+    a.in.shift = true;
+    selectionClick(495, 416);
+    a.in.shift = false;
+    assert(a.selCount() == 1);
+    selectionClick(326, 162);
+    assert(!a.patternSelectMode);
+    a.clearSel();
+    move(550, 330);
+    assert(key(@"a") && a.selCount() == 3);
+    a.in.down[0] = a.in.pressed[0] = true;
+    move(810, 103);  // Copy beside Remix in the top toolbar
+    a.in.down[0] = false; a.in.released[0] = true;
+    move(810, 103);
+    assert(a.haveStepClip);
+    move(550, 330);
+    assert(key(@"a", true) && a.selCount() == 0);
     assert(key(@"a") && a.selCount() == 3);
     assert(key(@"a", true) && a.selCount() == 0);
     pat.vel[40][1] = 0;
     assert(key(@"a") && key(@"c"));
     move(700, 330);
     int r = a.hoverPad, s = a.hoverStep;
+    a.setPatternPasteTick((int)lround(s * StepBeats(pat.res) * kMelodyPPQ));
     assert(key(@"v") && pat.vel[r - 1][s] == 90 && pat.vel[r][s + 1] == 100);
     assert(key(@"x") && !pat.vel[r - 1][s] && !pat.vel[r][s + 1]);
     assert(key(@"v") && key(@"d") && pat.vel[r - 1][s + 2] == 90);
+    a.setPatternPasteTick(0);
+    {
+      a.in.down[0] = a.in.pressed[0] = true;
+      move(700, 160);
+      a.in.down[0] = false; a.in.released[0] = true;
+      move(700, 160);
+      const int at = a.patternPasteTick();
+      assert(at > 0);
+      const int target = (int)floor(at / (StepBeats(pat.res) * kMelodyPPQ));
+      assert(key(@"v") && pat.vel[r - 1][target] == 90 && pat.vel[r][target + 1] == 100);
+      a.setPatternPasteTick(0);
+    }
     move(350, 330);
     assert(!key(@"a"));
     fprintf(stderr, "Pattern keys passed\n");
     a.in.down[0] = a.in.pressed[0] = true;
-    move(855, 103);
+    move(750, 142);
     assert(a.ui.menu.owner == HashId("tb.lane") && a.ui.menu.open);
     int cutoffIndex = -1;
     bool hasSynthGroup = false, hasLfoGroup = false;
@@ -2116,15 +2186,21 @@ int main(int argc, char** argv) {
     p->S().current = 0;
     auto& clipPattern = p->S().pats[0];
     p->S().editorView = 0;
+    a.setPatternPasteTick(0);
+    click(700, 160);
+    const int pasteAt = a.patternPasteTick();
+    assert(pasteAt > 0);
     move(650, 330);
     assert(a.hoverPad >= 0 && key(@"v"));
     assert(clipPattern.melody.count == 1 && clipPattern.melody.events[0].tones == 3 && p->S().editorView == 2);
+    assert(clipPattern.melody.events[0].start == pasteAt);
     clipPattern.clear();
     p->S().editorView = 1;
     move(650, 292);
     assert(key(@"v"));
     assert(clipPattern.melody.count == 1 && clipPattern.melody.events[0].tones == 3 && p->S().editorView == 2);
     clipPattern.clear();
+    a.setPatternPasteTick(0);
     p->S().editorView = 0;
     patternMenu(0, "Paste");
     assert(clipPattern.melody.count == 2 && p->S().editorView == 2);
@@ -2634,7 +2710,32 @@ int main(int argc, char** argv) {
     [[samplePreview representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
       writeToFile:@"build/mac/sample-editor.png" atomically:YES];
 
-    click(editorLeft + 88, editorTop + 12);
+    {
+      auto& seq = p->S();
+      auto& lane = seq.pats[seq.current].melody;
+      auto* oldLane = new Melody(lane);
+      const int oldKeys = AtomicLoad(&seq.keyboardPitch), oldView = seq.editorView;
+      assert(!a.padChromatic());
+      click(editorLeft + 443, editorTop + 12);
+      assert(a.padChromatic() && lane.source == 32 && AtomicLoad(&seq.keyboardPitch) > 0);
+      assert(seq.editorView == 1 && a.melodyView == 1);
+      click(editorLeft + 270, editorTop + 12);
+      assert(a.soundTab == App::SOUND_SYNTH && a.padChromatic());
+      click(editorLeft + 443, editorTop + 12);
+      assert(!a.padChromatic() && seq.editorView == 0 && lane.count == oldLane->count);
+      click(editorLeft + 145, editorTop + 12);
+      const Rect padRect = a.padRect(a.padsAll ? 32 : 0);
+      click(padRect.x + 8, padRect.y + 7);
+      assert(a.padChromatic(32) && seq.editorView == 1 && p->selPad == 32);
+      click(padRect.x + 8, padRect.y + 7);
+      assert(!a.padChromatic(32) && seq.editorView == 0);
+      lane = *oldLane;
+      delete oldLane;
+      p->setKeyboardPitch(p->cur, oldKeys);
+      seq.editorView = a.melodyView = oldView;
+      p->publishMelodies();
+    }
+    click(editorLeft + 378, editorTop + 12);
     assert(a.soundTab == App::SOUND_MIX);
     click(a.W - 25, editorTop + 178);
     assert(synthPad.percussion.get(PS_PAD_ENV) == 1);
@@ -2877,14 +2978,8 @@ int main(int argc, char** argv) {
     placeFx(FX_NONE);
     fprintf(stderr, "Trance Gate pattern, Ducker source, and Tape Delay free-time controls passed\n");
 
-    a.rightTab = 1;
-    move(800, 170);
-    click(337, 163);
-    assert(a.mixView[1] == 3);
-    const int mixerBalanceX = (363 + a.W - 6) / 2;
-    a.in.wheel = 14;
-    move(mixerBalanceX, 160);
-    assert(synthPad.percussion.get(PS_BALANCE) > 0);
+    // Source balance is shared with the Pad Mixer; the Layer Mixer has
+    // no Sources view.
     const float mixerBalance = synthPad.percussion.get(PS_BALANCE);
     p->bank = 2;
     a.padsAll = false;

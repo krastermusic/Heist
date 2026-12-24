@@ -382,13 +382,23 @@ struct Engine {
   Pad pads[kPads];
   Voice voices[kVoices];
   PercVoice percussionVoices[kVoices];
+  // Most recent sounding synth voice's Fast/Slow envelope for pad FX macros.
+  float asFxEnv[kPads][2] = {};
   PercGlobalLfo percussionGlfo;
   double percussionClock = 0;
   int percussionMonitorPad = -1;
   struct PercMonitor {
     int pad = -1;
     float partial[8] = {}, envelope[3] = {}, velocity = 0, random = 0;
-    void publish(int padIndex, const PercVoice& voice);
+    // The visualizer keeps the last evaluated parameter values after a voice ends.
+    int vizPad = -1;
+    float vizValue[PS_COUNT] = {}, vizBase[PS_COUNT] = {};
+    void publish(int padIndex, const PercVoice& voice, const PercPatch& patch);
+    float visualValue(int padIndex, int parameter, const PercPatch& patch) const {
+      const float base = patch.get(parameter);
+      if (AtomicLoad(&vizPad) != padIndex || read(vizBase[parameter]) != base) return base;
+      return read(vizValue[parameter]);
+    }
     static float read(const float& value) {
       float out;
       __atomic_load(&value, &out, __ATOMIC_RELAXED);

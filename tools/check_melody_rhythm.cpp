@@ -6,6 +6,23 @@
 
 int main() {
   {
+    Pattern* original = new Pattern;
+    Pattern* copy = new Pattern;
+    original->vel[0][0] = 100;
+    original->vel[33][4] = 90;
+    original->dur[33][4] = 3;
+    original->muteHi = 1u << 1;
+    original->melody.source = 33;
+    original->melody.count = 1;
+    *copy = *original;
+    copy->removeMutedTracks();
+    assert(copy->vel[0][0] == 100 && !copy->vel[33][4] && !copy->dur[33][4]);
+    assert(!copy->melody.count && !copy->muteLo && !copy->muteHi);
+    assert(original->vel[33][4] == 90 && original->melody.count == 1 && original->muteHi);
+    delete copy;
+    delete original;
+  }
+  {
     Melody lane = {};
     lane.key = 0; lane.scale = 1;
     MelodyEvent note = {};
@@ -71,6 +88,15 @@ int main() {
     rhythm.length[0] = rhythm.length[2] = 1;
     rhythm.setGateTicks(0, 120); rhythm.setGateTicks(2, 120);
     MelodyEvent copied[kMelodyEvents], bass[kMelodyEvents];
+    assert(CopyEditableChordPhrase(phrase, copied, kMelodyEvents, 3840) == 4);
+    assert(copied[0].tones == 3 && !copied[0].rhythmBypass && !copied[0].hasExpandedNotes);
+    assert(!copied[0].chordRhythm.steps && !copied[1].chordRhythm.steps);
+    phrase.events[1].chordRhythm = rhythm;
+    phrase.events[1].chordRhythm.enabled = 0;
+    assert(CopyEditableChordPhrase(phrase, copied, kMelodyEvents, 3840) == 4);
+    assert(copied[1].chordRhythm.steps == 4 && !copied[1].chordRhythm.enabled);
+    assert(CopyEditableChordPhrase(phrase, copied, 2, 3840) == -1);
+    phrase.events[1].chordRhythm = {};
     assert(CopyMelodyPhrase(phrase, 2, 2, copied, kMelodyEvents, 3840) == 8);
     assert(ExtractRhythmicBass(phrase, bass, kMelodyEvents, false, 1, 3840, false) == 8);
     assert(bass[0].pitch == 48 && bass[6].pitch == 54 && bass[6].start == 2880);

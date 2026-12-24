@@ -4,7 +4,18 @@
 enum { PS_SAMPLE, PS_SYNTH, PS_HYBRID, PS_SILENT };
 inline bool PercSamplesEnabled(int mode) { return mode == PS_SAMPLE || mode == PS_HYBRID; }
 inline bool PercSynthEnabled(int mode) { return mode == PS_SYNTH || mode == PS_HYBRID; }
-inline float PercBlendGain(int, float, bool) { return 1.f; }
+// Set to 0 for development builds without Sound Mix or source balance.
+#ifndef HEIST_ENABLE_SOUND_MIX
+#define HEIST_ENABLE_SOUND_MIX 1
+#endif
+inline constexpr bool kSoundMixEnabled = HEIST_ENABLE_SOUND_MIX != 0;
+inline float PercBlendGain(int, float balance, bool synth) {
+  if (!kSoundMixEnabled) return 1.f;
+  balance = balance < -1.f ? -1.f : balance > 1.f ? 1.f : balance;
+  // Centre leaves both source volumes unchanged.
+  return synth ? (balance < 0.f ? 1.f + balance : 1.f)
+               : (balance > 0.f ? 1.f - balance : 1.f);
+}
 enum { PS_MEMBRANE, PS_CLUSTER, PS_OVERTONES };
 enum { PS_BYPASS, PS_LP12, PS_LP24, PS_HP12, PS_HP24, PS_BP, PS_NOTCH, PS_PEAK, PS_LP_BP, PS_HP_BP };
 enum { PS_DRIVE_OFF, PS_DIODE, PS_OTA, PS_OPAMP, PS_HALF, PS_FOLD, PS_CLIP, PS_BIAS };
@@ -136,6 +147,7 @@ void PercSpectrum(int mode, float peak, float roll, float space, float decay,
 float PercLfoShape(float phase, float wave);
 float PercImportedLfoShape(float phase, float wave);
 float PercEnvelope(float seconds, float attack, float hold, float decay, float curve);
+float PercTremorEnvelope(float seconds, float attack, float hold, float decay, float curve);
 float PercOscillatorShape(float phase, float shape, float pulseWidth, bool imported = false);
 float PercDrive(int type, float x);
 float PercImportedClockRate(float hz, bool sync, float bpm);

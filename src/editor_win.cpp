@@ -869,7 +869,7 @@ struct WinEditor : Editor {
     if (!h) {
       LPCWSTR id = c == CURSOR_WE ? (LPCWSTR)IDC_SIZEWE : c == CURSOR_NS ? (LPCWSTR)IDC_SIZENS
                  : c == CURSOR_NWSE ? (LPCWSTR)IDC_SIZENWSE
-                 : c == CURSOR_IBEAM ? (LPCWSTR)IDC_IBEAM : (LPCWSTR)IDC_ARROW;
+                 : c == CURSOR_IBEAM ? (LPCWSTR)IDC_IBEAM : c == CURSOR_CROSS ? (LPCWSTR)IDC_CROSS : (LPCWSTR)IDC_ARROW;
       h = LoadCursorW(nullptr, id);
     }
     if (c == CURSOR_NONE) h = nullptr;   // 9.50: a knob being dragged

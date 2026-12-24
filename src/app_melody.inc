@@ -117,11 +117,27 @@ void App::melodyToggleSelection(u32 id) {
   if (melodySelectionCount < kMelodyEvents) melodySelected[melodySelectionCount++] = id;
 }
 
+void App::captureChordClipboardContext(const Melody& lane) {
+  melodyClipboardChordRhythm = lane.rhythm[1];
+  melodyClipboardKey = lane.key;
+  melodyClipboardScale = lane.scale;
+  melodyClipboardEngine = p->cur;
+  melodyClipboardPattern = p->S().current;
+}
+
 void App::pasteMelody(Pattern& pattern, int at) {
   auto& lane = pattern.melody;
   const bool unbound = !lane.count && !lane.seed && !lane.root && !lane.source && !lane.nextId;
   const int source = Clamp(unbound ? p->selPad : lane.source, 0, Pattern::kRows - 1);
   if (pattern.trackLocked(source) || lane.count >= kMelodyEvents) return;
+  const bool emptyLane = !lane.count;
+  const bool sameChordSource = p->cur == melodyClipboardEngine && p->S().current == melodyClipboardPattern;
+  if (melodyClipboardView == 2 && emptyLane) {
+    lane.rhythm[1] = melodyClipboardChordRhythm;
+    lane.key = melodyClipboardKey;
+    lane.scale = melodyClipboardScale;
+    lane.renderedPlayback = 1;
+  }
   const int end = (int)lround(pattern.length * StepBeats(pattern.res) * kMelodyPPQ);
   int first = melodyClipboard[0].start;
   for (int i = 1; i < melodyClipboardCount; ++i) first = Min(first, melodyClipboard[i].start);
@@ -129,11 +145,15 @@ void App::pasteMelody(Pattern& pattern, int at) {
   if (unbound) {
     lane.source = source;
     lane.root = Clamp(p->E().pads[source].p.note, 0, 127);
-    lane.key = SpreadPitchClass(lane.root);
+    if (melodyClipboardView != 2) lane.key = SpreadPitchClass(lane.root);
   }
   melodySelectionCount = 0;
   for (int i = 0; i < melodyClipboardCount; ++i) {
     auto note = melodyClipboard[i];
+    if (melodyClipboardView == 2 && !emptyLane && !sameChordSource && !note.chordRhythm.steps) {
+      note.chordRhythm = melodyClipboardChordRhythm;
+      if (!note.chordRhythm.steps) note.chordRhythm.steps = 1;
+    }
     note.start = at + note.start - first;
     note.id = 0;
     note.locked = 0;
@@ -143,6 +163,7 @@ void App::pasteMelody(Pattern& pattern, int at) {
   p->S().editorView = melodyView = melodyClipboardView;
   melodyFocus = true;
   melodyVoicingSelection = 0;
+  p->publishMelodies();
   firstFrame = true;
 }
 
@@ -976,6 +997,7 @@ void App::drawMelody() {
   if (!rows) return;
   auto xp = [&](int t) { return roll.x + (int)lround((t - melodyPage) * (double)roll.w / window); };
   auto tick = [&](int px) { return melodyPage + (px - roll.x) * (double)window / roll.w; };
+  if (ui.mouseIn(roll) && in.pressed[0]) patternEditTick = Clamp((int)lround(tick(in.mx)), 0, end - 1);
   auto snapped = [&](double t) { return (int)lround(t / (in.alt ? 1 : snap)) * (in.alt ? 1 : snap); };
   auto pitchAt = [&](int py) { return pitches[Clamp((py - roll.y) / row, 0, rows - 1)]; };
   auto audition = [&](const MelodyEvent& e) {
@@ -1007,6 +1029,7 @@ void App::drawMelody() {
     return r < rows ? Rect(left, roll.y + r * row + 1, Max(4, right - left), row - 2) : Rect(0,0,0,0);
   };
   cv.fill(Rect(keys.x, roll.y - 13, RR - keys.x, 13), Col.gRulerBg);
+  drawPatternSelectButton(Rect(RX + 5, roll.y - 13, 15, 13));
   cv.fill(roll, Col.laneEmpty);
   cv.pushClip(Rect(keys.x, roll.y, roll.r() - keys.x, roll.h));
   for (int r = 0; r < rows; ++r) {
@@ -1139,14 +1162,25 @@ void App::drawMelody() {
   for (int t = melodyPage / kMelodyPPQ * kMelodyPPQ; t < melodyPage + window; t += kMelodyPPQ)
     cv.textBox(FONT_CAP, Rect(xp(t) + 3, roll.y - 13, 36, 13),
                Str::fmt("%d.%d", t / barTicks + 1, (t % barTicks) / kMelodyPPQ + 1).c(), Col.gRulerText);
+  const Rect pasteRuler(roll.x, roll.y - 13, roll.w, 13);
+  if (!ui.menu.open && !ui.active && ui.mouseIn(pasteRuler)) {
+    hint = "Click to set paste position";
+    if (in.pressed[0]) {
+      setPatternPasteTick(snapped(tick(in.mx)));
+      melodyFocus = true;
+      in.pressed[0] = false;
+    }
+  }
+  drawPasteLocator(xp(patternPasteTick()), pasteRuler.y, pasteRuler.h);
   cv.popClip();
 
+  if (patternSelectMode && (ui.mouseIn(roll) || melodyDrag == 3) && !ui.menu.open) cursor = CURSOR_CROSS;
   if (ui.mouseIn(roll) && in.my < NAV_Y && !melodyDrag && !ui.menu.open && !ui.active) {
     if (hovered >= 0) {
       const auto& e = lane.events[hovered];
       const Rect hit = rectangle(e);
       const bool edge = in.mx >= hit.r() - Min(7, hit.w / 3);
-      if (!e.locked) cursor = edge ? CURSOR_WE : melodyDragEdit ? CURSOR_MODVAL : CURSOR_ARROW;
+      if (!e.locked && !patternSelectMode) cursor = edge ? CURSOR_WE : melodyDragEdit ? CURSOR_MODVAL : CURSOR_ARROW;
       if (melodyDragEdit && !edge) {
         char value[64];
         FormatLane(editLane, e.editValue(editLane), value);
@@ -1161,9 +1195,10 @@ void App::drawMelody() {
       }
       if (in.pressed[1] && canEdit && !e.locked) lane.erase(hovered);
       else if (in.pressed[0]) {
-        if (in.shift || in.ctrl) melodyToggleSelection(e.id);
+        if (patternSelectMode) melodyToggleSelection(e.id);
+        else if (in.shift || in.ctrl) melodyToggleSelection(e.id);
         else if (!edited(e)) { melodySelectionCount = 0; melodyToggleSelection(e.id); }
-        if (!in.shift && !in.ctrl && !e.locked && canEdit) {
+        if (!patternSelectMode && !in.shift && !in.ctrl && !e.locked && canEdit) {
           if (!edge) audition(e);
           melodyDrag = edge ? 2 : melodyDragEdit ? 4 : 1;
           melodyEditLane = editLane;
@@ -1175,11 +1210,12 @@ void App::drawMelody() {
         }
       }
     } else {
-      cursor = CURSOR_GRIDPEN;
-      hint = "Click to place. Shift-drag to select. Option bypasses snap.";
+      cursor = patternSelectMode ? CURSOR_CROSS : CURSOR_GRIDPEN;
+      hint = patternSelectMode ? "Drag to add notes to the selection" : "Click to place. Shift-drag to select. Option bypasses snap.";
       if (in.pressed[0]) {
-        if (in.shift || in.ctrl) {
-          if (!in.ctrl) melodySelectionCount = 0;
+        if (patternSelectMode || in.shift || in.ctrl) {
+          patternBoxClearOnClick = patternSelectMode && !in.shift && !in.ctrl;
+          if (!patternSelectMode && !in.ctrl) melodySelectionCount = 0;
           melodyDrag = 3;
           melodyDragX = in.mx;
           melodyDragY = in.my;
@@ -1255,11 +1291,14 @@ void App::drawMelody() {
   }
   if (melodyDrag && !in.down[0]) {
     if (melodyDrag == 3) {
+      if (patternBoxClearOnClick && abs(in.mx - melodyDragX) + abs(in.my - melodyDragY) <= 3)
+        melodySelectionCount = 0;
       const Rect box(Min(melodyDragX,in.mx), Min(melodyDragY,in.my), abs(in.mx-melodyDragX)+1, abs(in.my-melodyDragY)+1);
       for (int i = 0; i < lane.count; ++i) if (matching(lane.events[i])) {
         const Rect hit = box.intersect(rectangle(lane.events[i]));
         if (hit.w > 0 && hit.h > 0 && !edited(lane.events[i])) melodyToggleSelection(lane.events[i].id);
       }
+      patternBoxClearOnClick = false;
     }
     melodyDrag = 0;
   }
@@ -1274,12 +1313,14 @@ void App::drawMelody() {
     } else if (key == KEY_COPY || key == KEY_CUT) {
       melodyClipboardCount = 0;
       for (int i = 0; i < lane.count; ++i) if (edited(lane.events[i])) melodyClipboard[melodyClipboardCount++] = lane.events[i];
-      if (melodyClipboardCount) melodyClipboardView = melodyView;
+      if (melodyClipboardCount) {
+        melodyClipboardView = melodyView;
+        if (melodyView == 2) captureChordClipboardContext(lane);
+      }
       if (key == KEY_CUT && canEdit) for (int i = lane.count - 1; i >= 0; --i)
         if (edited(lane.events[i]) && !lane.events[i].locked) lane.erase(i);
     } else if (key == KEY_PASTE && canEdit && melodyClipboardCount && melodyClipboardView) {
-      const int at = ui.mouseIn(roll) ? Clamp(snapped(tick(in.mx)), 0, end - 1) : melodyPage;
-      pasteMelody(pattern, at);
+      pasteMelody(pattern, patternPasteTick());
     } else if ((key == KEY_DELETE || key == KEY_BACKSPACE) && canEdit) {
       for (int i = lane.count - 1; i >= 0; --i) if (edited(lane.events[i]) && !lane.events[i].locked) lane.erase(i);
       melodySelectionCount = 0;

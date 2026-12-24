@@ -407,3 +407,119 @@ struct FxLofi : FxDsp {
     configured = false;
   }
 };
+
+// Standalone noise generator using the Lo-Fi effect's three noise textures.
+// The same source follower can drive the noise level or its AM depth.
+struct FxNoise : FxDsp {
+  enum { TapeHiss, VinylCrackle, Hum, NoiseTypes };
+  enum { AddNoise, Am, AmOnly };
+  Rng hiss[2], vinyl;
+  BiquadT<double> hp[2], lp[2];
+  float hissLow[2] = {}, hissHigh[2] = {};
+  float noiseFollow = 1.f, envelope = 0.f;
+  float attack = 1.f, decay = 1.f;
+  float weights[NoiseTypes] = {};
+  float crackle = 0.f, crackleTail = 0.f, cracklePan = 0.f;
+  float crackleFall = 0.f, crackleTailFall = 0.f, crackleChance = 0.f;
+  double humPhase = 0.0;
+  float glide = 0.f, hissLowCut = 0.f, hissHighCut = 0.f;
+  float current[8] = {};
+  bool configured = false;
+
+  explicit FxNoise(double rate) {
+    sr = rate;
+    glide = (float)GlideK(sr);
+    hissLowCut = OnePoleCoef(sr, 580);
+    hissHighCut = OnePoleCoef(sr, Min(9700.0, sr * .45));
+    crackleFall = 1.f - TimeCoef(sr, .22);
+    crackleTailFall = 1.f - TimeCoef(sr, .91);
+    crackleChance = (float)(1.0 - exp(-78.0 / sr));
+    hiss[0].s = 49211; hiss[1].s = 95813; vinyl.s = 62453;
+  }
+  void setLofiSettings(const FxLofiSettings& settings, float follow) override {
+    (void)settings;
+    noiseFollow = follow;
+  }
+  void updateFilters() {
+    const float h = current[3], l = current[4], q = current[5];
+    for (int c = 0; c < 2; ++c) {
+      hp[c].set(1, sr, h, q);
+      lp[c].set(0, sr, l, q);
+    }
+  }
+  void process(float* L, float* R, int n, const float* p, double) override {
+    if (!configured) {
+      memcpy(current, p, sizeof current);
+      for (int mode = 0; mode < NoiseTypes; ++mode) weights[mode] = mode == (int)lroundf(p[0]) ? 1.f : 0.f;
+      updateFilters();
+      configured = true;
+    }
+    attack = TimeCoef(sr, Max(.1f, p[6]));
+    decay = TimeCoef(sr, Max(5.f, p[7]));
+    const int selected = Clamp((int)lroundf(p[0]), 0, NoiseTypes - 1);
+    const int mode = Clamp((int)lroundf(p[1]), 0, (int)AmOnly);
+    for (int i = 0; i < n; ++i) {
+      for (int k = 0; k < 8; ++k) {
+        const float next = current[k] + (p[k] - current[k]) * glide;
+        current[k] = next;
+      }
+      for (int t = 0; t < NoiseTypes; ++t) {
+        const float want = t == selected ? 1.f : 0.f;
+        weights[t] = Flush(weights[t] + glide * (want - weights[t]));
+      }
+      const float inputPeak = Max(fabsf(L[i]), fabsf(R[i]));
+      const float target = Clamp(noiseFollow < 0.f ? inputPeak : noiseFollow, 0.f, 1.f);
+      envelope = Flush(envelope + (target > envelope ? attack : decay) * (target - envelope));
+
+      float clicks = 0.f, hum = 0.f;
+      if (weights[VinylCrackle] > 1e-5f && (vinyl.white() + 1.f) * .5f < crackleChance) {
+        const float pulse = vinyl.white();
+        crackle += pulse * (.12f + .88f * pulse * pulse);
+        crackleTail += pulse;
+        cracklePan = .31f * vinyl.white();
+      }
+      if (weights[VinylCrackle] > 1e-5f) {
+        clicks = Clamp(crackle - .23f * crackleTail, -1.f, 1.f);
+        crackle = Flush(crackle * crackleFall);
+        crackleTail = Flush(crackleTail * crackleTailFall);
+      }
+      if (weights[Hum] > 1e-5f) {
+        humPhase += 50.0 / sr;
+        if (humPhase >= 1.0) humPhase -= 1.0;
+        const double a = kTwoPi * humPhase;
+        hum = (float)(.57 * sin(a) + .13 * sin(2 * a + .43) + .07 * sin(3 * a) + .025 * sin(5 * a));
+      }
+      float noise[2];
+      for (int c = 0; c < 2; ++c) {
+        const float white = hiss[c].white();
+        hissLow[c] = Flush(hissLow[c] + hissLowCut * (white - hissLow[c]));
+        hissHigh[c] = Flush(hissHigh[c] + hissHighCut * (white - hissLow[c] - hissHigh[c]));
+        const float pan = c ? 1.f + cracklePan : 1.f - cracklePan;
+        noise[c] = weights[TapeHiss] * hissHigh[c] +
+                   weights[VinylCrackle] * (pan * clicks + .055f * hissHigh[c]) +
+                   weights[Hum] * hum;
+        if (current[3] > 20.f) noise[c] = (float)hp[c].run(noise[c], c);
+        if (current[4] < 20000.f) noise[c] = (float)lp[c].run(noise[c], c);
+      }
+      const float amount = .21f * current[2] * current[2] * envelope;
+      if (mode == AddNoise) {
+        L[i] += amount * noise[0];
+        R[i] += amount * noise[1];
+      } else {
+        const float depth = current[2] * envelope;
+        L[i] *= 1.f + depth * noise[0];
+        R[i] *= 1.f + depth * noise[1];
+      }
+    }
+    updateFilters();
+  }
+  void reset() override {
+    hiss[0].s = 49211; hiss[1].s = 95813; vinyl.s = 62453;
+    memset(hissLow, 0, sizeof hissLow); memset(hissHigh, 0, sizeof hissHigh);
+    memset(weights, 0, sizeof weights);
+    hp[0].clear(); hp[1].clear(); lp[0].clear(); lp[1].clear();
+    envelope = crackle = crackleTail = cracklePan = 0.f;
+    humPhase = 0.0;
+    configured = false;
+  }
+};

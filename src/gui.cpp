@@ -898,6 +898,45 @@ void Canvas::textBox(int font, Rect r, const char* s, u32 c, int align) {
 void DrawIcon(Canvas* cv, int icon, float x, float y, float s, u32 c) {
   float cx = x + s * 0.5f, cy = y + s * 0.5f, u = s / 16.f;
   switch (icon) {
+    case ICON_CROSSHAIR:
+      cv->ring(cx, cy, 3 * u, 1.2f * u, c);
+      cv->line(cx - 6 * u, cy, cx - 2 * u, cy, 1.4f * u, c);
+      cv->line(cx + 2 * u, cy, cx + 6 * u, cy, 1.4f * u, c);
+      cv->line(cx, cy - 6 * u, cx, cy - 2 * u, 1.4f * u, c);
+      cv->line(cx, cy + 2 * u, cx, cy + 6 * u, 1.4f * u, c);
+      break;
+    case ICON_MARQUEE:
+      for (int i = 0; i < 3; ++i) {
+        const float d = (-5.f + i * 4.f) * u;
+        cv->line(cx + d, cy - 5 * u, cx + d + 2 * u, cy - 5 * u, 1.4f * u, c);
+        cv->line(cx + d, cy + 5 * u, cx + d + 2 * u, cy + 5 * u, 1.4f * u, c);
+        cv->line(cx - 5 * u, cy + d, cx - 5 * u, cy + d + 2 * u, 1.4f * u, c);
+        cv->line(cx + 5 * u, cy + d, cx + 5 * u, cy + d + 2 * u, 1.4f * u, c);
+      }
+      break;
+    case ICON_CUT:
+      cv->ring(cx - 3.8f * u, cy + 3.8f * u, 2.1f * u, 1.2f * u, c);
+      cv->ring(cx + 3.8f * u, cy + 3.8f * u, 2.1f * u, 1.2f * u, c);
+      cv->line(cx - 2.5f * u, cy + 2.2f * u, cx + 4.8f * u, cy - 5.8f * u, 1.4f * u, c);
+      cv->line(cx + 2.5f * u, cy + 2.2f * u, cx - 4.8f * u, cy - 5.8f * u, 1.4f * u, c);
+      break;
+    case ICON_COPY:
+      cv->line(cx - 2 * u, cy - 5 * u, cx - 2 * u, cy - 6 * u, 1.3f * u, c);
+      cv->line(cx - 2 * u, cy - 6 * u, cx + 5.5f * u, cy - 6 * u, 1.3f * u, c);
+      cv->line(cx + 5.5f * u, cy - 6 * u, cx + 5.5f * u, cy + 2 * u, 1.3f * u, c);
+      cv->line(cx + 5.5f * u, cy + 2 * u, cx + 4 * u, cy + 2 * u, 1.3f * u, c);
+      cv->rrectStroke(cx - 5.5f * u, cy - 3.5f * u, 8.5f * u, 9.5f * u, 0.6f * u, 1.3f * u, c);
+      break;
+    case ICON_PASTE:
+      cv->rrectStroke(cx - 5 * u, cy - 4.5f * u, 10 * u, 10.5f * u, 0.8f * u, 1.3f * u, c);
+      cv->rrect(cx - 2.5f * u, cy - 6 * u, 5 * u, 3 * u, 0.8f * u, c);
+      cv->line(cx - 2.5f * u, cy + 0.5f * u, cx + 2.5f * u, cy + 0.5f * u, 1.1f * u, c);
+      cv->line(cx - 2.5f * u, cy + 3 * u, cx + 2.5f * u, cy + 3 * u, 1.1f * u, c);
+      break;
+    case ICON_DELETE:
+      cv->line(cx - 4 * u, cy - 4 * u, cx + 4 * u, cy + 4 * u, 1.7f * u, c);
+      cv->line(cx + 4 * u, cy - 4 * u, cx - 4 * u, cy + 4 * u, 1.7f * u, c);
+      break;
     case ICON_UP:   // arrow up-left (parent folder), the same as the classic look's
       cv->line(cx - 4 * u, cy - 4 * u, cx + 4 * u, cy + 4 * u, 1.4f, c);
       cv->line(cx - 4 * u, cy - 4 * u, cx + 2 * u, cy - 4 * u, 1.4f, c);

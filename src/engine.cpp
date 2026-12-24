@@ -495,6 +495,12 @@ void Engine::percTransMod(PercTransModInputs& inputs) const {
 }
 
 bool Engine::xSrc(int kind, int a, int b, int src, float* out) const {
+  if (kind == XK_PAD && a >= 0 && a < kPads && b >= 1 && b <= 4 && src == MS_MACRO1 + b - 1) {
+    float x = pads[a].percussion.get(PS_AS_MACRO1 + b - 1);
+    if (b >= 3) x *= asFxEnv[a][b - 3];
+    *out = x;
+    return true;
+  }
   bool voiceSrc = src == MS_AENV || src == MS_FENV || src == MS_VEL || src == MS_RND;
   if (!voiceSrc) return liveSrc(-1, -1, src, out);
   if (kind == XK_LAYER) return liveSrc(a, b, src, out);
@@ -522,6 +528,17 @@ float* Engine::xTarget(int kind, int a, int b, int par) {
 
 // once per block: every channel / effect route adds depth x source to its target (offsets of the last block are cleared first)
 void Engine::applyXRoutes() {
+  // Pad FX process the summed voices. Follow the newest active synth voice's
+  // envelope from the preceding render block for the envelope-scaled macros.
+  int age[kPads];
+  for (int p = 0; p < kPads; ++p) { age[p] = -1; asFxEnv[p][0] = asFxEnv[p][1] = 0; }
+  for (int i = 0; i < kVoices; ++i) {
+    const Voice& v = voices[i];
+    if (!v.active || !v.synthesized || v.pad < 0 || v.pad >= kPads || (age[v.pad] >= 0 && v.age >= age[v.pad])) continue;
+    age[v.pad] = v.age;
+    asFxEnv[v.pad][0] = percussionVoices[i].env[1];
+    asFxEnv[v.pad][1] = percussionVoices[i].env[2];
+  }
   for (int i = 0; i < nxLast; i++) *xLast[i] = 0;
   nxLast = 0;
   for (int k = 0; k < kXRoutes; k++) {
@@ -1068,7 +1085,13 @@ static double AlignGrain(const Sample* s, double nominal, double ref, int dir, d
 
 static inline float Vintage12(float x) { return roundf(Clamp(x, -1.f, 1.f) * 2047.f) * (1.f / 2047.f); }
 
-void Engine::PercMonitor::publish(int padIndex, const PercVoice& voice) {
+void Engine::PercMonitor::publish(int padIndex, const PercVoice& voice, const PercPatch& patch) {
+  for (int i = 0; i < PS_COUNT; ++i) {
+    float base = patch.get(i), value = voice.value[i];
+    __atomic_store(&vizBase[i], &base, __ATOMIC_RELAXED);
+    __atomic_store(&vizValue[i], &value, __ATOMIC_RELAXED);
+  }
+  AtomicStore(&vizPad, padIndex);
   for (int i = 0; i < 8; ++i) {
     float energy = voice.weight[i] * voice.partial[i].damping;
     __atomic_store(&partial[i], &energy, __ATOMIC_RELAXED);
@@ -1631,7 +1654,7 @@ void Engine::render(MixBus& bus, int off, int n) {
     Voice& v = voices[vi];
     if (v.wrapRel && (!v.active || v.eRelT >= 0)) { v.wrapRel = false; releasePadWith(v, kVoices, 0); }
   }
-  if (monitorVoice >= 0) percussionMonitor.publish(monitorPad, percussionVoices[monitorVoice]);
+  if (monitorVoice >= 0) percussionMonitor.publish(monitorPad, percussionVoices[monitorVoice], pads[monitorPad].percussion);
   else if (AtomicLoad(&percussionMonitor.pad) >= 0) AtomicStore(&percussionMonitor.pad, -1);
   percussionGlfo.advance(n, sr, (float)tempo);
   percussionClock += n / sr;

@@ -989,6 +989,22 @@ int ExtractBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest,
   return n;
 }
 
+int CopyEditableChordPhrase(const Melody& lane, MelodyEvent* out, int capacity, int end) {
+  int count = 0;
+  for (int i = 0; i < lane.count; ++i) {
+    const auto& chord = lane.events[i];
+    if (!chord.tones || chord.start < 0 || chord.start >= end) continue;
+    if (count >= capacity) return -1;
+    auto& copy = out[count++];
+    copy = chord;
+    copy.id = 0;
+    copy.locked = 0;
+    // The destination owns its chord definitions, without any rendered siblings.
+    copy.hasExpandedNotes = copy.expandedNote = false;
+  }
+  return count;
+}
+
 int CopyMelodyPhrase(const Melody& lane, int fromView, int toView, MelodyEvent* out, int capacity, int end) {
   int count = 0;
   auto emit = [&](MelodyEvent note) {

@@ -1,6 +1,7 @@
 // File system helpers for the sample browser (UTF-8 paths on both platforms).
 #pragma once
 #include "base.h"
+#include "skins.h"
 
 struct DirEntry {
   Str name;    // shown
@@ -51,6 +52,7 @@ int NaturalCompare(const char* a, const char* b);
 // settings shared by every instance (favourites, last folder, auto-preview)
 struct Settings {
   Vec<Str> favourites;
+  Vec<Str> navPlaces;      // navigation shortcuts only, never added to the Library
   Vec<Str> favSounds;     // 9.21: sounds marked as favourites (right-click a sound)
   Str lastFolder;
   Str tremorFolder;  // legacy single root, migrated on load
@@ -59,7 +61,7 @@ struct Settings {
   bool tremorFlat = false;
   bool tremorFx = true, tremorMasterFx = true, tremorPatterns = false;
   bool autoPreview = true;
-  int theme = 1;         // THEME_* (9.38: HEIST Dark by default; 10.81: Midnight; 11.26: HEIST Dark again - THEME_HEIST_DARK - for a first run)
+  int theme = THEME_HERTZ;  // First-run default. Saved skin preferences take precedence.
   int uiScale = 0;        // (before 9.18: the zoom; not used any more)
   int winW = 1400, winH = 851;   // 9.18: the window size (the grip at the bottom right)
   int treeW = 115;       // the browser's tree column (0 .. 172)

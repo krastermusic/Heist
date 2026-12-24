@@ -15,7 +15,7 @@ enum {
   FX_FREQSHIFT, FX_AMBER, FX_PHASEMOD, FX_FREEZER, FX_BLOOM,
   FX_HALL, FX_PLATE, FX_ROOM, FX_INVERSE, FX_TINCAN, FX_STEELPLATE, FX_LOFI, FX_HISPEEDDUPE, FX_FET1176,
   FX_TRANCEGATE, FX_DUCKER, FX_TAPE_DELAY, FX_GALAXY, FX_SPACE_PLATE, FX_SPACE_HALL, FX_SPACE_AMBIENT,
-  FX_TRANSIENT,
+  FX_TRANSIENT, FX_DBX160A, FX_API2500, FX_NOISE,
   FX_TYPES
 };
 // value kinds (how a parameter is shown and how its knob moves)
@@ -167,6 +167,18 @@ struct FxDsp {
   // slot's Mix: which 0, the chain's Mix: which 1) goes through the same shift here, in place, so the blend stays in phase
   virtual bool aligns() const { return false; }
   virtual void alignDry(float* L, float* R, int n, int which) { (void)L; (void)R; (void)n; (void)which; }
+};
+// Shared detector routing for compressors. Parameter 6 selects Internal,
+// Pad, Engine, Output or Sidechain; 7/8 select the source as in the Ducker.
+struct FxSidechainComp : FxDsp {
+  const FxTriggerHistory* history = nullptr;
+  int historyOffset = 0, lastSource = -1;
+  float hitLevel = 0, hitFall = 0;
+  double hitRate = 0;
+  FxSidechainComp();
+  ~FxSidechainComp() override;
+  void timing(const FxTriggerHistory* h, int at, double) override { history = h; historyOffset = at; }
+  void detector(float& l, float& r, int i, const float* p);
 };
 FxDsp* FxCreate(int type, double sr);
 const float* FxDspUnits(int type, const float* in, float* out);   // 9.76: the knobs' values in the device's own units

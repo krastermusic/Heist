@@ -61,8 +61,65 @@ void App::drawSoundPower(Rect button, bool synth, bool mixer) {
     learnSpot(button, Plugin::PercTargetId(p->cur, index, synth ? Plugin::PERC_SYNTH_SWITCH : Plugin::PERC_SAMPLE_SWITCH), name, 0, 1);
   else if (ui.mouseIn(button)) hint = Str::fmt("%s: %s", name, enabled ? "On" : "Off");
   btnSkipOnce = true;
-  if (iconBtn(HashId(mixer ? "layer.source.power" : "sound.power", synth ? 1 : 0), button, ICON_POWER, enabled, !pad.p.dlock, name))
-    pad.percussion.setSourceEnabled(synth, !enabled);
+  if (iconBtn(HashId(mixer ? "layer.source.power" : "sound.power", synth ? 1 : 0), button, ICON_POWER, enabled, !pad.p.dlock, name)) {
+    const bool next = !enabled;
+    if (applyAllPads || in.alt) {
+      Engine& engine = p->E();
+      for (int i = 0; i < Engine::kPads; ++i)
+        if (!engine.pads[i].p.dlock)
+          engine.pads[i].percussion.setSourceEnabled(synth, next);
+    } else {
+      pad.percussion.setSourceEnabled(synth, next);
+    }
+  }
+}
+
+// A pattern has one pitched source. The toggle addresses that source only when
+// it is the selected pad; sample and synth share the same pitch routing.
+bool App::padChromatic(int pad) const {
+  const auto& seq = p->S();
+  const auto& lane = seq.pats[seq.current].melody;
+  if (pad < 0) pad = p->selPad;
+  return AtomicLoad(&seq.keyboardPitch) > 0 && lane.source == pad;
+}
+
+bool App::canTogglePadChromatic(int pad) const {
+  if (pad < 0 || pad >= Engine::kPads || p->E().pads[pad].p.dlock) return false;
+  const auto& seq = p->S();
+  const auto& pattern = seq.pats[seq.current];
+  return !pattern.trackLocked(pad) &&
+         (!pattern.melody.count || !pattern.trackLocked(pattern.melody.source));
+}
+
+void App::togglePadChromatic() {
+  auto& seq = p->S();
+  auto& pattern = seq.pats[seq.current];
+  auto& lane = pattern.melody;
+  const int pad = Clamp(p->selPad, 0, Engine::kPads - 1);
+  if (!canTogglePadChromatic(pad)) return;
+  const bool wasOn = padChromatic();
+  undoCheck();
+  if (wasOn) {
+    const int root = AtomicLoad(&seq.keyboardPitch);
+    p->setKeyboardPitch(p->cur, -root);
+    seq.editorView = melodyView = 0;
+    melodyFocus = false;
+  } else {
+    if (lane.source != pad || (!lane.count && !lane.root && !lane.nextId)) {
+      lane.source = pad;
+      lane.root = Clamp(p->E().pads[pad].p.note, 0, 127);
+      lane.key = SpreadPitchClass(lane.root);
+    }
+    p->setKeyboardPitch(p->cur, lane.root + 1);
+    seq.editorView = melodyView = 1;
+    rightTab = 0;
+    melodyFocus = true;
+  }
+  quickFx = 0;
+  melodySelectionCount = melodyDrag = 0;
+  melodyArpPanel = melodyVoicingPanel = chordRhythmPanel = false;
+  p->publishMelodies();
+  firstFrame = true;
 }
 
 void App::drawSoundHeader(Rect header) {
@@ -82,9 +139,16 @@ void App::drawSoundHeader(Rect header) {
   drawSoundPower(Rect(header.x + 201 - compact, header.y + 3, 25, 19), false);
   tab(SOUND_SYNTH, 231, 90, "Aftershock", "Edit the Aftershock percussion synth");
   drawSoundPower(Rect(header.x + 325 - compact, header.y + 3, 25, 19), true);
-  const bool rightTools = header.w >= 635;
-  const int fxX = rightTools ? header.r() - 267 : header.x + 355 - compact;
-  const int fxW = rightTools ? 90 : Min(90, Max(42, (header.w - 310) / 2));
+  if (kSoundMixEnabled) tab(SOUND_MIX, 355, 47, "Mix", "Pad source levels, balance and envelope");
+  const Rect chromatic(header.x + (kSoundMixEnabled ? 407 : 355) - compact, header.y + 3, 73, 19);
+  const bool canChromatic = canTogglePadChromatic(index);
+  btnSkipOnce = true;
+  if (btn(HashId("sound.chromatic"), chromatic, "Chromatic", padChromatic(), canChromatic,
+          "Play this pad's samples and Aftershock chromatically")) togglePadChromatic();
+  const int toolsStart = kSoundMixEnabled ? 486 : 434;
+  const bool rightTools = header.w >= toolsStart + 275;
+  const int fxX = rightTools ? header.r() - 267 : header.x + toolsStart - compact;
+  const int fxW = rightTools ? 90 : Min(90, Max(24, (header.w - toolsStart + compact - 6) / 2));
   quickFxButton(Rect(fxX, header.y + 3, fxW, 19), 1);
   quickFxButton(Rect(fxX + fxW + 4, header.y + 3, fxW, 19), 3);
   if (!rightTools) return;
@@ -812,13 +876,13 @@ void App::drawPercussion(Rect box) {
       auto Y = [&](float v) { return g.b() - Clamp(v, 0.f, 1.f) * g.h; };
       float lx = X(0), ly = Y(0);
       for (int j = 1; j <= 100; ++j) {
-        const float t = span * j / 100, xx = X(t), yy = Y(PercEnvelope(t, a, h, d, c));
+        const float t = span * j / 100, xx = X(t), yy = Y((patch.get(PS_TREMOR_FADERS) ? PercTremorEnvelope : PercEnvelope)(t, a, h, d, c));
         cv.line(lx, ly, xx, yy, 1.7f, trace); lx = xx; ly = yy;
       }
       handle(first, X(a), Y(1) + 1, false, span);
       handle(first + 1, X(a + h), Y(1) + 14, false, span);
       handle(first + 2, X(a + h + d), Y(0) - 1, false, span);
-      handle(first + 3, X(a + h + d * .5f), Y(PercEnvelope(a + h + d * .5f, a, h, d, c)), true, span);
+      handle(first + 3, X(a + h + d * .5f), Y((patch.get(PS_TREMOR_FADERS) ? PercTremorEnvelope : PercEnvelope)(a + h + d * .5f, a, h, d, c)), true, span);
     } else if (detail < 5) {
       const float phase = patch.get(first + 2);
       const float wave = patch.get(first + 1);

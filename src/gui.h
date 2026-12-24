@@ -66,7 +66,7 @@ enum { CURSOR_ARROW = 0, CURSOR_WE, CURSOR_NS, CURSOR_IBEAM, CURSOR_NWSE, CURSOR
                           //   arrows and a dot between them: dragging sets the control's value
        CURSOR_MODDEPTH,   //   over its outer ring (a slider's right-hand side) - the same without the dot: the depth
        CURSOR_GRIDPEN,    // 9.88 (as designed): over the pattern grid's tracks - a pencil with a small plus
-       CURSOR_COUNT };
+       CURSOR_CROSS, CURSOR_COUNT };
 // 9.40: drawn pointers - up to 24 x 24 pictures ('#' black, 'o' white, ' ' clear; rows end early or with nullptr) and the
 // hot spot: the Song page's pencil and eraser, 9.83: the two modulation pointers
 struct CursorArt { const char* rows[24]; int hx, hy; };
@@ -445,7 +445,8 @@ struct Ui {
 
 // small vector icons
 enum { ICON_UP, ICON_FOLDER, ICON_WAVE, ICON_STAR, ICON_STAR_ON, ICON_PLAY, ICON_SPEAKER, ICON_PLACES, ICON_DRIVE, ICON_HOME,
-       ICON_REVERSE, ICON_LEARN, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_STOP, ICON_MORE, ICON_TRI_UP, ICON_TRI_DOWN, ICON_REFRESH, ICON_GEAR, ICON_POWER, ICON_CHEVRON_LEFT };
+       ICON_REVERSE, ICON_LEARN, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_STOP, ICON_MORE, ICON_TRI_UP, ICON_TRI_DOWN, ICON_REFRESH, ICON_GEAR, ICON_POWER, ICON_CHEVRON_LEFT,
+       ICON_CUT, ICON_COPY, ICON_PASTE, ICON_DELETE, ICON_MARQUEE, ICON_CROSSHAIR };
 void DrawIcon(Canvas* cv, int icon, float x, float y, float s, u32 c);   // s = box size
 
 // 9.91: a small round widget painted by a callback and kept as a picture (the decor skins' knobs): a frame only copies it.

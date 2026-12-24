@@ -1,13 +1,13 @@
 # Heist for macOS
 
-**[Download Heist 11.28-macos.118 Universal ZIP](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.118/Heist-11.28-macos.118-Universal.zip)**
+**[Download Heist 11.28-macos.135 Universal ZIP](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.135/Heist-11.28-macos.135-Universal.zip)**
 
 The ZIP includes VST3, CLAP and AUv2 bundles for both Intel (x86_64) and Apple
 Silicon (arm64), plus installation instructions, the changelog and license notices.
 The bundles are ad hoc signed. In Live, use VST3 if you need to route MIDI from Heist.
 
 See [installation and troubleshooting](#install-on-macos) and the
-[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.118).
+[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.135).
 
 Heist is a drum sampler and step sequencer. Load sounds onto pads, program a beat,
 and shape it with mixers, effects and modulation. This fork builds VST3, CLAP
@@ -21,7 +21,7 @@ The [original Heist project](https://github.com/heistaudio/Heist) created the in
 - **Slice a loop** — it finds the hits and sorts kicks, snares and hats onto pads, pattern included
 - **Generate** — a beat in the genre you pick, roll the dice until you like it
 - **Sequence it** — 24 patterns per engine, scenes to trigger live, a song to arrange
-- **Mix it** — mixers, sends, 50 effects, modulation, per-pad outputs to your DAW
+- **Mix it** — mixers, sends, 62 effects, modulation, per-pad outputs to your DAW
 - **Export it** — song, patterns, stems or one-shots, straight to WAV
 - **Your packs, sorted** — Heist listens to your samples and groups them by type
 
@@ -48,7 +48,7 @@ allowing it. [Apple’s guidance on opening software](https://support.apple.com/
 **Security note.** Removing quarantine bypasses a macOS protection for the affected
 bundle. It does not notarize it or establish that it is safe. Only consider this
 for a copy downloaded from this repository's release page after checking the ZIP's
-SHA-256 against the [published checksum](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.118).
+SHA-256 against the [published checksum](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.135).
 In Terminal, type `shasum -a 256`, add a space, then drag the downloaded ZIP into
 the window and press Return. If the hash differs, discard that download.
 

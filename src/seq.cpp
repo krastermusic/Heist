@@ -206,6 +206,7 @@ void FormatLane(int lane, int v, char* o) {
 }
 
 void Pattern::clear() {
+  AtomicStore(&link, 0);
   melody = {};
   clearDrumSteps();
 }
@@ -224,6 +225,12 @@ void Pattern::clearRow(int r) {
   for (int ln = LANE_VEL + 1; ln < LANE_PFX1; ln++) memset(gx[ln][r], 0, kMaxSteps);   // (the defaults)
   for (int ln = 0; ln < LANE_COUNT; ln++) variance[r][ln] = 0;
   clearSparseRow(r);
+}
+
+void Pattern::removeMutedTracks() {
+  for (int r = 0; r < kRows; ++r) if (muted(r)) clearRow(r);
+  if (melody.count && muted(Clamp(melody.source, 0, kRows - 1))) melody.count = 0;
+  muteLo = muteHi = 0;
 }
 
 void Pattern::copyRowFrom(const Pattern& o, int r) {
@@ -390,6 +397,7 @@ double Sequencer::stepBeats() const {
 }
 
 bool Pattern::empty() const {   // 9.37: eight steps at a time
+  if (AtomicLoad(&link)) return false;
   if (melody.count) return false;
   const u8* v = &vel[0][0];
   for (size_t i = 0; i < sizeof vel; i += 8) {   // (10.45: read with memcpy - vel need not sit on 8 bytes)
@@ -522,11 +530,11 @@ void Sequencer::setTemplate(int k) {
 
 static inline int PosMod(long a, int m) { long r = a % m; return (int)(r < 0 ? r + m : r); }
 
-int Sequencer::collect(double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut) {
+int Sequencer::collect(double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut, int previewPad, const u8* preview, const Pattern* linked) {
   if (n <= 0 || spb <= 0) return 0;
-  const Pattern& P = pats[Clamp(current, 0, kPatterns - 1)];
+  const Pattern& P = linked ? *linked : pats[Clamp(current, 0, kPatterns - 1)];
   int L = Clamp(P.length, 1, Pattern::kMaxSteps);
-  double sb = stepBeats();
+  double sb = StepBeats(P.res) / tmRatio();
   double swAmt = Clamp(swingDepth, 0.f, 1.f) * sb;
   int gate = Max(1, (int)(sb * spb));
   int count = 0;
@@ -546,8 +554,9 @@ int Sequencer::collect(double beat0, int n, double spb, int offsetBase, SeqHit* 
     if (ps == 0 && x0 >= 0 && x0 < n && count < maxOut) out[count++] = {offsetBase + (int)x0, -1, 0, 0, HitMods()};
     // 9.98 (as designed, checked live): Remix is an editing rule only (RemixClaim) - every hit already there plays
     for (int pad = 0; pad < Pattern::kRows && count < maxOut; pad++) {
-      int s = P.trackLen[pad] ? PosMod(gi, P.tlen(pad)) : ps;
-      int v = P.vel[pad][s];
+      bool audition = preview && pad == previewPad;
+      int s = !audition && P.trackLen[pad] ? PosMod(gi, P.tlen(pad)) : ps;
+      int v = audition ? preview[s] : P.vel[pad][s];
       if (!v) continue;
       if (P.muted(pad) || (solo && !P.soloed(pad))) continue;
       // 9.90: every graph through Variance (Shift, Repeats, Reverse, Filter Type and Force Layer too - the design: "for
@@ -562,7 +571,7 @@ int Sequencer::collect(double beat0, int n, double spb, int offsetBase, SeqHit* 
       HitMods m;
       FillHitMods(P, pad, s, vr, m);
       m.fromStep = true;
-      int vel = Clamp(Vary(P, LANE_VEL, pad, s, vr), 1, 127);
+      int vel = Clamp(audition ? VaryValue(P, LANE_VEL, pad, v, vr) : Vary(P, LANE_VEL, pad, s, vr), 1, 127);
       int prob = Vary(P, LANE_PROB, pad, s, vr);
       // 9.24: a long event (Gated / Looping pads) holds for its own length
       int g = P.dur[pad][s] ? Max(1, (int)(P.dur[pad][s] / 16.0 * sb * spb)) : 0;
@@ -630,13 +639,13 @@ void Sequencer::melodyTiming(const Pattern& pattern, const MelodyEvent& note, in
 }
 
 int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb, int base,
-                            SeqHit* out, int capacity, int view, bool legacyArp, bool resume) const {
+                            SeqHit* out, int capacity, int view, bool legacyArp, bool resume, const Pattern* linked) const {
   if (!lane.count || n <= 0 || spb <= 0 || capacity <= 0 || !held || !power || !active) return 0;
-  const Pattern& p = pats[Clamp(current, 0, kPatterns - 1)];
+  const Pattern& p = linked ? *linked : pats[Clamp(current, 0, kPatterns - 1)];
   const int pad = Clamp(lane.source, 0, Pattern::kRows - 1);
   if (p.muted(pad) || (p.anySolo() && !p.soloed(pad))) return 0;
   const double rate = 1.0 / (kMelodyPPQ * tmRatio());
-  const double cycle = lane.auditionLengthTicks > 0 ? lane.auditionLengthTicks * rate : patternBeats(current);
+  const double cycle = lane.auditionLengthTicks > 0 ? lane.auditionLengthTicks * rate : Clamp(p.length, 1, Pattern::kMaxSteps) * StepBeats(p.res) / tmRatio();
   const int limit = (int)lround(cycle / rate);
   const double end = beat0 + n / spb;
   const long first = (long)floor((beat0 - origin) / cycle) - 1;
@@ -650,7 +659,7 @@ int Sequencer::collectMelody(const Melody& lane, double beat0, int n, double spb
       const auto& e = lane.events[i];
       if (!MelodyEventAudible(lane, e, view)) continue;
       if (e.start >= limit || !e.probability) continue;
-      const double window = 2 * stepBeats();
+      const double window = 2 * StepBeats(p.res) / tmRatio();
       const double earliest = start + e.start * rate;
       const bool arp = legacyArp && e.tones && !lane.mono && e.arp.mode;
       const int reps = arp ? 1 : e.editValue(LANE_REPEAT);

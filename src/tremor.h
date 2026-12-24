@@ -10,7 +10,7 @@ struct TremorFx {
   float mix = 1, level = 1;
   float p[kFxParams] = {};
   bool has[kFxParams] = {};
-  struct Route { int src = 0, param = 0; float depth = 0; };
+  struct Route { int src = 0, param = 0; float depth = 0; int asMacro = 0; };
   Route routes[32];
   int nRoutes = 0;
 };

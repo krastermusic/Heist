@@ -194,12 +194,23 @@ static void checkRate(int sr) {
   assert(PercDrive(PS_CLIP, 7) == 1 && PercDrive(PS_CLIP, -7) == -1);
   for (int i = 0; i < kPercPresetCount; ++i) {
     PercPreset(p, i);
-    assert(p.get(PS_FAST_D) >= .0002f && p.get(PS_FAST_D) <= .5f);
-    assert(p.get(PS_SLOW_D) >= .002f && p.get(PS_SLOW_D) <= 5.f);
+    assert(p.get(PS_FAST_D) >= .0002f && p.get(PS_FAST_D) <= 10.f);
+    assert(p.get(PS_SLOW_D) >= .002f && p.get(PS_SLOW_D) <= 10.f);
     if (i == 0) {
-      assert(fabsf(p.get(PS_FAST_D) - p.get(PS_AMP_D) * .16f) < .00001f);
-      assert(fabsf(p.get(PS_SLOW_D) - p.get(PS_AMP_D) * .70f) < .00001f);
+      auto checkHalf = [&](int first, float duration, float oldCurve) {
+        float lo = 0, hi = 1;
+        for (int j = 0; j < 20; ++j) {
+          float x = (lo + hi) * .5f;
+          if (x + (powf(x, 6) - x) * oldCurve < .5f) lo = x; else hi = x;
+        }
+        float c = p.get(first + 3);
+        float half = p.get(first + 2) * (1 - powf(.5f, 1 / (1 + 9 * c * c * c)));
+        assert(fabsf(half - duration * (1 - (lo + hi) * .5f)) < .00001f);
+      };
+      checkHalf(PS_FAST_A, .48f * .16f, .85f);
+      checkHalf(PS_SLOW_A, .48f * .70f, .6f);
     }
+    assert(p.get(PS_TREMOR_FADERS) == 1 && p.get(PS_FILTER_DRIVE) > .6f);
     const auto audio = render(p, sr, sr / 5, 227);
     double energy = 0;
     for (float v : audio) energy += v * v;
@@ -207,7 +218,26 @@ static void checkRate(int sr) {
   }
   printf("Percussion DSP at %d Hz passed\n", sr);
 }
+static void checkAftershockMacros() {
+  PercPatch patch;
+  patch.set(PS_TREMOR_FADERS, 1);
+  for (int i = 0; i < 4; ++i) patch.set(PS_AS_MACRO1 + i, .8f);
+  patch.setRoute(kPercAsMacro1, PS_PITCH, .5f);
+  patch.setRoute(kPercAsMacro1 + 1, PS_FINE, .5f);
+  patch.setRoute(kPercAsMacro1 + 2, PS_CUTOFF, .5f);
+  patch.setRoute(kPercAsMacro1 + 3, PS_RESO, .5f);
+  PercVoice voice;
+  voice.env[1] = .25f; voice.env[2] = .5f;
+  float macros[4] = {}, lfo[2] = {}, amounts[PS_COUNT] = {};
+  voice.modulation(patch, macros, nullptr, lfo, amounts);
+  assert(fabsf(amounts[PS_PITCH] - .4f) < .001f);
+  assert(fabsf(amounts[PS_FINE] - .4f) < .001f);
+  assert(fabsf(amounts[PS_CUTOFF] - .1f) < .001f);
+  assert(fabsf(amounts[PS_RESO] - .2f) < .001f);
+}
+
 int main() {
+  checkAftershockMacros();
   {
     PercGlobalLfo global;
     global.set(0, 0, 2);

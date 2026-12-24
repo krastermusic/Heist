@@ -22,6 +22,7 @@ extern const double kTempoModRatio[kTempoMods];
 
 struct Pattern {
   static const int kRows = 64, kMaxSteps = 128;   // (10.15: 128 steps, as designed - was 64)
+  int link = 0;  // 0 = local, otherwise 1 + engine * 24 + pattern (fixed slot reference)
   int length = 16;                   // steps, 1..128
   int res = RES_16;
   bool gated = false;                // plays only while its key / MIDI note is held
@@ -63,6 +64,7 @@ struct Pattern {
   void clear();
   void clearDrumSteps();
   void clearRow(int r);
+  void removeMutedTracks();  // Bake track mutes into a copied pattern.
   void copyRowFrom(const Pattern& o, int r);   // 9.31: a locked track kept through a load
   int get(int lane, int r, int s) const;
   void set(int lane, int r, int s, int v);
@@ -186,9 +188,9 @@ struct Sequencer {
   bool exStart = false;
 
   // Hits of the current pattern whose time falls in [beat0, beat0 + n / spb) (spb = samples per beat).
-  int collect(double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut);
+  int collect(double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut, int previewPad = -1, const u8* preview = nullptr, const Pattern* linked = nullptr);
   int collectMelody(const Melody& lane, double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut,
-                    int view = 0, bool legacyArp = true, bool resume = false) const;
+                    int view = 0, bool legacyArp = true, bool resume = false, const Pattern* linked = nullptr) const;
   void melodyTiming(const Pattern& pattern, const MelodyEvent& note, int tick, int length,
                     double& on, double& off, int previewTicks = 0) const;
   void updatePlayhead(double beat);

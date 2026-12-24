@@ -449,6 +449,12 @@ float PercEnvelope(float seconds, float a, float h, float d, float curve) {
   const float x2 = x * x;
   return Mix(x, x2 * x2 * x2, curve);
 }
+// Imported envelope decay uses the same power law in the display and voice.
+float PercTremorEnvelope(float seconds, float a, float h, float d, float curve) {
+  if (seconds < a) return seconds / a;
+  const float x = Clamp(1 - (seconds - a - h) / Max(d, .0001f), 0.f, 1.f);
+  return powf(x, 1 + 9 * curve * curve * curve);
+}
 float PercDrive(int type, float x) {
   switch (type) {
     case PS_DIODE: {
@@ -828,8 +834,13 @@ void PercVoice::modulation(const PercPatch& patch, const float* macros, const Pe
     if (PercGlfoSource(source)) {
       if (!transMod) continue;
       x = transMod->glfo[source - kPercGlfo1];
-    } else if (source >= kPercAsMacro1 && source <= kPercAsMacro4)
-      x = patch.get(PS_AS_MACRO1 + source - kPercAsMacro1);
+    } else if (source >= kPercAsMacro1 && source <= kPercAsMacro4) {
+      const int macro = source - kPercAsMacro1;
+      x = patch.get(PS_AS_MACRO1 + macro);
+      // Tremor's third and fourth macros scale the Fast and Slow envelopes.
+      if (macro == 2) x *= env[1];
+      if (macro == 3) x *= env[2];
+    }
     else if (source >= kPercGraph1 && source <= kPercGraph4) {
       if (!transMod) continue;
       x = patch.graphValue(source - kPercGraph1, transMod->beat);
@@ -855,9 +866,8 @@ void PercVoice::prepareControls(int n, int samples, float bpm) {
     const float* e = target + PS_AMP_A + 5*j;
     const float attack = Max(16.f, fs * e[0]), holdEnd = attack + fs * e[1];
     const float decay = Max(16.f, fs * e[2]);
-    const float exponent = 1 + 9 * e[3] * e[3] * e[3];
     const float a = Max(start, holdEnd), b = Min(start + samples, holdEnd + decay);
-    auto tail = [&](float t) { return powf(Clamp(1 - (t - holdEnd) / decay, 0.f, 1.f), exponent); };
+    auto tail = [&](float t) { return PercTremorEnvelope(t, attack, holdEnd - attack, decay, e[3]); };
     const float from = tail(a), slope = b > a ? (tail(b) - from) / (b - a) : 0;
     spanEnv[j] = 0;
     for (int i = 0; i < n; ++i) {
@@ -948,6 +958,7 @@ void PercVoice::render(const PercPatch& patch, float semitones, float bpm, const
     for (int i = 0; i < PS_COUNT; ++i) target[i] = patch.get(i);
     float mod[PS_COUNT] = {};
     auto snapshot = [&]() {
+      memset(mod, 0, sizeof mod);
       if (imported) {
         for (int j = 0; j < 3; ++j) env[j] = spanEnv[j];
         shValue = spanSh;
@@ -1267,10 +1278,10 @@ static void FactoryEnvelopeTiming(PercPatch& p, const char* category, int varian
   p.set(PS_SLOW_D, Clamp(duration * slow * variation, .002f, 5.f));
 }
 
-void PercPreset(PercPatch& p, int i) {
+static void NativeFactoryPreset(PercPatch& p, int i) {
   if (i >= kOriginalPercPresets && i < kPercPresetCount) {
     const auto& v = kAftershockPresets[i - kOriginalPercPresets];
-    PercPreset(p, v.base);
+    NativeFactoryPreset(p, v.base);
     p.set(PS_PITCH, v.pitch); p.set(PS_AMP_D, v.decay); p.set(PS_AMP_A, v.attack);
     p.set(PS_CUTOFF, v.cutoff); p.set(PS_NOISE, v.noise); p.set(PS_CLOUD, v.cloud);
     p.set(PS_SUB, v.sub); p.set(PS_PRE, v.drive);
@@ -1369,6 +1380,68 @@ void PercPreset(PercPatch& p, int i) {
   }
   FactoryEnvelopeTiming(next, PercPresetCategory(i));
   p = next;
+}
+
+// Factory sounds are authored in the original Heist units above. Translate
+// their audible timing and gain into the newer oscillator/filter/amp path.
+// User patches and imported presets keep their own stored response mode.
+static void FactoryReferenceResponse(PercPatch& p) {
+  const float oldAmpCurve = p.get(PS_AMP_C);
+  const float oldDecay = p.get(PS_AMP_D);
+  // Match the old envelope's half-amplitude time under the exponential VCA.
+  float lo = 0, hi = 1;
+  for (int j = 0; j < 20; ++j) {
+    const float x = (lo + hi) * .5f;
+    if (Mix(x, powf(x, 6), oldAmpCurve) < .5f) lo = x; else hi = x;
+  }
+  const float curve = .10f + .20f * oldAmpCurve;
+  const float envHalf = 1 + logf(.5f + 1.f / 4096) / 12;
+  const float newX = powf(envHalf, 1 / (1 + 9 * curve * curve * curve));
+  p.set(PS_AMP_D, Clamp(oldDecay * (1 - (lo + hi) * .5f) / (1 - newX), .004f, 10.f));
+  p.set(PS_AMP_C, curve);
+  p.set(PS_AMP_V, 0);
+  p.set(PS_FAST_V, 0);
+  p.set(PS_SLOW_V, 0);
+  for (int envelope = 0; envelope < 2; ++envelope) {
+    const int first = envelope ? PS_SLOW_A : PS_FAST_A;
+    const float oldCurve = p.get(first + 3);
+    const float oldMid = Mix(.5f, 1.f / 64, oldCurve);
+    const float exponent = -log2f(oldMid);
+    const float newCurve = cbrtf(Clamp((exponent - 1) / 9, 0.f, 1.f));
+    lo = 0; hi = 1;
+    for (int j = 0; j < 20; ++j) {
+      const float x = (lo + hi) * .5f;
+      if (Mix(x, powf(x, 6), oldCurve) < .5f) lo = x; else hi = x;
+    }
+    const float newHalf = powf(.5f, 1 / (1 + 9 * newCurve * newCurve * newCurve));
+    p.set(first + 2, Clamp(p.get(first + 2) * (1 - (lo + hi) * .5f) / (1 - newHalf),
+                           .004f * (envelope ? .5f : .05f), envelope ? 5.f : .5f));
+    p.set(first + 3, newCurve);
+  }
+
+  // The new filter has a calibrated input stage. Its neutral setting is 0.6.
+  p.set(PS_FILTER_DRIVE, .6016f);
+  const int filter = (int)p.get(PS_FILTER);
+  static constexpr int filterModes[] = {0, 0, 1, 2, 3, 4, 6, 8, 1, 5};
+  p.set(PS_MODEL, 1);
+  p.set(PS_TREMOR_FILTER_MODE, filterModes[Clamp(filter, 0, 9)] / 9.f);
+  for (int stage = 0; stage < 2; ++stage) {
+    const int amount = stage ? PS_POST : PS_PRE;
+    const int mode = stage ? PS_POST_MODE : PS_PRE_MODE;
+    const float drive = p.get(amount);
+    if (drive <= 0) p.set(mode, 0);
+    else p.set(amount, sqrtf(Max(0.f, (cbrtf(1 + 19 * drive * drive) - 1) / 5.812921f)));
+  }
+  // Pitch modulation is expressed over 127 semitones in this response.
+  const float sweep = p.depth(PS_SRC_FAST, PS_PITCH);
+  if (sweep) p.setRoute(PS_SRC_FAST, PS_PITCH, Clamp(sweep * 144 / 127, -1.f, 1.f));
+  p.set(PS_TREMOR_FADERS, 1);
+}
+
+void PercPreset(PercPatch& p, int i) {
+  if (i < 0 || i >= kPercPresetCount) return;
+  NativeFactoryPreset(p, i);
+  FactoryReferenceResponse(p);
 }
 
 #include "tremor_import.inc"

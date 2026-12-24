@@ -289,5 +289,7 @@ int MelodyPitchRows(const Melody& lane, bool chords, int end, int* pitches);
 int ExtractBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest, int octaves, int end);
 // Copy a phrase without modifying its source. Views are 1 (melody), 2 (chords).
 int CopyMelodyPhrase(const Melody& lane, int fromView, int toView, MelodyEvent* out, int capacity, int end);
+// Copy chord definitions without materializing the rhythm into note slices.
+int CopyEditableChordPhrase(const Melody& lane, MelodyEvent* out, int capacity, int end);
 int ExtractRhythmicBass(const Melody& lane, MelodyEvent* out, int capacity, bool lowest, int octaves, int end, bool sustained);
 bool ApplyMelodyRhythm(Melody& lane, int kind, int end);

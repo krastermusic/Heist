@@ -34,7 +34,7 @@ const FxMenuEntry kFxMenuList[kFxMenu] = {   // in the design's order (chapter 7
     {"Gain", 1, FX_GAIN}, {"Stereo Width", 1, FX_WIDTH}, {"Channel Compressor", 1, FX_CHCOMP}, {"Bus Compressor", 1, FX_BUSCOMP},
     {"VCA Compressor", 1, FX_VCACOMP}, {"Noise Gate", 1, FX_GATE}, {"Envelope Shaper", 1, FX_ENVSHAPER}, {"Drum Dynamics", 1, FX_DRUMDYN},
     {"Transient Processor", 1, FX_TRANSIENT},
-    {"Limiter", 1, FX_LIMITER}, {"FET Compressor", 1, FX_FET1176}, {"Ducker", 1, FX_DUCKER},
+    {"Limiter", 1, FX_LIMITER}, {"FET Compressor", 1, FX_FET1176}, {"160 A", 1, FX_DBX160A}, {"2k5", 1, FX_API2500}, {"Ducker", 1, FX_DUCKER},
     {"Parametric EQ", 2, FX_PEQ}, {"DJ EQ", 2, FX_DJEQ}, {"Vari-EQ", 2, FX_VARIEQ}, {"Hi-Lo Balance", 2, FX_HILO}, {"Enhancer", 2, FX_ENHANCER},
     {"Filter", 3, FX_FILTER}, {"Modulated Filter", 3, FX_MODFILTER}, {"Comb Filter", 3, FX_COMB}, {"Three Oh! Three Filter", 3, FX_F303},
     {"Hoover Filter", 3, FX_FHOOVER}, {"Grandad Filter", 3, FX_FGRANDAD}, {"Little Fatty Filter", 3, FX_FFATTY},
@@ -42,7 +42,7 @@ const FxMenuEntry kFxMenuList[kFxMenu] = {   // in the design's order (chapter 7
     {"Delay", 4, FX_DELAY}, {"Flanger", 4, FX_FLANGER}, {"Chorus", 4, FX_CHORUS}, {"Phaser", 4, FX_PHASER},
     {"Frequency Shifter", 4, FX_FREQSHIFT}, {"Amber Chorus", 4, FX_AMBER}, {"PhaseMod Array", 4, FX_PHASEMOD},
     {"Audio Freezer", 4, FX_FREEZER}, {"Bloom", 4, FX_BLOOM}, {"Lo-Fi", 4, FX_LOFI}, {"Trance Gate", 4, FX_TRANCEGATE},
-    {"Stereo Tape Delay", 4, FX_TAPE_DELAY},
+    {"Stereo Tape Delay", 4, FX_TAPE_DELAY}, {"Noise Machine", 4, FX_NOISE},
     {"HI SPEED DUPE", 0, FX_HISPEEDDUPE},
     {"Hall Reverb", 5, FX_HALL}, {"Plate Reverb", 5, FX_PLATE}, {"Room Reverb", 5, FX_ROOM}, {"Inverse Reverb", 5, FX_INVERSE},
     {"Tin Can Verb", 5, FX_TINCAN}, {"Reverb", 5, FX_REVERB}, {"Steel Plate", 5, FX_STEELPLATE}, {"Galaxy", 5, FX_GALAXY}, {"Plate", 5, FX_SPACE_PLATE}, {"Hall", 5, FX_SPACE_HALL}, {"Ambient", 5, FX_SPACE_AMBIENT},
@@ -249,13 +249,17 @@ static const FxDef kDefs[FX_TYPES] = {
       {"Low Cut", "Low Cut", FK_HZ, 20, 18000, 20, false, nullptr, 145, 117, 50},
       {"Bits", "Bits", FK_BITS, 1, 16, 16, false, nullptr, 207, 117, 50}},
      250, 0},
-    {"Channel Compressor", 5,
+    {"Channel Compressor", 9,
      {{"Input", "Input", FK_DB, -20, 40, 0, false, nullptr, 70, 45, 40},
       {"Output", "Output", FK_DB, -40, 20, 0, false, nullptr, 220, 45, 40},
       {"Ratio", "Ratio", FK_MENU, 0, 4, 0, false, "4|8|12|20|Nuke!", 145, 79, 60},
       {"Attack", "Attack", FK_MS, 0.02f, 1.2f, 0.1029f, false, nullptr, 100, 117, 40},
-      {"Release", "Release", FK_MS, 50, 1200, 400.9f, false, nullptr, 190, 117, 40}},
-     250, 1, -1, -1, -1, 100, 25, 90, 40},
+      {"Release", "Release", FK_MS, 50, 1200, 400.9f, false, nullptr, 190, 117, 40},
+      {"", "Reserved", FK_NUM, 0, 1, 0, false, nullptr, -1, 0, 0},
+      {"", "Detector source", FK_MENU, 0, 4, 0, false, "Internal|Pad|Engine|Output|Sidechain", -1, 0, 0},
+      {"", "Detector engine", FK_NUM, 0, 7, 0, false, nullptr, -1, 0, 0},
+      {"", "Detector pad or output", FK_NUM, 0, 2047, 0, false, nullptr, -1, 0, 0}},
+     390, 1, -1, -1, -1, 100, 25, 90, 40},
     {"Noise Gate", 6,
      {{"Attack", "Attack", FK_MS, 0.1f, 1000, 1, false, nullptr, 82, 50, 50},
       {"Threshold", "Threshold", FK_DB, -95, 0, -40.06f, false, nullptr, 145, 50, 50, FC_TABLE, kTab_NoiseGate_1},
@@ -297,15 +301,15 @@ static const FxDef kDefs[FX_TYPES] = {
      250, 0},
     {"Maul", 9,
      {{"", "Model", FK_MENU, 0, SH_COUNT - 1, 6, false, kShapeModels, 146, 35, 88},
-      {"L Freq", "Freq Low", FK_PCT, 0, 1, 0.39f, false, nullptr, 68, 70, 40},
-      {"L Rez", "Rez Low", FK_PCT, 0, 1, 0.27f, false, nullptr, 118, 70, 40},
-      {"L Drive", "Drive Low", FK_PCT, 0, 1, 0.435f, false, nullptr, 68, 124, 40},
-      {"L Gain", "Gain Low", FK_DB, -100, 18, 6.77f, true, nullptr, 118, 124, 40, FC_DB3},
-      {"H Freq", "Freq High", FK_PCT, 0, 1, 0.47f, false, nullptr, 168, 70, 40},
-      {"H Rez", "Rez High", FK_PCT, 0, 1, 0.18f, false, nullptr, 219, 70, 40},
-      {"H Drive", "Drive High", FK_PCT, 0, 1, 0.525f, false, nullptr, 168, 124, 40},
-      {"H Gain", "Gain High", FK_DB, -100, 18, 5.54f, true, nullptr, 219, 124, 40, FC_DB3}},
-     250, 0},
+      {"L Freq", "Freq Low", FK_PCT, 0, 1, 0.39f, false, nullptr, 70, 72, 40},
+      {"L Rez", "Rez Low", FK_PCT, 0, 1, 0.27f, false, nullptr, 130, 72, 40},
+      {"L Drive", "Drive Low", FK_PCT, 0, 1, 0.435f, false, nullptr, 70, 136, 40},
+      {"L Gain", "Gain Low", FK_DB, -100, 18, 6.77f, true, nullptr, 130, 136, 40, FC_DB3},
+      {"H Freq", "Freq High", FK_PCT, 0, 1, 0.47f, false, nullptr, 190, 72, 40},
+      {"H Rez", "Rez High", FK_PCT, 0, 1, 0.18f, false, nullptr, 250, 72, 40},
+      {"H Drive", "Drive High", FK_PCT, 0, 1, 0.525f, false, nullptr, 190, 136, 40},
+      {"H Gain", "Gain High", FK_DB, -100, 18, 5.54f, true, nullptr, 250, 136, 40, FC_DB3}},
+     282, 0},
     {"Ring Mod", 3,
      {{"", "Mode", FK_MENU, 0, 6, 0, false, "Sine|Triangle|Sawtooth|Square|Parabola|White noise|Pink noise", 145, 113, 80},
       {"Pitch", "Pitch", FK_ST, -72, 72, 3.59f, false, nullptr, 197, 57, 50},
@@ -325,29 +329,35 @@ static const FxDef kDefs[FX_TYPES] = {
      {{"Width", "Width", FK_NUM, 0, 1, 1, false, nullptr, 198, 80, 60},
       {"Gain", "Gain", FK_DB, -100, 18, 0, true, nullptr, 92, 80, 60, FC_TABLE, kTab_StereoWidth_1}},
      250, 0},
-    {"Bus Compressor", 6,   // (9.75: Attack, Ratio and Release are stepped knobs, as designed)
+    {"Bus Compressor", 9,   // (9.75: Attack, Ratio and Release are stepped knobs, as designed)
      {{"Threshold", "Threshold", FK_DB, -30, 20, 0, false, nullptr, 70, 45, 40},
       {"Ratio", "Ratio", FK_STEP, 0, 2, 0, false, "2|4|10", 145, 117, 40},   // (9.76: as designed shows them)
       {"Attack", "Attack", FK_STEP, 0, 5, 2, false, "0.1 ms|0.3 ms|1 ms|3 ms|10 ms|30 ms", 70, 117, 40},
       {"Release", "Release", FK_STEP, 0, 4, 2, false, "0.15|0.35|0.65|1.25|Auto", 220, 117, 40},   // (9.76: as designed shows them)
       {"Makeup", "Makeup", FK_DB, -10, 30, 0, false, nullptr, 220, 45, 40},
-      {"Limit", "Analog Limiting", FK_BOOL, 0, 1, 0, false, nullptr, 145, 80, 40}},
-     250, 1, -1, -1, -1, 100, 25, 90, 40},
-    {"VCA Compressor", 6,
+      {"Limit", "Analog Limiting", FK_BOOL, 0, 1, 0, false, nullptr, 145, 80, 40},
+      {"", "Detector source", FK_MENU, 0, 4, 0, false, "Internal|Pad|Engine|Output|Sidechain", -1, 0, 0},
+      {"", "Detector engine", FK_NUM, 0, 7, 0, false, nullptr, -1, 0, 0},
+      {"", "Detector pad or output", FK_NUM, 0, 2047, 0, false, nullptr, -1, 0, 0}},
+     390, 1, -1, -1, -1, 100, 25, 90, 40},
+    {"VCA Compressor", 9,
      {{"SC In", "In Gain", FK_DB, -24, 24, 0, false, nullptr, 70, 45, 40},
       {"Threshold", "Threshold", FK_DB, -60, 0, -20, false, nullptr, 220, 112, 40},
       {"Ratio", "Ratio", FK_RATIO, 1, 50, 4, false, nullptr, 170, 112, 40},
       {"Attack", "Attack", FK_MS, 0.1f, 100, 1, false, nullptr, 70, 112, 40},
       {"Release", "Release", FK_MS, 10, 2000, 55.95f, false, nullptr, 120, 112, 40},
-      {"Output", "Out Gain", FK_DB, -24, 24, 0, false, nullptr, 220, 45, 40}},
-     250, 1, -1, -1, -1, 100, 28, 90, 40},
+      {"Output", "Out Gain", FK_DB, -24, 24, 0, false, nullptr, 220, 45, 40},
+      {"", "Detector source", FK_MENU, 0, 4, 0, false, "Internal|Pad|Engine|Output|Sidechain", -1, 0, 0},
+      {"", "Detector engine", FK_NUM, 0, 7, 0, false, nullptr, -1, 0, 0},
+      {"", "Detector pad or output", FK_NUM, 0, 2047, 0, false, nullptr, -1, 0, 0}},
+     390, 1, -1, -1, -1, 100, 28, 90, 40},
     {"Envelope Shaper", 5,   // (9.50: the design's row of four)
-     {{"Sensitivity", "Sensitivity", FK_PCT, 0, 1, 0, false, nullptr, 169, 50, 40},
-      {"Attack", "Attack", FK_BIP, -1, 1, 0, false, nullptr, 69, 50, 40},
-      {"Sustain", "Sustain", FK_BIP, -1, 1, 0, false, nullptr, 119, 50, 40},
-      {"Gain", "Gain", FK_DB, -12, 12, 0, false, nullptr, 219, 50, 40},   // (10.92: -12 .. +12 dB, as designed (measured))
-      {"Linked", "Mono Link Left And Right", FK_BOOL, 0, 1, 1, false, nullptr, 145, 110, 50}},
-     250, 0},
+     {{"Sensitivity", "Sensitivity", FK_PCT, 0, 1, 0, false, nullptr, 194, 50, 40},
+      {"Attack", "Attack", FK_BIP, -1, 1, 0, false, nullptr, 70, 50, 40},
+      {"Sustain", "Sustain", FK_BIP, -1, 1, 0, false, nullptr, 132, 50, 40},
+      {"Gain", "Gain", FK_DB, -12, 12, 0, false, nullptr, 256, 50, 40},   // (10.92: -12 .. +12 dB, as designed (measured))
+      {"Linked", "Mono Link Left And Right", FK_BOOL, 0, 1, 1, false, nullptr, 160, 115, 50}},
+     310, 0},
     {"Drum Dynamics", 4,   // (9.75: the design's SChain button - new, last)
      {{"Attack", "Attack", FK_PCT, 0, 1, 0.5f, false, nullptr, 92, 57, 50},     // (11.0: 50 % = no change, as designed)
       {"Sustain", "Sustain", FK_PCT, 0, 1, 0.75f, false, nullptr, 197, 57, 50},
@@ -365,11 +375,11 @@ static const FxDef kDefs[FX_TYPES] = {
       {"Balance", "Balance", FK_PCT, 0, 1, 0.495f, false, nullptr, 114, 45, 40}},
      250, 2},
     {"Vari-EQ", 4,   // (9.75: the design's name, and its Frequency, Q, Gain and type - Low Shelf at first)
-     {{"", "Type", FK_MENU, 0, 8, 1, false, "Bell|Low Shelf|High Shelf|LPF|BPF|BPF (0 dB)|HPF|Notch|Allpass", 209, 45, 78},
-      {"Frequency", "Frequency", FK_HZ, 50, 18100, 962.6f, false, nullptr, 64, 45, 40},
-      {"Gain", "Gain", FK_DB, -15, 15, 0, false, nullptr, 148, 45, 40},
-      {"Q", "Q", FK_NUM, 1.414f, 16, 4.7565f, false, nullptr, 106, 45, 40, FC_EXP}},
-     250, 2},
+     {{"", "Type", FK_MENU, 0, 8, 1, false, "Bell|Low Shelf|High Shelf|LPF|BPF|BPF (0 dB)|HPF|Notch|Allpass", 261, 45, 78},
+      {"Frequency", "Frequency", FK_HZ, 50, 18100, 962.6f, false, nullptr, 70, 45, 40},
+      {"Gain", "Gain", FK_DB, -15, 15, 0, false, nullptr, 188, 45, 40},
+      {"Q", "Q", FK_NUM, 1.414f, 16, 4.7565f, false, nullptr, 129, 45, 40, FC_EXP}},
+     306, 2},
     {"Enhancer", 3,
      {{"Frequency", "Frequency", FK_HZ, 1000, 10000, 5410, false, nullptr, 92, 57, 50, FC_LIN},
       {"", "Mode", FK_MENU, 0, 3, 0, false, "I|II|III|IV", 145, 113, 80},
@@ -529,13 +539,17 @@ static const FxDef kDefs[FX_TYPES] = {
       {"Recovery", "Automatic level control recovery", FK_MS, 5, 100, 34, false, nullptr, 261, 52, 42},
       {"Out Trim", "Output gain compensation trim", FK_DB, -24, 12, 0, false, nullptr, 340, 52, 42}},
      382, 1, -1, -1, -1, 131, 111, 130, 48},
-    {"FET Compressor", 5,
+    {"FET Compressor", 9,
      {{"Input", "Input drive into the fixed threshold", FK_DB, -24, 36, 0, false, nullptr, 76, 53, 40},
       {"Output", "Output makeup gain", FK_DB, -36, 24, 0, false, nullptr, 136, 53, 40},
       {"Attack", "Gain reduction attack time", FK_MS, .02f, .8f, .25f, false, nullptr, 196, 53, 40},
       {"Release", "Gain recovery time", FK_MS, 50, 1100, 180, false, nullptr, 256, 53, 40},
-      {"Ratio", "Compression ratio", FK_MENU, 0, 4, 0, false, "4:1|8:1|12:1|20:1|All Buttons", 335, 110, 108}},
-     414, 0, -1, -1, -1, 55, 100, 209, 42},
+      {"Ratio", "Compression ratio", FK_MENU, 0, 4, 0, false, "4:1|8:1|12:1|20:1|All Buttons", 335, 110, 108},
+      {"", "Reserved", FK_NUM, 0, 1, 0, false, nullptr, -1, 0, 0},
+      {"", "Detector source", FK_MENU, 0, 4, 0, false, "Internal|Pad|Engine|Output|Sidechain", -1, 0, 0},
+      {"", "Detector engine", FK_NUM, 0, 7, 0, false, nullptr, -1, 0, 0},
+      {"", "Detector pad or output", FK_NUM, 0, 2047, 0, false, nullptr, -1, 0, 0}},
+     554, 0, -1, -1, -1, 55, 100, 209, 42},
     {"Trance Gate", 5,
      {{"Speed", "Tempo-synced duration of one step", FK_NOTE, 0, 20, 6, false, nullptr, 63, 58, 38},
       {"Contour", "Opening and closing fade time", FK_MS, .15f, 160, 3, false, nullptr, 120, 58, 38},
@@ -628,6 +642,41 @@ static const FxDef kDefs[FX_TYPES] = {
      {{"Transient", "Boost or reduce the start of hits", FK_DB, -18, 18, 0, false, nullptr, 92, 83, 50},
       {"Sustain", "Boost or reduce the body and tail", FK_DB, -18, 18, 0, false, nullptr, 172, 83, 50}},
      230, 0},
+    {"160 A", 9,
+     {{"Threshold", "RMS compression threshold in dBFS", FK_DB, -62, 0, -22, false, nullptr, 70, 52, 42},
+      {"Ratio", "Compression ratio", FK_RATIO, 1, 20, 4, false, nullptr, 137, 52, 42},
+      {"Output", "Output gain", FK_DB, -20, 20, 0, false, nullptr, 204, 52, 42},
+      {"OverEasy", "Use a soft knee", FK_BOOL, 0, 1, 0, false, nullptr, 72, 124, 66},
+      {"Limit", "Infinite ratio", FK_BOOL, 0, 1, 0, false, nullptr, 146, 124, 55},
+      {"Inverse", "Invert the above-threshold output slope", FK_BOOL, 0, 1, 0, false, nullptr, 211, 124, 66},
+      {"", "Detector source", FK_MENU, 0, 4, 0, false, "Internal|Pad|Engine|Output|Sidechain", -1, 0, 0},
+      {"", "Detector engine", FK_NUM, 0, 7, 0, false, nullptr, -1, 0, 0},
+      {"", "Detector pad or output", FK_NUM, 0, 2047, 0, false, nullptr, -1, 0, 0}},
+     530, 1, -1, -1, -1, 278, 48, 105, 55},
+    {"2k5", 12,
+     {{"Threshold", "Threshold in dBFS", FK_DB, -40, 0, -18, false, nullptr, 70, 50, 40},
+      {"Ratio", "Ratio", FK_MENU, 0, 6, 3, false, "1.5:1|2:1|3:1|4:1|6:1|10:1|Limit", 133, 50, 58},
+      {"Attack", "Attack time", FK_MS, .03f, 30, 3, false, nullptr, 196, 50, 40},
+      {"Release", "Release time", FK_MS, 50, 3000, 200, false, nullptr, 259, 50, 40},
+      {"Knee", "Knee", FK_MENU, 0, 2, 1, false, "Hard|Medium|Soft", 90, 112, 78},
+      {"", "Mode flags", FK_NUM, 0, 15, 0, false, nullptr, -1, 0, 0},
+      {"", "Detector source", FK_MENU, 0, 4, 0, false, "Internal|Pad|Engine|Output|Sidechain", -1, 0, 0},
+      {"", "Detector engine", FK_NUM, 0, 7, 0, false, nullptr, -1, 0, 0},
+      {"", "Detector pad or output", FK_NUM, 0, 2047, 0, false, nullptr, -1, 0, 0},
+      {"Thrust", "Thrust", FK_MENU, 0, 2, 0, false, "Normal|Medium|Loud", 177, 112, 78},
+      {"Link", "Stereo link amount", FK_PCT, 0, 1, .5f, false, nullptr, 254, 112, 40},
+      {"Makeup", "Makeup gain", FK_DB, -20, 20, 0, false, nullptr, 330, 112, 40}},
+     640, 1, -1, -1, -1, 391, 48, 105, 55},
+    {"Noise Machine", 8,
+     {{"Texture", "Noise texture", FK_MENU, 0, 2, 0, false, "Tape Hiss|Vinyl Crackle|Hum (50 Hz)", 60, 50, 82},
+      {"Mode", "Add noise, amplitude modulate, or hear AM only", FK_MENU, 0, 2, 0, false, "Add Noise|AM|AM Only", 157, 50, 76},
+      {"Level / Depth", "Noise level or AM depth", FK_PCT, 0, 1, .35f, false, nullptr, 250, 50, 42},
+      {"High Pass", "High-pass cutoff", FK_HZ, 20, 20000, 20, false, nullptr, 320, 50, 42},
+      {"Low Pass", "Low-pass cutoff", FK_HZ, 20, 20000, 20000, false, nullptr, 390, 50, 42},
+      {"Resonance", "Shared high-pass and low-pass resonance", FK_NUM, .5f, 8, .7071f, false, nullptr, 460, 50, 42},
+      {"Attack", "Noise follower attack", FK_MS, .1f, 500, 2, false, nullptr, 330, 117, 42},
+      {"Decay", "Noise follower decay", FK_MS, 5, 2000, 85, false, nullptr, 400, 117, 42}},
+     540, 0},
 };
 
 const FxDef& FxInfo(int type) { return kDefs[(type > 0 && type < FX_TYPES) ? type : 0]; }
@@ -963,7 +1012,7 @@ struct FxBitCrush : FxDsp {
 // one-pole 35 Hz high pass in the path (15 Hz on Nuke!). Attack 0..1 = 0 .. 1.57 ms, Release 0..1 = 31 ms .. 2.3 s
 // (on Release^0.846, log-spaced); a quick 0.5 ms RMS detector.
 // (The Ratio buttons are nominal: the measured ratios are about 3.1, 4.2, 5.3, 8.6 and 7.7 : 1.)
-struct FxComp : FxDsp {
+struct FxComp : FxSidechainComp {
   CompCore cc;
   float key[3] = {-1, -1, -1};
   FxComp(double s) { sr = s; cc.sr = s; }
@@ -983,7 +1032,9 @@ struct FxComp : FxDsp {
     float inG = DbG(p[0]), outG = DbG(p[1] + kSt[rk][3]), maxGr = 0;
     for (int i = 0; i < n; i++) {
       float l = cc.hpRun(L[i] * inG, 0), r2 = cc.hpRun(R[i] * inG, 1);
-      float g = cc.gain(l, r2) * outG;
+      float dl = l, dr = r2;
+      detector(dl, dr, i, p);
+      float g = cc.gain(dl, dr) * outG;
       L[i] = l * g;
       R[i] = r2 * g;
       maxGr = Max(maxGr, cc.grDb());
@@ -994,7 +1045,7 @@ struct FxComp : FxDsp {
 };
 
 // Linked peak detection with fast FET-style timing and a slower recovery component.
-struct FxFet1176 : FxDsp {
+struct FxFet1176 : FxSidechainComp {
   CompCore detector;
   explicit FxFet1176(double rate) { detector.sr = rate; }
   void process(float* left, float* right, int frames, const float* p, double) override {
@@ -1017,7 +1068,9 @@ struct FxFet1176 : FxDsp {
     float reduction = 0;
     for (int i = 0; i < frames; ++i) {
       const float l = left[i] * input, r = right[i] * input;
-      const float gain = detector.gain(l, r);
+      float dl = l, dr = r;
+      FxSidechainComp::detector(dl, dr, i, p);
+      const float gain = detector.gain(dl, dr);
       left[i] = saturate(l * gain) * output;
       right[i] = saturate(r * gain) * output;
       reduction = Max(reduction, detector.grDb());
@@ -1025,6 +1078,129 @@ struct FxFet1176 : FxDsp {
     publishReduction(reduction);
   }
   void reset() override { detector.clear(); publishReduction(0); }
+};
+
+// 160A-inspired RMS/VCA model. The schematic's RMS detector and VCA are
+// represented in the log domain. Timing follows the manual's program-dependent
+// examples; the knee and detector time are approximations, not measured fits.
+struct Fx160A : FxSidechainComp {
+  float power = 0, reduction = 0, rmsCoef, releaseStep, attack[129];
+  explicit Fx160A(double rate) {
+    sr = rate;
+    rmsCoef = (float)(1 - exp(-1 / (.0015 * sr)));
+    releaseStep = (float)(125 / sr);
+    for (int j = 0; j <= 128; ++j) {
+      const double over = j * .5;
+      const double tau = .0008 + .045 * exp(-over / 9);
+      attack[j] = (float)(1 - exp(-1 / (tau * sr)));
+    }
+  }
+  void reset() override { power = reduction = hitLevel = 0; publishReduction(0); }
+  void process(float* l, float* r, int n, const float* p, double) override {
+    const bool soft = p[3] >= .5f, limit = p[4] >= .5f, inverse = p[5] >= .5f;
+    const float ratio = Clamp(p[1], 1.f, 20.f);
+    const float slope = inverse ? 1 + 1 / ratio : limit ? 1 : 1 - 1 / ratio;
+    const float makeup = DbG(p[2]);
+    float peakGr = 0;
+    for (int i = 0; i < n; ++i) {
+      float dl = l[i], dr = r[i];
+      detector(dl, dr, i, p);
+      float sq = .5f * (dl * dl + dr * dr);
+      if (!(sq < 1e10f)) sq = 1e10f;
+      power = Flush(power + rmsCoef * (sq - power));
+      const float over = 10 * log10f(Max(power, 1e-20f)) - p[0];
+      float want = 0;
+      if (!soft) want = Max(0.f, over) * slope;
+      else if (over >= 5) want = over * slope;
+      else if (over > -5) { const float x = over + 5; want = slope * x * x / 20; }
+      if (want > reduction) {
+        const float at = Clamp(over * 2, 0.f, 127.999f);
+        const int j = (int)at;
+        const float c = attack[j] + (attack[j+1] - attack[j]) * (at - j);
+        reduction += c * (want - reduction);
+      } else {
+        // Approximately 125 dB/s, easing into zero for small reductions.
+        reduction -= Min(releaseStep, (reduction - want) * releaseStep);
+      }
+      const float gain = DbG(-reduction) * makeup;
+      l[i] *= gain; r[i] *= gain;
+      peakGr = Max(peakGr, reduction);
+    }
+    publishReduction(peakGr);
+  }
+};
+
+// Independent VCA bus compressor model. Flags in p[5] select feedback,
+// fast link, automatic makeup and parallel blend. Detector routing uses p[6..8].
+struct FxApi2500 : FxSidechainComp {
+  float power[2] = {}, reduction[2] = {}, peak[2] = {};
+  float low1[2] = {}, low2[2] = {};
+  float rmsA, peakFall, shelfA;
+  explicit FxApi2500(double rate) {
+    sr = rate;
+    rmsA = (float)(1 - exp(-1 / (.002 * sr)));
+    peakFall = (float)exp(-1 / (.005 * sr));
+    shelfA = (float)(1 - exp(-kTwoPi * 1000 / sr));
+  }
+  void reset() override {
+    for (int c = 0; c < 2; ++c) power[c] = reduction[c] = peak[c] = low1[c] = low2[c] = 0;
+    publishReduction(0);
+  }
+  void process(float* l, float* r, int n, const float* p, double) override {
+    static const float ratios[] = {1.5f, 2, 3, 4, 6, 10, 1000};
+    static const float knees[] = {0, 6, 12};
+    const int flags = Clamp((int)lroundf(p[5]), 0, 15);
+    const bool old = flags & 1, fast = flags & 2, autoGain = flags & 4, parallel = flags & 8;
+    const float ratio = ratios[Clamp((int)lroundf(p[1]), 0, 6)];
+    const float slope = p[1] >= 5.5f ? 1.f : 1 - 1 / ratio, knee = knees[Clamp((int)lroundf(p[4]), 0, 2)];
+    const float attack = (float)(1 - exp(-1 / (Max(.03, (double)p[2]) * .001 * sr)));
+    const float release = (float)(1 - exp(-1 / (Max(50., (double)p[3]) * .001 * sr)));
+    const int thrust = Clamp((int)lroundf(p[9]), 0, 2);
+    const float amount = thrust == 2 ? 1.f : thrust == 1 ? .5f : 0.f;
+    const float link = Clamp(p[10], 0.f, 1.f);
+    const float makeup = DbG(autoGain ? Clamp(-p[0] * slope * .5f, 0.f, 20.f) : p[11]);
+    float maxGr = 0;
+    for (int i = 0; i < n; ++i) {
+      float dl = l[i], dr = r[i];
+      // The hardware's Old feedback path uses the internal output detector.
+      if (!old) detector(dl, dr, i, p);
+      float inputs[2] = {dl, dr}, want[2], fastWant[2];
+      for (int c = 0; c < 2; ++c) {
+        float x = inputs[c];
+        if (!(fabsf(x) < 1e6f)) x = 0;
+        if (old) x *= DbG(-reduction[c]);
+        low1[c] = Flush(low1[c] + shelfA * (x - low1[c]));
+        float shaped = x + amount * (.414214f * x - .914214f * low1[c]);
+        low2[c] = Flush(low2[c] + shelfA * (shaped - low2[c]));
+        shaped += amount * (.414214f * shaped - .914214f * low2[c]);
+        power[c] = Flush(power[c] + rmsA * (shaped * shaped - power[c]));
+        peak[c] = Max(fabsf(shaped), peak[c] * peakFall);
+        const float db = 10 * log10f(Max(power[c], 1e-20f));
+        // Feedback detector observes the previous gain. Recover the input
+        // estimate before applying the ratio law to keep high ratios stable.
+        const float over = db + (old ? reduction[c] : 0) - p[0];
+        auto law = [knee, slope](float v) {
+          if (knee > 0 && v > -knee * .5f && v < knee * .5f) {
+            const float u = v + knee * .5f;
+            return slope * u * u / (2 * knee);
+          }
+          return Max(0.f, v) * slope;
+        };
+        want[c] = law(over);
+        fastWant[c] = fast ? law(20 * log10f(Max(peak[c], 1e-10f)) +
+                                       (old ? reduction[c] : 0) - p[0]) : want[c];
+      }
+      const float common = fast ? .5f * (fastWant[0] + fastWant[1]) : .5f * (want[0] + want[1]);
+      for (int c = 0; c < 2; ++c) {
+        const float target = want[c] + link * (common - want[c]);
+        reduction[c] += (target > reduction[c] ? attack : release) * (target - reduction[c]);
+        maxGr = Max(maxGr, reduction[c]);
+      }
+      l[i] = l[i] * (DbG(-reduction[0]) * makeup + (parallel ? 1.f : 0.f));
+      r[i] = r[i] * (DbG(-reduction[1]) * makeup + (parallel ? 1.f : 0.f));
+    }
+    publishReduction(maxGr);
+  }
 };
 
 // 10.92: the Noise Gate as designed (measured): it opens while the signal's peaks reach the threshold - the knob's
@@ -1195,8 +1371,26 @@ float FxDuckBend(float t, float bend) {
   return t + Clamp(bend, -1.f, 1.f) * t * (1 - t);
 }
 
-static int fxDuckers = 0;
-bool FxTriggersNeeded() { return AtomicLoad(&fxDuckers) > 0; }
+static int fxDuckers = 0, fxSidechainComps = 0;
+FxSidechainComp::FxSidechainComp() { AtomicAdd(&fxSidechainComps, 1); }
+FxSidechainComp::~FxSidechainComp() { AtomicAdd(&fxSidechainComps, -1); }
+void FxSidechainComp::detector(float& l, float& r, int i, const float* p) {
+  const int source = Clamp((int)lroundf(p[6]), 0, 4) - 1;
+  if (source != lastSource) { lastSource = source; hitLevel = 0; }
+  if (source < 0) return; // the device's normal detector
+  const int engine = Clamp((int)lroundf(p[7]), 0, FxNoiseSource::kEngines - 1);
+  const int selection = Clamp((int)lroundf(p[8]), 0, 2047);
+  const int index = source == FxTriggerHistory::Output ? selection >> 6 : selection & 63;
+  const float signal = history ? history->sample(source, engine, index, historyOffset + i) : 0.f;
+  if (source <= FxTriggerHistory::EngineHit) {
+    // Pad and engine sources are note events. Give the detector a short,
+    // sample-rate-independent pulse so it can respond to a single hit.
+    if (hitRate != sr) { hitRate = sr; hitFall = (float)exp(-1.0 / (.04 * sr)); }
+    hitLevel = Max(signal, hitLevel * hitFall);
+    l = r = hitLevel;
+  } else l = r = signal;
+}
+bool FxTriggersNeeded() { return AtomicLoad(&fxDuckers) > 0 || AtomicLoad(&fxSidechainComps) > 0; }
 struct FxDucker : FxDsp {
   FxDucker() { AtomicAdd(&fxDuckers, 1); }
   ~FxDucker() override { AtomicAdd(&fxDuckers, -1); }
@@ -1343,6 +1537,8 @@ FxDsp* FxCreate(int type, double sr) {
     case FX_BITCRUSH: d = new FxBitCrush(sr); break;
     case FX_CHCOMP: d = new FxComp(sr); break;
     case FX_FET1176: d = new FxFet1176(sr); break;
+    case FX_DBX160A: d = new Fx160A(sr); break;
+    case FX_API2500: d = new FxApi2500(sr); break;
     case FX_TRANCEGATE: d = new FxTranceGate(); break;
     case FX_DUCKER: d = new FxDucker(); break;
     case FX_TAPE_DELAY: d = new FxTapeDelay(sr); break;
@@ -1603,9 +1799,11 @@ void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, c
     FxDsp* d = AtomicLoad(&sl.dsp);
     if (!d || !sl.active) continue;
     auto modulatable = [&](int i) {
-      return !(d->type == FX_TRANCEGATE && i >= 3) && !(d->type == FX_DUCKER && (i == 0 || i == 7 || i == 8));
+      const bool comp = d->type == FX_CHCOMP || d->type == FX_FET1176 || d->type == FX_BUSCOMP || d->type == FX_VCACOMP || d->type == FX_DBX160A || d->type == FX_API2500;
+      return !(d->type == FX_TRANCEGATE && i >= 3) && !(d->type == FX_DUCKER && (i == 0 || i == 7 || i == 8)) &&
+             !(comp && i >= 6 && (d->type != FX_API2500 || i <= 8)) && !(d->type == FX_API2500 && i == 5);
     };
-    if (d->type == FX_LOFI) {
+    if (d->type == FX_LOFI || d->type == FX_NOISE) {
       const auto settings = sl.lofi.read();
       float envelope = 0;
       if (settings.source == FxNoiseSource::Free) envelope = 1.f;
@@ -1649,12 +1847,15 @@ void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, c
       }
       float pu[kFxParams];
       pvs = FxDspUnits(sl.type, pvs, pu);   // (9.76)
-      const bool timed = d->type == FX_TRANCEGATE || d->type == FX_DUCKER;
+      const bool timed = d->type == FX_TRANCEGATE || d->type == FX_DUCKER ||
+                         d->type == FX_CHCOMP || d->type == FX_FET1176 ||
+                         d->type == FX_BUSCOMP || d->type == FX_VCACOMP || d->type == FX_DBX160A || d->type == FX_API2500;
       const double beatsPerSample = Max(1.0, tempo) / (60.0 * d->sr);
       auto setTime = [&](int at) {
         if (timed) d->timing(triggers, offset + at, beat >= 0 ? beat + at * beatsPerSample : -1);
       };
-      if (m >= 1 && trim == 1 && m0 >= 1 && trim0 == 1) {
+    if (sl.type == FX_NOISE && lroundf(pv[1]) == 2) m = m0 = 1.f;
+    if (m >= 1 && trim == 1 && m0 >= 1 && trim0 == 1) {
         if (d->aligns())   // 10.89: keep the dry aligner running (so a Mix turned down later starts in phase)
           for (int o = 0; o < c0; o += 256) {
             float tL[256], tR[256];
@@ -1731,9 +1932,12 @@ void FxSetType(FxSlot& s, int type, double sr, FxGraveyard& gy, int epoch) {
 void FxSaveSlot(const FxSlot& s, Str& out) {
   out += Str::fmt("\"%s\" %d %g %g %g", FxInfo(s.type).name, s.active, s.trim, s.mix, s.level).c();
   for (int i = 0; i < kFxParams; i++) out += Str::fmt(" %g", s.p[i]).c();
-  if (s.type == FX_LOFI) {
+  if (s.type == FX_LOFI || s.type == FX_NOISE) {
     const auto settings = s.lofi.read();
     if (settings.source != FxNoiseSource::Free) out += Str::fmt(" follow=%d", settings.source).c();
+  }
+  if (s.type == FX_LOFI) {
+    const auto settings = s.lofi.read();
     out += Str::fmt(" lofi=%d,%d,%d,%d,%d,%d,%d,%d", settings.noiseType, settings.filters, settings.compressor,
                     settings.noisePosition, settings.highQ, settings.lowQ, settings.noiseAttack, settings.noiseDecay).c();
     if (settings.driveOrder != FxLofiSettings::FollowChain || settings.age)
@@ -1771,10 +1975,11 @@ static void ParseSlotValues(FxSlot& s, const char* q) {
   }
   s.active = act != 0;
   while (*q == ' ') q++;
-  if (s.type == FX_LOFI) {
+  if (s.type == FX_LOFI || s.type == FX_NOISE) {
     FxLofiSettings settings;
     if (sscanf(q, "follow=%d%n", &settings.source, &pos) == 1) q += pos;
     while (*q == ' ') q++;
+    if (s.type == FX_LOFI) {
     auto extended = settings;
     if (sscanf(q, "lofi=%d,%d,%d,%d,%d,%d,%d,%d%n", &extended.noiseType, &extended.filters, &extended.compressor,
                &extended.noisePosition, &extended.highQ, &extended.lowQ, &extended.noiseAttack, &extended.noiseDecay, &pos) == 8) {
@@ -1794,6 +1999,7 @@ static void ParseSlotValues(FxSlot& s, const char* q) {
       settings.highModel = high;
       settings.lowModel = low;
       q += pos;
+    }
     }
     s.lofi.publish(settings);
     while (*q == ' ') q++;

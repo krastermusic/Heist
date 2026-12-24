@@ -28,7 +28,7 @@ void App::drawMelodyUtility() {
     snprintf(patternNames[i], sizeof patternNames[i], "Pattern %d", i + 1);
     patterns[i] = patternNames[i];
   }
-  auto send = [&](int engine, int pattern, int preferredPad, int view, const MelodyEvent* notes, int count) {
+  auto send = [&](int engine, int pattern, int preferredPad, int view, const MelodyEvent* notes, int count, bool editableChords = false) {
     auto& targetSeq = p->seqs[engine];
     auto& targetPat = targetSeq.pats[pattern];
     auto& dest = targetPat.melody;
@@ -38,14 +38,32 @@ void App::drawMelodyUtility() {
     int last = 0;
     for (int i = 0; i < count; ++i) last = Max(last, notes[i].start + notes[i].length);
     const int steps = (int)ceil(last / step);
-    if (count < 1 || targetPat.trackLocked(pad) || dest.count + count > kMelodyEvents ||
+    if (count < 1 || AtomicLoad(&targetPat.link) || targetPat.trackLocked(pad) || dest.count + count > kMelodyEvents ||
         steps > Pattern::kMaxSteps || (engine == p->cur && pattern == seq.current)) return false;
     if (!bound) {
       dest.source = pad;
       dest.root = Clamp(p->engs[engine].pads[pad].p.note, 0, 127);
       dest.key = SpreadPitchClass(dest.root);
     }
-    for (int i = 0; i < count; ++i) { auto note = notes[i]; note.id = 0; dest.add(note); }
+    const bool hadDestinationNotes = dest.count != 0;
+    if (editableChords && !hadDestinationNotes) {
+      // Pattern-level chord settings must travel with the chord definitions.
+      dest.rhythm[1] = lane.rhythm[1];
+      dest.key = lane.key; dest.scale = lane.scale;
+      dest.chordKeys = lane.chordKeys;
+      dest.chordDegree = lane.chordDegree; dest.chordRoot = lane.chordRoot;
+      dest.chordKeyVoicing = lane.chordKeyVoicing;
+      dest.renderedPlayback = 1;
+    }
+    for (int i = 0; i < count; ++i) {
+      auto note = notes[i]; note.id = 0;
+      if (editableChords && hadDestinationNotes && !note.chordRhythm.steps) {
+        // Keep the destination's pattern rhythm intact when appending.
+        note.chordRhythm = lane.rhythm[1];
+        if (!note.chordRhythm.steps) { note.chordRhythm = {}; note.chordRhythm.steps = 1; }
+      }
+      dest.add(note);
+    }
     if (steps > targetPat.length) targetPat.setSteps(steps);
     targetSeq.current = pattern; targetSeq.editorView = view;
     // An explicit transfer selects the destination editor even on its first visit.
@@ -143,13 +161,15 @@ void App::drawMelodyUtility() {
     char padName[12]; PadLabel(Clamp(pad, 0, Pattern::kRows - 1), padName);
     label(22, 232, r.w - 44, Str::fmt("%s  •  Existing destination notes are kept", padName).c());
     MelodyEvent notes[kMelodyEvents];
-    const int count = CopyMelodyPhrase(lane, phraseFrom, phraseTo, notes, kMelodyEvents, end);
-    label(22, 260, r.w - 44, count >= 0 ? Str::fmt("%d events to copy", count).c() : "Phrase exceeds the note limit.");
+    const bool editableChords = phraseFrom == 2 && phraseTo == 2;
+    const int count = editableChords ? CopyEditableChordPhrase(lane, notes, kMelodyEvents, end)
+                                     : CopyMelodyPhrase(lane, phraseFrom, phraseTo, notes, kMelodyEvents, end);
+    label(22, 260, r.w - 44, count >= 0 ? Str::fmt("%d %s to copy", count, editableChords ? "editable chords" : "events").c() : "Phrase exceeds the note limit.");
     if (phraseFrom == 1 && phraseTo == 2)
       label(22, 282, r.w - 200, "Simultaneous notes become chords.");
     const bool canSend = count > 0 && !(phraseTarget == p->cur && phrasePattern == seq.current);
     if (button("phrase.send", r.w - 164, 310, 142, "Copy to engine", true, canSend)) {
-      if (send(phraseTarget, phrasePattern, pad, phraseTo, notes, count)) p->setStatus("Phrase copied to the destination pattern");
+      if (send(phraseTarget, phrasePattern, pad, phraseTo, notes, count, editableChords)) p->setStatus("Phrase copied to the destination pattern");
       else p->setStatus("Destination is locked, full, or too short");
     }
     return;

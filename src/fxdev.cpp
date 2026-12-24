@@ -670,7 +670,7 @@ struct FxWidthDsp : FxDsp {
 // steps: 73 % at once + 27 % over 8.8 ms, then 91, 187 and 369 ms; Auto lets 64 % go at once and holds the rest (20 s).
 // Limit: as designed it changes almost nothing (no clipping even 30 dB over 0 dBFS; at most 0.1 dB more reduction on 2:1
 // near 0 dBFS in), so the button is kept for presets but does not change the sound.
-struct FxBusComp : FxDsp {
+struct FxBusComp : FxSidechainComp {
   CompCore cc;
   int key[3] = {-1, -1, -1};
   FxBusComp(double s) { sr = s; cc.sr = s; }
@@ -691,7 +691,9 @@ struct FxBusComp : FxDsp {
     cc.thr = -47.86f + 50.11f * k + kSt[rk][0];
     float mk = DbG(p[4]), maxGr = 0;
     for (int i = 0; i < n; i++) {
-      float g = cc.gain(L[i], R[i]) * mk;
+      float dl = L[i], dr = R[i];
+      detector(dl, dr, i, p);
+      float g = cc.gain(dl, dr) * mk;
       L[i] *= g;
       R[i] *= g;
       maxGr = Max(maxGr, cc.grDb());
@@ -705,7 +707,7 @@ struct FxBusComp : FxDsp {
 // knee, the gain reduction smoothed in dB. SC In only drives the detector (the signal itself passes at its own level);
 // Ratio knob k = 1 + 5.61 k : 1; Attack 0..1 = 77 us .. 62 ms and Release 0..1 = 13.8 ms .. 20 s (both log-spaced: the
 // top of Release all but holds).
-struct FxVcaComp : FxDsp {
+struct FxVcaComp : FxSidechainComp {
   CompCore cc;
   float key[3] = {-1, -1, -1};
   FxVcaComp(double s) { sr = s; cc.sr = s; }
@@ -722,7 +724,9 @@ struct FxVcaComp : FxDsp {
     cc.thr = p[1] + 0.0507f;
     float in = DbG(p[0]), out = DbG(p[5]), maxGr = 0;
     for (int i = 0; i < n; i++) {
-      float g = cc.gain(L[i] * in, R[i] * in) * out;
+      float dl = L[i], dr = R[i];
+      detector(dl, dr, i, p);
+      float g = cc.gain(dl * in, dr * in) * out;
       L[i] *= g;
       R[i] *= g;
       maxGr = Max(maxGr, cc.grDb());
@@ -2512,6 +2516,7 @@ FxDsp* FxCreateDev(int type, double sr) {
     case FX_SPACE_HALL: return new FxSpace(sr, FxSpace::Hall);
     case FX_SPACE_AMBIENT: return new FxSpace(sr, FxSpace::Ambient);
     case FX_LOFI: return new FxLofi(sr);
+    case FX_NOISE: return new FxNoise(sr);
     case FX_HISPEEDDUPE: return new FxDupe(sr);
     case FX_ROOM: return new FxRoomV(sr);
     case FX_REVERB: return new FxReverbV(sr);

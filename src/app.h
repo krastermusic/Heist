@@ -216,6 +216,8 @@ struct App {
   int favMetaIndex(const char* path) const;
   void setFavMeta(const char* path, const char* name, int colour);
   Str favName(const char* path) const;
+  int navPlaceIndex(const char* path) const;
+  void setNavPlace(const char* path, bool add);
   int favColour(const char* path) const;
   bool sliceAllowed(const char* filePath) const;
   void deleteSliceInfo(const char* filePath);
@@ -364,7 +366,41 @@ struct App {
   MelodicSpreadPlan planMelodicSpread();
   bool applyMelodicSpread(const MelodicSpreadPlan& plan);
   void drawMelodicSpread();
+  struct UnisonVoice { int octave = 0, semi = 0, fine = 0, pan = 0; bool on = false; };
+  struct UnisonLayer {
+    PadParams params;
+    Sample* sample = nullptr;
+    Str missing, fxText[FxChain::kSlots];
+    char name[32] = {};
+    float fxMod[FxChain::kSlots][kFxParams + 1] = {};
+    int fxModOn[FxChain::kSlots] = {};
+    float fxMix = 1;
+    int fxPower = 1;
+    short fxPreset = -1;
+    float markers[4] = {-2, -2, -2, -2};
+  };
+  struct UnisonState {
+    int engine = -1, pad = -1, source = -1, serial = -1;
+    int count = 1, preset = 0;
+    float spread = 1, detune = 1, level = 0;
+    bool autoGain = true, symmetric = true, preview = false;
+    unsigned seed = 1;
+    UnisonVoice voice[Pad::kLayers];
+    UnisonLayer original[Pad::kLayers];
+    TextEdit name;
+    Vec<DirEntry> files;
+  } unison;
+  void openUnison(int pad, int layer);
+  void drawUnison();
+  void unisonPreset(int index);
+  void unisonRandom(bool pan, bool fine);
+  void unisonWrite(bool restore);
+  void closeUnison(bool apply);
+  void saveUnisonPreset();
   void drawSoundHeader(Rect header);
+  bool padChromatic(int pad = -1) const;
+  bool canTogglePadChromatic(int pad) const;
+  void togglePadChromatic();
   void quickFxButton(Rect r, int target);
   void drawQuickFxPanel(Rect r);
   int quickFx = 0, quickFxScroll = 0;
@@ -410,6 +446,8 @@ struct App {
   int percPage = 0, percSource = -1, percPartial = 0;
   int percPartialLane = 1, percPaintX = -1, percPaintY = 0;
   int percFaceScrollX = 0, percFaceScrollY = 0, percDetail = -1;
+  bool percPitchSnap[Plugin::kEngines][Engine::kPads] = {};
+  int percVizParam = PS_SHAPE, percVizEngine = -1, percVizPad = -1;
   struct PercGraphDrag {
     u32 id = 0;
     int x = 0, y = 0;
@@ -478,6 +516,7 @@ struct App {
   Pattern moveSnap;
   int moveRow0 = 0, moveStep0 = 0, moveDRow = 0;
   bool boxAdd = false;      // 9.24: CTRL + SHIFT box adds to the selection
+  bool patternSelectMode = false, patternBoxClearOnClick = false;
   // 9.24: the paint stroke (then up / down for velocity, ALT fades, right-clicks cycle the Insert patterns),
   // long events, the step clipboard, the event and graph menus
   int addButton = 0, delButton = 1;
@@ -492,6 +531,7 @@ struct App {
   u8 paintOrig[Pattern::kMaxSteps] = {}, paintNew[Pattern::kMaxSteps] = {};
   int selAxis = 0;          // dragging the selection: 0 not yet, 1 its values, 2 a move
   int longRow = 0, longStep = 0;
+  double resizeEnd = 0, resizePress = 0; // original event end and pointer position in steps
   int tlStart = 0; double tlPress = 0;   // 9.77: a track length drag: the length and the step under the mouse at the press
   double gridWheelT = -1;               // 9.77: when the wheel last scrolled the grid (a scroll carries on over a knob)
   int menuPad = 0, menuStep = 0, menuLane = 0;
@@ -516,10 +556,29 @@ struct App {
   } variations[Plugin::kEngines][Sequencer::kPatterns];
   bool keepBeats = false, allowRepeats = false;
   u32 shuffleSeed = 0;
-  void shufflePattern(bool original);
+  bool shufflePattern(bool original);
+  void mutesToPattern(bool inverse = false);
+  void copyAndRevert();
+  void openPatternTool(int tool);
+  void drawPatternTool();
+  int linkSourceEngine = 0, linkSourcePattern = 0, linkDestEngine = 1, linkDestPattern = 0;
+  void openPatternLink(int pattern);
+  void drawPatternLink();
+  void drawLinkedPattern();
+  void patternLinkAction(int action, int pattern);
+  void updateCirclePreview();
+  int toolEngine = 0, toolPad = 0, toolSlotA = 0, toolSlotB = 1, toolMode = 0, toolThreshold = 64;
+  int circleFills = 4, circleDistribution = 0, circleRotate = 0, circleSeed = 1;
+  int circleEngine = -1, circlePattern = -1, circlePad = 0;
+  bool circleLive = true, circleManual = false, circlePainting = false;
+  int circleLast = -1;
+  bool circlePaintValue = true;
+  u8 circleSteps[Pattern::kMaxSteps] = {};
+  void copyTrackToEngine(int engine, int pad);
+
   void eventMenu(int pad, int step, int x, int y, bool fromName = false);
   void eventMenuResult();
-  enum StepAction { CutSteps = 1, CopySteps, PasteSteps, DuplicateSteps, SelectSteps = 18, DeselectSteps };
+  enum StepAction { CutSteps = 1, CopySteps, PasteSteps, DuplicateSteps, SelectSteps = 18, DeselectSteps, InvertSteps };
   void editSteps(int act, int pad, int step);
   int hoverPad = -1, hoverStep = 0;
   bool patternShortcut(int ch, bool shift, bool repeat);
@@ -815,7 +874,7 @@ struct App {
   bool extPlayKey = false;       // Space with extended keyboard controls: the Play button
   double allUpSince = 0;              // 9.42: since when no mouse button is down (a lost release must not leave a drag)
   // 9.27: modal panels (Tools menu): Preferences, Find missing files, Export as audio
-  enum { PANEL_NONE, PANEL_PREFS, PANEL_MISSING, PANEL_EXPORT, PANEL_ABOUT, PANEL_MELODIC_SPREAD };   // (9.87: Help > About)
+  enum { PANEL_NONE, PANEL_PREFS, PANEL_MISSING, PANEL_EXPORT, PANEL_ABOUT, PANEL_MELODIC_SPREAD, PANEL_UNISON, PANEL_SPLIT, PANEL_COPY_TRACK, PANEL_CIRCLE, PANEL_LINK };   // (9.87: Help > About)
   int panel = PANEL_NONE;
   // 9.87 (as designed): Preferences: Cancel puts back what the panel had when it opened; UI scaling asks to keep it
   struct PrefsKeep {
@@ -1141,6 +1200,16 @@ struct App {
     ~ShiftY() { a.cv.ty -= dy; a.in.my += dy; a.ui.oy -= dy; }
   };
   void drawPatternToolbar();
+  void drawPatternEditButtons(int x, int y);
+  void drawPatternSelectButton(Rect r);
+  void patternEditAction(int action);
+  void copyPatternNext();
+  int patternEditPad = -1, patternEditStep = 0, patternEditTick = 0;
+  // Editor-only paste positions, shared by the three views of each pattern.
+  int pasteLocators[Plugin::kEngines][Sequencer::kPatterns] = {};
+  int patternPasteTick() const;
+  void setPatternPasteTick(int tick);
+  void drawPasteLocator(int x, int y, int h);
   void drawPatKeys(int x0, int y0);
   void drawGrid();
   int melodyView = 0, melodyOctave = 65, melodySnap = 4, melodyPage = 0, melodyZoom = 1;
@@ -1167,6 +1236,10 @@ struct App {
   MelodyEvent melodyClipboard[kMelodyEvents] = {};
   int melodyClipboardCount = 0;
   int melodyClipboardView = 0;
+  MelodyRhythm melodyClipboardChordRhythm = {};
+  int melodyClipboardKey = 0, melodyClipboardScale = 0;
+  int melodyClipboardEngine = -1, melodyClipboardPattern = -1;
+  void captureChordClipboardContext(const Melody& lane);
   bool melodyArpPanel = false, melodyVoicingPanel = false, transportWasRunning = false;
   int arpAnchorX = 0;
   int arpPage = 0;

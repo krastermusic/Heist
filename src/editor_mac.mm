@@ -121,6 +121,7 @@ struct MacEditor : Editor {
     int c = app->cursor;
     if (c == CURSOR_NONE && !app->in.down[0]) return NSCursor.arrowCursor;
     if (c == CURSOR_IBEAM) return NSCursor.IBeamCursor;
+    if (c == CURSOR_CROSS) return NSCursor.crosshairCursor;
     if (c == CURSOR_NS) return NSCursor.resizeUpDownCursor;
     if (c == CURSOR_WE) return NSCursor.resizeLeftRightCursor;
     int index = CursorArtIndex(c);

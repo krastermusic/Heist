@@ -536,8 +536,13 @@ void ListPlaces(Vec<DirEntry>& out, const Vec<Str>& favs) {
     }
   }
   DirEntry& r = out.add();
+#ifdef __APPLE__
+  r.name = "Volumes";
+  r.path = "/Volumes";
+#else
   r.name = "Computer  /";
   r.path = "/";
+#endif
   r.dir = true;
   r.icon = 1;
 }
@@ -594,6 +599,7 @@ void Settings::load() {
   }
   buf.push(0);
   favourites.clear();
+  navPlaces.clear();
   favSounds.clear();
   recent.clear();
   swingTpls.clear();
@@ -606,6 +612,7 @@ void Settings::load() {
     Str l;
     l.set(line, len);
     if (!strncmp(l.c(), "fav ", 4)) favourites.push(Str(l.c() + 4));
+    else if (!strncmp(l.c(), "navplace ", 9)) navPlaces.push(Str(l.c() + 9));
     else if (!strncmp(l.c(), "favsound ", 9)) favSounds.push(Str(l.c() + 9));
     else if (!strncmp(l.c(), "recent ", 7)) { if (recent.n < kRecent && RecentPreset(l.c() + 7)) recent.push(Str(l.c() + 7)); }
     else if (!strncmp(l.c(), "last ", 5)) lastFolder = l.c() + 5;
@@ -770,6 +777,7 @@ void Settings::save() {
   if (p.empty()) return;
   Str s("# Heist settings\n");
   for (int i = 0; i < favourites.n; i++) s += Str::fmt("fav %s\n", favourites[i].c()).c();
+  for (int i = 0; i < navPlaces.n; i++) s += Str::fmt("navplace %s\n", navPlaces[i].c()).c();
   for (int i = 0; i < favSounds.n; i++) s += Str::fmt("favsound %s\n", favSounds[i].c()).c();
   if (!lastFolder.empty()) s += Str::fmt("last %s\n", lastFolder.c()).c();
   for (int i = 0; i < tremorFolders.n; ++i) s += Str::fmt("tremorroot %d %s\n", i < tremorTrees.n ? int(tremorTrees[i]) : 1, tremorFolders[i].c()).c();

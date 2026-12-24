@@ -146,10 +146,22 @@ void App::drawVoicingPanel() {
   if (v.inversion != before.inversion || v.spread != before.spread || v.bass != before.bass ||
       v.voices != before.voices || v.lead != before.lead) {
     auto& lane = p->S().pats[p->S().current].melody;
+    // The popup edits voicing independently of chord identity. Each selected
+    // chord may have a different quality, custom intervals or scale degree.
+    auto applyVoicing = [&](MelodyVoicing& target) {
+      if (v.inversion != before.inversion) target.inversion = v.inversion;
+      if (v.spread != before.spread) target.spread = v.spread;
+      if (v.bass != before.bass) target.bass = v.bass;
+      if (v.voices != before.voices) target.voices = v.voices;
+      if (v.lead != before.lead) target.lead = v.lead;
+    };
     for (int i = 0; i < lane.count; ++i)
-      if (lane.events[i].tones && !lane.events[i].locked && melodySelectedId(lane.events[i].id))
-        VoiceMelodyChord(lane, lane.events[i], v);
-    lane.chordKeyVoicing = v;
+      if (lane.events[i].tones && !lane.events[i].locked && melodySelectedId(lane.events[i].id)) {
+        auto chordVoicing = ReadMelodyVoicing(lane.events[i]);
+        applyVoicing(chordVoicing);
+        VoiceMelodyChord(lane, lane.events[i], chordVoicing);
+      }
+    applyVoicing(lane.chordKeyVoicing);
     p->publishMelodies();
   }
 }

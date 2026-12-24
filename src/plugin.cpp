@@ -9,6 +9,11 @@
 #include <windows.h>
 #endif
 
+static const Pattern& PlaybackPattern(const Plugin& p, int engine, int pattern) {
+  const int id = p.resolvePattern(engine, pattern);
+  return p.seqs[id / Sequencer::kPatterns].pats[id % Sequencer::kPatterns];
+}
+
 static VstIntPtr VSTCALLBACK_dispatch(AEffect* e, VstInt32 op, VstInt32 idx, VstIntPtr val, void* ptr, float opt) {
   Plugin* p = (Plugin*)e->object;
   return p ? p->dispatch(op, idx, val, ptr, opt) : 0;
@@ -785,7 +790,7 @@ Str Plugin::save() {
       const Pattern& P = seq.pats[i];
       bool anyTl = false;
       for (int r = 0; r < Pattern::kRows; r++) anyTl |= P.trackLen[r] != 0;
-      bool plain = P.length == 16 && P.res == RES_16 && !P.gated && !P.restart && !P.remix && !P.muteLo && !P.muteHi &&
+      bool plain = !AtomicLoad(&P.link) && P.length == 16 && P.res == RES_16 && !P.gated && !P.restart && !P.remix && !P.muteLo && !P.muteHi &&
                    !P.soloLo && !P.soloHi && !P.name[0] && !P.locked && !P.lockLo && !P.lockHi && !anyTl;
       const Melody& ml = P.melody;
       const auto& keys = ml.chordKeyVoicing;
@@ -795,13 +800,14 @@ Str Plugin::save() {
                            ml.rhythm[0].steps || ml.rhythm[1].steps ||
                            ml.mono || ml.glideMs || ml.seed || ml.nextId || ml.generationSaved || ml.chordIdeas.initialized || ml.rangeCount || chordSettings;
       if (plain && P.empty() && !melodic) continue;
-      s += Str::fmt("pat %d len=%d res=%d gated=%d restart=%d remix=%d mute=%u,%u solo=%u,%u lock=%d tlock=%u,%u\n", i, P.length, P.res,
+      s += Str::fmt("pat %d len=%d res=%d gated=%d restart=%d remix=%d mute=%u,%u solo=%u,%u lock=%d tlock=%u,%u link=%d\n", i, P.length, P.res,
                     P.gated ? 1 : 0, P.restart ? 1 : 0, P.remix ? 1 : 0, P.muteLo, P.muteHi, P.soloLo, P.soloHi, P.locked ? 1 : 0,
-                    P.lockLo, P.lockHi).c();
+                    P.lockLo, P.lockHi, AtomicLoad(&P.link)).c();
       if (P.name[0]) s += Str::fmt("pname %d %s\n", i, P.name).c();
       if (melodic)
         s += Str::fmt("melody %d 1 %d %d %d %d %d %d %d %d %u %u\n", i, ml.source, ml.root, ml.key, ml.scale,
                       ml.fold, ml.scaleLock, ml.mono, ml.glideMs, ml.seed, ml.nextId).c();
+      if (ml.renderedPlayback) s += Str::fmt("mrender %d %d\n", i, ml.renderedPlayback).c();
       if (chordSettings) {
         s += Str::fmt("mchord %d %d %d %d %d %d %d %d %d %d", i, ml.chordKeys, keys.scaleDegrees, keys.quality,
                       keys.inversion, keys.spread, keys.voices, keys.dynamics, keys.bass, keys.customCount).c();
@@ -2068,6 +2074,10 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
         int k = Clamp(atoi(t + 5), 0, kTempoMods - 1);
         if (seq.tmLegacy && i == seq.current) { seq.tmNum = kN[k]; seq.tmDen = kD[k]; }
       }
+      if ((t = strstr(c, "link="))) {
+        int link = atoi(t + 5);
+        AtomicStore(&P.link, link > 0 && link <= kEngines * Sequencer::kPatterns ? link : 0);
+      }
       if ((t = strstr(c, "lock="))) P.locked = atoi(t + 5) != 0;
       if ((t = strstr(c, "tlock="))) sscanf(t + 6, "%u,%u", &P.lockLo, &P.lockHi);
       if ((t = strstr(c, "mute="))) sscanf(t + 5, "%u,%u", &P.muteLo, &P.muteHi);
@@ -2839,7 +2849,7 @@ void Plugin::midiCCMap(int e, int pat, int* ccOf) {
 
 void Plugin::patternToMidi(int e, int pat, Vec<u8>& out) {
   e = Clamp(e, 0, kEngines - 1);
-  const Pattern& P = seqs[e].pats[Clamp(pat, 0, Sequencer::kPatterns - 1)];
+  const Pattern& P = PlaybackPattern(*this, e, pat);
   const int ppq = P.melody.count ? kMelodyPPQ : 96;
   double sb = StepBeats(P.res) / seqs[e].tmRatio();
   struct N { int tick, on, note, vel; };   // on: 0 note-off, 1 note-on, 2 CC (note = the controller)
@@ -3394,6 +3404,26 @@ void Plugin::publishMelodies() {
   AtomicStore(&melodyExchange, 0);
 }
 
+// A single bounded snapshot, copied without waiting on the audio thread.
+void Plugin::publishStepPreview(int engine, int pattern, int pad, const u8* velocity) {
+  int available;
+  do { available = 0; } while (!__atomic_compare_exchange_n(&stepPreviewExchange, &available, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED));
+  stepPreviewStaged.engine = engine;
+  stepPreviewStaged.pattern = pattern;
+  stepPreviewStaged.pad = pad;
+  if (velocity) memcpy(stepPreviewStaged.velocity, velocity, sizeof stepPreviewStaged.velocity);
+  AtomicStore(&stepPreviewPending, 1);
+  AtomicStore(&stepPreviewExchange, 0);
+}
+void Plugin::receiveStepPreview() {
+  if (!AtomicLoad(&stepPreviewPending)) return;
+  int available = 0;
+  if (!__atomic_compare_exchange_n(&stepPreviewExchange, &available, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+  stepPreviewAudio = stepPreviewStaged;
+  AtomicStore(&stepPreviewPending, 0);
+  AtomicStore(&stepPreviewExchange, 0);
+}
+
 void Plugin::receiveMelodies() {
   if (!AtomicLoad(&melodyPublished)) return;
   int available = 0;
@@ -3543,6 +3573,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
   captureReady = running && recOn && (!hostPlay || beat0 >= hostRecordReady - 1e-8);
   wasRecording = recOn;
   receiveMelodies();
+  receiveStepPreview();
   auto noteOffset = [&](const OutNote& note) {
     if (!note.melodic) return note.left;
     return (int)lround(Clamp((note.endBeat - beat0) * spb, -2147483000.0, 2147483000.0));
@@ -3803,11 +3834,16 @@ void Plugin::processBlock(float** in, float** out, int n) {
         Swap(acts[j], acts[j - 1]);
     auto collectSegment = [&](int from, int to) {
       if (!running || to <= from) return;
+      const int destPat = Clamp(q.current, 0, Sequencer::kPatterns - 1);
+      const int resolved = resolvePattern(e, destPat);
+      const int srcEngine = resolved / Sequencer::kPatterns, srcPat = resolved % Sequencer::kPatterns;
+      const Pattern& play = seqs[srcEngine].pats[srcPat];
+      const Pattern* linked = resolved != e * Sequencer::kPatterns + destPat ? &play : nullptr;
       const Melody* pitched = nullptr;
       if (hasMelodyAudio || melodyPlayPattern[e] >= 0) {
-        const int pat = Clamp(q.current, 0, Sequencer::kPatterns - 1);
-        const auto& lane = melodyAudio[e][pat];
-        const Pattern& pattern = q.pats[pat];
+        const int pat = destPat;
+        const auto& lane = melodyAudio[srcEngine][srcPat];
+        const Pattern& pattern = play;
         const int source = Clamp(lane.source, 0, Pattern::kRows - 1);
         const int active = lane.count && !pattern.muted(source) && (!pattern.anySolo() || pattern.soloed(source)) &&
                            q.held && q.power && q.active ? pat : -1;
@@ -3824,9 +3860,11 @@ void Plugin::processBlock(float** in, float** out, int n) {
       }
       const double beat = beat0 + from / spb;
       // Preserve step hits first if dense chords fill the fixed event buffer.
-      nh += q.collect(beat, to - from, spb, from, hits_ + nh, kMaxHits - nh);
+      const bool stepAudition = stepPreviewAudio.engine == e && stepPreviewAudio.pattern == q.current;
+      nh += q.collect(beat, to - from, spb, from, hits_ + nh, kMaxHits - nh,
+                      stepAudition ? stepPreviewAudio.pad : -1, stepAudition ? stepPreviewAudio.velocity : nullptr, linked);
       if (pitched) nh += q.collectMelody(*pitched, beat, to - from, spb, from, hits_ + nh, kMaxHits - nh,
-                                        AtomicLoad(&q.editorView), false, from == 0 && (arpPowerChanged[e] || !lastRunning));
+                                        AtomicLoad(&seqs[srcEngine].editorView), false, from == 0 && (arpPowerChanged[e] || !lastRunning), linked);
     };
     const bool sortMelody = hasMelodyAudio || melodyPlayPattern[e] >= 0;
     int segStart = 0;
@@ -3835,14 +3873,14 @@ void Plugin::processBlock(float** in, float** out, int n) {
     for (int i = 0; i < na; i++) {
       Act& a2 = acts[i];
       int at = Clamp(a2.at, 0, n);
-      if (a2.kind == 1 && !(a2.v == q.current && q.pats[a2.v].gated)) continue;
+      if (a2.kind == 1 && !(a2.v == q.current && PlaybackPattern(*this, e, a2.v).gated)) continue;
       if (at > segStart) collectSegment(segStart, at);
       if (a2.kind == 0) {
         if (songRec) recLive[e] = true;   // recording the song: this lane now plays what is performed
         if (!song.on || !running || recLive[e]) {
           q.current = a2.v;
           q.held = true;
-          if (q.pats[a2.v].restart) q.origin = beat0 + at / spb;   // Restart: the pattern starts from its beginning now
+          if (PlaybackPattern(*this, e, a2.v).restart) q.origin = beat0 + at / spb;   // Restart: the pattern starts from its beginning now
           else q.origin = 0;   // 9.31: otherwise in phase with the playing position (the bar grid)
           if (running) pushTrig(TRIG_SWITCH, e, beat0 + at / spb, songRec);
         }
@@ -3860,8 +3898,8 @@ void Plugin::processBlock(float** in, float** out, int n) {
         const Scene& sc = scenes[a2.v];
         q.current = Clamp((int)sc.pat[e], 0, Sequencer::kPatterns - 1);
         q.power = sc.power[e] != 0;
-        q.held = !q.pats[q.current].gated || sceneKey == a2.v;
-        q.origin = q.pats[q.current].restart ? a2.beat : 0;   // in phase with the bar grid unless Restart
+        q.held = !PlaybackPattern(*this, e, q.current).gated || sceneKey == a2.v;
+        q.origin = PlaybackPattern(*this, e, q.current).restart ? a2.beat : 0;   // in phase with the bar grid unless Restart
         if (songRec) recLive[e] = true;
         // 10.19: due at the loop's end (Next Bar), it plays from the loop's start once play wraps there (the next block):
         //   the song records it there
@@ -3873,7 +3911,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
         if (song.on && loopSong && internal && !hostPlay && lb > la && beat0 < lb - eps && beat1 >= lb - eps && tb >= lb - eps) {
           const double wb = tb - lb > eps ? la + fmod(tb - lb, lb - la) : la;
           // (the rest of this block still plays before the wrap: the Restart origin moves once the block is done)
-          if (q.pats[q.current].restart) { originAfter = wb; originAfterSet = true; }
+          if (PlaybackPattern(*this, e, q.current).restart) { originAfter = wb; originAfterSet = true; }
           if (songRec) { tb = wb; wrapped = true; if (originAfterSet) q.origin = wb; }   // (Retro keeps the beat it landed on)
         }
         pushTrig(TRIG_SWITCH, e, tb, songRec, wrapped);
@@ -4136,7 +4174,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
           else if (sh.rep) engs[e].triggerPad(sh.pad, sh.vel / 127.f, sh.gate, nullptr, KEY_REPEAT);   // (recorded)
           else engs[e].triggerPad(sh.pad, sh.vel / 127.f, sh.gate, &sh.mods);
           if (midiOutCC && sh.step >= 0 && sh.pat >= 0) {   // 9.22: Send CC: the graphs given a MIDI CC go out with each hit
-            const Pattern& P = seqs[e].pats[sh.pat];
+            const Pattern& P = PlaybackPattern(*this, e, sh.pat);
             for (int l = LANE_PAN; l < LANE_COUNT; l++)
               if (laneCC[e][l] >= 0) midiOut(sh.offset, 0xB0 | e, laneCC[e][l], LaneToCC(l, P.get(l, sh.pad, sh.step)));
           }
@@ -4568,7 +4606,7 @@ void Plugin::offlineEnd(const OfflineKeep& k) {
     // 10.75: as after a stop - no pattern key held (the host's note-off for it, while exporting, never came: a Gated
     // pattern would play on with no key down)
     gateKey[e] = false;
-    if (q.current >= 0 && q.current < Sequencer::kPatterns && q.pats[q.current].gated) q.held = false;
+    if (q.current >= 0 && q.current < Sequencer::kPatterns && PlaybackPattern(*this, e, q.current).gated) q.held = false;
     q.playSalt = k.salt[e];
     q.rng = k.dice[e];
     engs[e].percussionClock = k.percClock[e];
@@ -4618,7 +4656,7 @@ bool Plugin::renderOffline(const RenderReq& rq, RenderOut& ro) {
       const Sequencer& q = seqs[e];
       if (!q.power && rq.source == 0) continue;
       int pat = rq.source == 1 && rq.pattern >= 0 ? rq.pattern : q.current;
-      const Pattern& P = q.pats[Clamp(pat, 0, Sequencer::kPatterns - 1)];
+      const Pattern& P = PlaybackPattern(*this, e, pat);
       // 10.35: tracks with their own length run until they all meet again, at most 16 bars - as the MIDI export
       long L = Clamp(P.length, 1, Pattern::kMaxSteps), total = L;
       for (int r = 0; r < Pattern::kRows; r++)
@@ -5801,8 +5839,8 @@ void Plugin::applyScene(int i, double beat) {
     Sequencer& q = seqs[e];
     q.current = Clamp((int)scenes[i].pat[e], 0, Sequencer::kPatterns - 1);
     q.power = scenes[i].power[e] != 0;
-    q.held = !q.pats[q.current].gated || sceneKey == i;
-    q.origin = q.pats[q.current].restart ? beat : 0;
+    q.held = !PlaybackPattern(*this, e, q.current).gated || sceneKey == i;
+    q.origin = PlaybackPattern(*this, e, q.current).restart ? beat : 0;
   }
   sceneSel = i;
 }
@@ -5820,7 +5858,8 @@ void Plugin::pushTrig(int kind, int e, double beat, bool rec, bool wrapped) {
   if (e >= 0 && e < kEngines) {
     Sequencer& q = seqs[e];
     int pat = Clamp(q.current, 0, Sequencer::kPatterns - 1);
-    double pl = q.patternBeats(pat);
+    const Pattern& play = PlaybackPattern(*this, e, pat);
+    double pl = Clamp(play.length, 1, Pattern::kMaxSteps) * StepBeats(play.res) / q.tmRatio();
     t.pattern = (signed char)pat;
     t.power = q.power && q.held && !q.pats[pat].empty() ? 1 : 0;   // (9.31: a released Gated pattern isn't playing)
     t.phase = pl > 0 ? fmod(beat - q.origin, pl) : 0;
@@ -5837,7 +5876,7 @@ void Plugin::releaseScene(int i, double beat, bool rec) {
   if (i < 0 || i >= kScenes || !scenes[i].used) return;
   for (int e = 0; e < kEngines; e++) {
     Sequencer& q = seqs[e];
-    if (q.current == scenes[i].pat[e] && q.pats[q.current].gated && q.held) {
+    if (q.current == scenes[i].pat[e] && PlaybackPattern(*this, e, q.current).gated && q.held) {
       q.held = false;
       if (beat >= 0 && (!song.on || recLive[e])) pushTrig(TRIG_SWITCH, e, beat, rec);   // 9.31: recorded / Retro parts end here
     }

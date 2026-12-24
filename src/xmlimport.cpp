@@ -1216,8 +1216,17 @@ bool ReadTremorSounds(const char* xml, TremorSounds& out, float decayScale) {
           char base[64]; int src;
           const char* key = effect.k[k].c();
           if (!strchr(key, '_')) continue;
-          if (!SplitMod(key, base, sizeof base, &src) ||
-              src < MS_MODWHEEL || src > MS_TRANSPORT) {
+          // Tremor C1-C4 belong to the imported voice, not Heist's global macros.
+          int asMacro = 0;
+          const char* suffix = strrchr(key, '_');
+          if (suffix && suffix[1] == 'C' && suffix[2] >= '1' && suffix[2] <= '4' && !suffix[3]) {
+            asMacro = suffix[2] - '0';
+            const int len = Min((int)(suffix - key), (int)sizeof(base) - 1);
+            memcpy(base, key, len); base[len] = 0;
+            src = MS_MACRO1 + asMacro - 1;
+          }
+          if (!asMacro && (!SplitMod(key, base, sizeof base, &src) ||
+              src < MS_MODWHEEL || src > MS_TRANSPORT)) {
             if (effect.f(key, 0) != 0 && (!strncmp(key, "Parameter", 9) || !strncmp(key, "Mix0_", 5))) ++out.skippedFx;
             continue;
           }
@@ -1228,7 +1237,7 @@ bool ReadTremorSounds(const char* xml, TremorSounds& out, float decayScale) {
           if (param < 0 || (param >= def.nParams && param != FXI_MIX && param != FXI_LEVEL) ||
               fx.nRoutes >= 32) { ++out.skippedFx; continue; }
           const float depth = Clamp(effect.f(effect.k[k].c(), 0), -1.f, 1.f);
-          if (depth) fx.routes[fx.nRoutes++] = {src, param, depth};
+          if (depth) fx.routes[fx.nRoutes++] = {src, param, depth, asMacro};
         }
         v.nFx = Max(v.nFx, slot + 1);
       }
