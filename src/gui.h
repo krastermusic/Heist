@@ -2,7 +2,7 @@
 #pragma once
 #include "base.h"
 #include "fontdata.h"
-static inline const FontInfo& Fnt(int f) { return kFonts[f]; }
+const FontInfo& Fnt(int f);
 // 10.62 (Windows, editor_win.cpp): the faces drawn with the system's Tahoma (Direct2D / DirectWrite, grey edges), for one
 // UI size: px sizes, bold or not, the bundled ascent (glyphs are placed on its baseline) for each face; nGlyphs code points.
 // Fills out[nFaces][nGlyphs] and a glyph sheet (8-bit coverage, width *sheetW); false: keep the bundled faces.
@@ -66,7 +66,7 @@ enum { CURSOR_ARROW = 0, CURSOR_WE, CURSOR_NS, CURSOR_IBEAM, CURSOR_NWSE, CURSOR
                           //   arrows and a dot between them: dragging sets the control's value
        CURSOR_MODDEPTH,   //   over its outer ring (a slider's right-hand side) - the same without the dot: the depth
        CURSOR_GRIDPEN,    // 9.88 (as designed): over the pattern grid's tracks - a pencil with a small plus
-       CURSOR_COUNT };
+       CURSOR_CROSS, CURSOR_COUNT };
 // 9.40: drawn pointers - up to 24 x 24 pictures ('#' black, 'o' white, ' ' clear; rows end early or with nullptr) and the
 // hot spot: the Song page's pencil and eraser, 9.83: the two modulation pointers
 struct CursorArt { const char* rows[24]; int hx, hy; };
@@ -131,6 +131,10 @@ struct Canvas {
     d = (r << 16) | (g << 8) | b;
   }
   void fill(Rect r, u32 c);
+  void studioKey(Rect r, u32 c, bool pressed = false, bool rubber = false);
+  void studioDial(Rect r, float value, u32 marker);
+  void metal(Rect r, u32 c);  // HiFi brushed aluminium surface, plain fill in other skins
+  void sprite(Rect r, const u32* premultipliedArgb, int imageW, int imageH); // embedded RGBA artwork, premultiplied
   void hline(int x0, int x1, int y, u32 c) { fill(Rect(x0, y, x1 - x0, 1), c); }
   void vline(int x, int y0, int y1, u32 c) { fill(Rect(x, y0, 1, y1 - y0), c); }
   void frame(Rect r, u32 c);   // 1 px outline
@@ -154,8 +158,8 @@ struct Canvas {
   void arc(float cx, float cy, float r, float t, float a0, float a1, u32 c);   // angles in radians, clockwise from 12 o'clock
   void tri(float x0, float y0, float x1, float y1, float x2, float y2, u32 c);
   // text: y is the top of the line box (font ascent below it)
-  float text(int font, float x, int y, const char* s, u32 c);
-  float textWidth(int font, const char* s);
+  float text(int font, float x, int y, const char* s, u32 c, float slant = 0.f, float tracking = 0.f);
+  float textWidth(int font, const char* s, float tracking = 0.f);
   void textBox(int font, Rect r, const char* s, u32 c, int align = ALIGN_LEFT);   // vertically centred, ellipsised
   static int lineHeight(int font) { return Fnt(font).asc + Fnt(font).desc; }
 };
@@ -163,7 +167,7 @@ struct Canvas {
 // keys passed to the GUI
 enum { KEY_UP = 1, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_ESC, KEY_BACKSPACE, KEY_DELETE, KEY_TAB, KEY_HOME, KEY_END,
        KEY_PGUP, KEY_PGDN, KEY_SPACE, KEY_SELALL, KEY_COPY, KEY_CUT, KEY_PASTE,   // the last four: Ctrl+A / C / X / V
-       KEY_F11 };
+       KEY_F11, KEY_DUPLICATE };
 
 struct Input {
   int mx = -10000, my = -10000;               // logical pixels
@@ -178,6 +182,9 @@ struct Input {
   enum { AxisAuto, AxisPan, AxisZoom } slicerAxis = AxisAuto;  // fixed during a continuous macOS scroll gesture
   float waveWheelScale = 1.f;                 // attenuate precise scrolling and suppress zoom inertia
   float hwheel = 0;                           // 9.50: sideways notches (a touchpad swipe, a tilt wheel), + = right
+  bool reverseScroll = false;
+  float scrollY() const { return reverseScroll ? -wheel : wheel; }
+  float scrollX() const { return reverseScroll ? -hwheel : hwheel; }
   bool shift = false, ctrl = false, alt = false;
   int keys[32];
   int nkeys = 0;
@@ -249,15 +256,18 @@ struct Theme {
                                //  dragged handle too) - 0 = accentDim; Midnight
   int decor;         // 9.91: DECOR_* - the playful skins' own extra drawing (studs, outlines ...); 0 in every other skin
   int decorDark;     // 10.21: the dark one of a playful skin's pair (Bricks Dark, 10.22: Arcade Dark)
+  bool flatControls;
+  bool hertz, studio, spectrum, synthwave, hifi;
+  u32 selectionInk, playheadInk, tertiaryInk;  // optional display accents for Synthwave
   int readGuard;     // 10.23: text too close to what is behind it is drawn readable (Bricks, Arcade - Canvas::text)
   u32 inkDark, inkLight;   // 10.23: the skin's own dark and light ink (the guard's, and InkOn's)
 };
 // the skins: HEIST, HEIST Dark (the default), Bricks (10.25: the only Bricks), Arcade (10.24: the night cabinet, once Arcade Dark), Heat, Midnight (10.41 as Blue Matrix, renamed in 10.43)
-enum { THEME_HEIST, THEME_HEIST_DARK, THEME_BRICKS, THEME_ARCADE, THEME_HEAT, THEME_BLUE_MATRIX, THEME_COUNT };   // 9.91: Bricks, Arcade; 9.92: the six soft / machine skins removed; 9.95: Heat; 10.24: one Arcade - the night cabinet; 10.25: one Bricks (the skins are saved by name); 10.41: Blue Matrix back
+#include "skins.h"
 enum { DECOR_NONE, DECOR_BRICKS, DECOR_ARCADE, DECOR_HEAT };   // 9.91 (9.95: Heat): a skin's own extra drawing (Theme::decor)
 u32 RowColor(int pad);   // the pad's own colour (rowTint themes) or the accent
 extern Theme Col;
-extern const char* const kThemeNames[THEME_COUNT];
+
 void SetTheme(int i);
 
 // FNV-1a of a name (+ an index). constexpr: ids at file scope are constants (the Windows DLL runs no static initializers)
@@ -438,7 +448,8 @@ struct Ui {
 
 // small vector icons
 enum { ICON_UP, ICON_FOLDER, ICON_WAVE, ICON_STAR, ICON_STAR_ON, ICON_PLAY, ICON_SPEAKER, ICON_PLACES, ICON_DRIVE, ICON_HOME,
-       ICON_REVERSE, ICON_LEARN, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_STOP, ICON_MORE, ICON_TRI_UP, ICON_TRI_DOWN, ICON_REFRESH, ICON_GEAR, ICON_POWER, ICON_CHEVRON_LEFT };
+       ICON_REVERSE, ICON_LEARN, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_STOP, ICON_MORE, ICON_TRI_UP, ICON_TRI_DOWN, ICON_REFRESH, ICON_GEAR, ICON_POWER, ICON_CHEVRON_LEFT,
+       ICON_CUT, ICON_COPY, ICON_PASTE, ICON_DELETE, ICON_MARQUEE, ICON_CROSSHAIR, ICON_IBEAM };
 void DrawIcon(Canvas* cv, int icon, float x, float y, float s, u32 c);   // s = box size
 
 // 9.91: a small round widget painted by a callback and kept as a picture (the decor skins' knobs): a frame only copies it.

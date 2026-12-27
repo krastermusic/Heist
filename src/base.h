@@ -152,6 +152,8 @@ u32 FreshSeed();
 // files
 bool ReadWholeFile(const char* path, Vec<u8>& out);
 bool WriteWholeFile(const char* path, const void* data, size_t n);
+enum class NewFileResult { Written, Exists, Failed };
+NewFileResult WriteNewFile(const char* path, const void* data, size_t n);
 bool ReadFileHead(const char* path, Vec<u8>& out, int maxBytes, long long* size);   // 9.28
 bool RemoveFile(const char* path);
 bool AppendToFile(const char* path, const char* text, long maxSize);   // starts the file over once it is bigger than maxSize

@@ -1,4 +1,6 @@
 #include "plugin.h"
+#include <initializer_list>
+#include <algorithm>
 #include "files.h"
 // in this file "eng" and "seq" are the engine / sequencer being saved, loaded or edited (setContext)
 #define eng (*ce)
@@ -6,6 +8,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+static const Pattern& PlaybackPattern(const Plugin& p, int engine, int pattern) {
+  const int id = p.resolvePattern(engine, pattern);
+  return p.seqs[id / Sequencer::kPatterns].pats[id % Sequencer::kPatterns];
+}
 
 static VstIntPtr VSTCALLBACK_dispatch(AEffect* e, VstInt32 op, VstInt32 idx, VstIntPtr val, void* ptr, float opt) {
   Plugin* p = (Plugin*)e->object;
@@ -15,31 +22,65 @@ static VstIntPtr VSTCALLBACK_dispatch(AEffect* e, VstInt32 op, VstInt32 idx, Vst
 static void VSTCALLBACK_process(AEffect* e, float** in, float** out, VstInt32 n) {
   ((Plugin*)e->object)->hostProcess(in, out, e->numOutputs, n);
 }
-void Plugin::hostProcess(float** in, float** out, int nOuts, int n) {
+void Plugin::beginAudioPause() {
+  stateWriter.lock();
+  if (__atomic_add_fetch(&loadPause, 1, __ATOMIC_SEQ_CST) == 1) {
+    __atomic_fetch_or(&renderGate, 2, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&renderGate, __ATOMIC_SEQ_CST) & 1) SleepMs(1);
+  }
+}
+void Plugin::endAudioPause() {
+  if (__atomic_sub_fetch(&loadPause, 1, __ATOMIC_SEQ_CST) == 0)
+    __atomic_fetch_and(&renderGate, ~2, __ATOMIC_SEQ_CST);
+  stateWriter.unlock();
+}
+bool Plugin::beginRender() {
+  int expected = 0;
+  if (!__atomic_compare_exchange_n(&renderGate, &expected, 1, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return false;
   AtomicStore(&inProcess, 1);
-  __atomic_thread_fence(__ATOMIC_SEQ_CST);   // (10.27: seen before offline is read - pairs with the export's fence)
-  if (AtomicLoad(&offline) || AtomicLoad(&loadPause)) {   // (10.45: a load going on too)
+  return true;
+}
+void Plugin::endRender() {
+  AtomicStore(&inProcess, 0);
+  __atomic_fetch_and(&renderGate, ~1, __ATOMIC_SEQ_CST);
+}
+void Plugin::hostProcess(float** in, float** out, int nOuts, int n, bool renderHeld) {
+  const bool acquired = renderHeld || beginRender();
+  if (!acquired || AtomicLoad(&offline)) {
     for (int k = 0; k < nOuts; k++) if (out[k]) memset(out[k], 0, sizeof(float) * Max(0, n));
-    if (!AtomicLoad(&offline)) pausedMidi();
-    AtomicStore(&inProcess, 0);
+    if (acquired && !renderHeld) endRender();
     return;
   }
-  if (AtomicLoad(&parked)) hostParam(-1, 0);   // 10.74: the moves that waited for the export
+  if (AtomicLoad(&parked)) hostParam(-1, 0);
   process(in, out, n);
-  AtomicStore(&inProcess, 0);
+  if (!renderHeld) endRender();
 }
 // 10.74: the host's parameter moves - while an export renders they wait (applying them then raced the render on the editor's
 // thread); the next block puts them in. id -1: only the waiting ones
+void Plugin::queueHostParam(int id, float v) {
+  if (id < 0 || id >= PARAM_TOTAL) return;
+  __atomic_store(&parkPar[id], &v, __ATOMIC_RELAXED);
+  AtomicStore(&parkOn[id], (u8)1);
+  AtomicStore(&parked, 1);
+}
+static float parkedValue(const float* ptr) {
+  float v; __atomic_load(ptr, &v, __ATOMIC_RELAXED); return v;
+}
 void Plugin::hostParam(int id, float v) {
   if (AtomicLoad(&offline)) {
-    if (id >= 0 && id < PARAM_TOTAL) { parkPar[id] = v; AtomicStore(&parkOn[id], (u8)1); AtomicStore(&parked, 1); }
+    queueHostParam(id, v);
     return;
   }
   if (__atomic_exchange_n(&parked, 0, __ATOMIC_ACQ_REL))
-    for (int i = 0; i < PARAM_TOTAL; i++) if (__atomic_exchange_n(&parkOn[i], (u8)0, __ATOMIC_ACQ_REL)) setParam(i, parkPar[i]);
+    for (int i = 0; i < PARAM_TOTAL; i++) if (__atomic_exchange_n(&parkOn[i], (u8)0, __ATOMIC_ACQ_REL)) setParam(i, parkedValue(&parkPar[i]));
   if (id >= 0) setParam(id, v);
 }
-static void VSTCALLBACK_setParam(AEffect* e, VstInt32 i, float v) { ((Plugin*)e->object)->hostParam(i, v); }
+static void VSTCALLBACK_setParam(AEffect* e, VstInt32 i, float v) {
+  auto* p = (Plugin*)e->object;
+  Plugin::RenderAccess access(p);
+  if (access.acquired) p->hostParam(i, v);
+  else p->queueHostParam(i, v);
+}
 static float VSTCALLBACK_getParam(AEffect* e, VstInt32 i) {
   Plugin* p = (Plugin*)e->object;
   if (i >= PARAM_HOST1 && i < PARAM_HOST1 + kHostParams) {   // 9.27: a bound host parameter reads its control (10.27: only the pool - Master and the macros read their own values, as setParam since 9.64)
@@ -65,12 +106,15 @@ Str FxPresetFolder(int type, bool create) {
 }
 // Save as default: read once per run (every instance shares them)
 void LoadFxUserDefaults() {
-  static bool done = false;
-  if (done) return;
-  done = true;
+  static int state = 0;
+  int expected = 0;
+  if (!__atomic_compare_exchange_n(&state, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    while (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != 2) SleepMs(1);
+    return;
+  }
   for (int t = 1; t < FX_TYPES; t++) {
     Str dir = FxPresetFolder(t, false);
-    if (dir.empty()) return;
+    if (dir.empty()) break;
     Vec<u8> b;
     if (!ReadWholeFile(JoinPath(dir.c(), ".default.phfx").c(), b)) continue;
     b.push(0);
@@ -80,12 +124,14 @@ void LoadFxUserDefaults() {
     if (!line || !FxApplyText(tmp, line + 1, FxFileVer((const char*)b.d, "HEIST FX 2"))) continue;   // ("HEIST FX 1": old units)
     FxUserDefault& u = gFxUserDef[t];
     u.trim = tmp.trim; u.mix = tmp.mix; u.level = tmp.level;
+    u.lofi = tmp.lofi.read();
     memcpy(u.p, tmp.p, sizeof u.p);
     u.set = true;
   }
+  __atomic_store_n(&state, 2, __ATOMIC_RELEASE);
 }
 
-void Plugin::init() {
+void Plugin::init(bool createEditor) {
   LoadFxUserDefaults();
   for (int e = 0; e < kEngines; e++) { engs[e].peers = engs; engs[e].myIndex = e; }   // 9.25: global choke groups
   for (int k = 0; k < kMaps; k++) mapSent[k] = -1;
@@ -134,7 +180,7 @@ void Plugin::init() {
     Vec<u8> buf;   // Tools > Save as default preset: every new instance starts from it (a host session then loads its own)
     if (!st.defaultPreset.empty() && ReadWholeFile(st.defaultPreset.c(), buf)) { buf.push(0); load((const char*)buf.d, LOAD_RESET); }
   }
-  editor = CreateEditor(this);
+  if (createEditor) editor = CreateEditor(this);
   ready = true;
 }
 
@@ -208,6 +254,8 @@ template <class F> void Plugin::forEachChain(F f) {
 // each chain's Mix glides, each mixer channel's gain / pan / send glides and its TransMod offsets (an export: two renders
 // of the same thing are the same sample for sample)
 void Plugin::freshRuns() {
+  bus->followPrevious = {};
+  bus->duckCapture = false;
   forEachChain([&](FxChain& c) {
     for (int k = 0; k < FxChain::kSlots; k++) {
       FxSlot& sl = c.s[k];
@@ -237,8 +285,10 @@ void Plugin::rebuildFx() {
       if (s.type == FX_NONE) continue;
       float keep[kFxParams];
       memcpy(keep, s.p, sizeof(keep));
+      const auto lofi = s.lofi.read();
       FxSetType(s, s.type, sr, engs[0].fxGy, AtomicLoad(&engs[0].epoch));
       memcpy(s.p, keep, sizeof(keep));
+      s.lofi.publish(lofi);
     }
   });
 }
@@ -259,6 +309,8 @@ static const ParamField kFields[] = {
     PF("cutoff2", 0, cutoff, 0, 1),   // (9.69: the measured 12-octave law; "cutoff" was the old one)
     PF("reso", 0, reso, 0, 1),               PF("pre", 0, preDelay, 0, 1),               PF("start", 0, start, 0, 1),
     PF("end", 0, end, 0, 1),                 PF("soff", 0, startOff, 0, 1),              PF("eoff", 0, endOff, 0, 1),
+    PF("slfade", 0, sliceFadeMs, 0, 20),
+    PF("slgroup", 1, sliceGroup, 0, 513),   PF("slmode", 1, sliceMode, 0, 2),
     PF("loops", 0, loopStart, 0, 1),         PF("loope", 0, loopEnd, 0, 1),              PF("xf", 0, xfade, 0, 1),
     PF("xc", 0, xcurve, -1, 1),              PF("lrel", 1, loopRel, 0, 1),               PF("lalt", 1, loopAlt, 0, 1),
     PF("ts", 1, ts, 0, 1),                   PF("tsa", 0, tsAmount, 0.01f, 8),               PF("tsf", 1, tsFast, 0, 1),
@@ -285,10 +337,26 @@ static const ParamField kFields[] = {
     // 9.25: loop markers, Length Bound envelope, vertical locks, layer lock, pad colour
     PF("lms", 0, lmS, -1, 1), PF("lme", 0, lmE, -1, 1), PF("lba", 0, lbA, 0, 0.5f), PF("lbh", 0, lbH, 0, 1), PF("lbr", 0, lbR, 0, 0.5f),
     PF("hauto", 1, holdAuto, 0, 1), PF("fhauto", 1, feHoldAuto, 0, 1), PF("vld", 1, vlockD, 0, 1), PF("vlh", 1, vlockH, 0, 1), PF("llock", 1, llock, 0, 1), PF("pcol", 1, pcol, 0, 127),
+    PF("smono", 1, sampleMono, 0, 1), PF("pinv", 1, padInvert, 0, 1),
 };
 #undef PFA
 #undef PF
 static const int kNumFields = (int)(sizeof(kFields) / sizeof(kFields[0]));
+
+bool PadFloatRange(size_t offset, float& lo, float& hi) {
+  // These legacy fields hold menu choices even though their storage is float.
+  if (offset >= offsetof(PadParams, pfxTarget) &&
+      offset < offsetof(PadParams, pfxTarget) + sizeof(PadParams::pfxTarget)) return false;
+  for (const auto& f : kFields) {
+    if (f.off != offset || f.kind != 0) continue;
+    lo = f.lo; hi = f.hi;
+    if (offset == offsetof(PadParams, level)) { lo = kDbOff; hi = 12; }
+    if (offset == offsetof(PadParams, padLevel)) lo = kDbOff;
+    return true;
+  }
+  return false;
+}
+
 
 static Str PadTokens(const PadParams& p) {
   Str s;
@@ -353,9 +421,204 @@ static bool ParseSlotLine(const char* q, bool old, int* k, ModSlot& ms, bool rat
   }
   return true;
 }
+// Keep the v1 parameter and source indices stable for pad, engine and project files.
+static void SavePercussion(Str& text, int pad, const PercPatch& patch) {
+  if (!patch.modified()) return;
+  const int mode = AtomicLoad(&patch.mode);
+  text += Str::fmt("psyn %d %d %d", pad, mode == PS_SILENT ? 2 : 1, mode).c();
+  for (int i = 0; i < PS_COUNT; ++i) {
+    const float v = patch.get(i);
+    if (v != kPercParams[i].initial || (i == PS_PAD_ADHSR && patch.get(PS_PAD_ENV) != 0)) text += Str::fmt(" %d:%.9g", i, v).c();
+  }
+  text += "\n";
+  for (int i = 0; i < PercPatch::kRoutes; ++i) {
+    int source, dst;
+    float depth;
+    if (patch.routeAt(i, source, dst, depth))
+      text += Str::fmt("psmod %d 1 %d %d %.9g\n", pad, source, dst, depth).c();
+  }
+  for (int i = 0; i < 4; ++i) {
+    const PercGraph graph = patch.getGraph(i);
+    if (graph.length) text += Str::fmt("psgraph %d %d %s\n", pad, i, PercGraphText(graph).c()).c();
+  }
+}
+
+void Plugin::selectEngine(int engine) {
+  if (engine < 0 || engine >= kEngines || engine == cur) return;
+  enginePadView[cur] = {bank, selPad};
+  cur = engine;
+  setContext(engine);
+  const auto& view = enginePadView[engine];
+  bank = view.bank;
+  selPad = view.pad;
+}
+
+void Plugin::setKeyboardPitch(int engine, int pitch) {
+  AudioPause pause(this);
+  engs[engine].releaseKeyboard();
+  keyboardArpRun[engine] = {};
+  AtomicStore(&seqs[engine].keyboardPitch, pitch);
+}
+
+void Plugin::setKeyboardArp(int engine, const KeyboardArp& settings) {
+  auto& arp = seqs[engine].keyboardArp;
+  if (arp.enabled == settings.enabled && !memcmp(&arp.settings, &settings.settings, sizeof(MelodyArp)) &&
+      !memcmp(&arp.shape, &settings.shape, sizeof(ArpShape))) return;
+  AudioPause pause(this);
+  if (arp.settings.keepBass && !settings.settings.keepBass) {
+    engs[engine].noteOff(900);
+    keyboardArpRun[engine].bassPitch = -1;
+  }
+  if (arp.enabled != settings.enabled) {
+    engs[engine].noteOff(900);
+    engs[engine].releaseKeyboard();
+    engs[engine].releaseMelody();
+    auto& run = keyboardArpRun[engine];
+    for (auto& tone : run.pattern) tone.hit.melodicPitch = -1;
+    run.next = -1;
+    run.step = 0;
+    run.subdivision = 0; run.lastChordAt = -1;
+    arpPowerChanged[engine] = true;
+  }
+  arp = settings;
+}
+
+int Plugin::keyboardChordPitches(int engine, int note, int (&pitches)[kMelodyTones + 1]) const {
+  const auto& lane = melodyAudio[engine][Clamp(seqs[engine].current, 0, Sequencer::kPatterns - 1)];
+  if (AtomicLoad(&seqs[engine].editorView) != 2 || !lane.chordKeys) { pitches[0] = note; return 1; }
+  MelodyEvent chord = {};
+  chord.pitch = note;
+  chord.bass = lane.chordKeyVoicing.bass;
+  VoiceMelodyChord(lane, chord, lane.chordKeyVoicing);
+  int count = 0;
+  for (int i = 0; i < chord.tones; ++i) pitches[count++] = chord.pitch + chord.intervals[i];
+  if (const int bass = MelodyBassPitch(chord); bass >= 0) pitches[count++] = bass;
+  std::sort(pitches, pitches + count);
+  return (int)(std::unique(pitches, pitches + count) - pitches);
+}
+
+int Plugin::inputKeyboardPad(int engine) const {
+  const auto& lane = melodyAudio[engine][Clamp(seqs[engine].current, 0, Sequencer::kPatterns - 1)];
+  const bool bound = lane.count || lane.nextId || lane.root || lane.source || lane.seed;
+  return Clamp(bound ? lane.source : engine == cur ? selPad : enginePadView[engine].pad, 0, Engine::kPads - 1);
+}
+
+int Plugin::inputKeyboardRoot(int engine) const {
+  return AtomicLoad(&seqs[engine].keyboardPitch);
+}
+
+void Plugin::triggerKeyboard(int engine, int root, int pitch, int velocity, int key, int gate) {
+  Engine& en = engs[engine];
+  HitMods mods;
+  mods.melodic = true;
+  mods.pitchedNote = pitch;
+  mods.pitch = pitch - root;
+  const int pad = inputKeyboardPad(engine);
+  en.triggerPad(Clamp(pad, 0, Engine::kPads - 1), (en.fullLevel ? en.fullVel : velocity) / 127.f, gate, &mods, key);
+}
+
+void Plugin::finishPitchedTake(PitchedTake& take, double beat) {
+  if (take.pattern < 0) return;
+  const int head = AtomicLoad(&pitchedWrite);
+  if (head - AtomicLoad(&pitchedRead) < kPitchedTakes) {
+    double duration = Max(0.0, beat - take.beat) * take.ticksPerBeat;
+    if (take.quantizeTicks) {
+      const double end = round((take.position + duration) / take.quantizeTicks) * take.quantizeTicks;
+      const double start = round(take.position / take.quantizeTicks) * take.quantizeTicks;
+      duration = Max(double(take.quantizeTicks), end - start);
+    }
+    take.event.length = Clamp((int)lround(Min(duration, double(kMelodyMaxTicks))), 1, kMelodyMaxTicks);
+    if (take.state == AtomicLoad(&stateSerial)) {
+      auto& lane = melodyAudio[take.engine][take.pattern];
+      bool used;
+      do {
+        take.event.id = 0x80000000u | (++recordedId & 0x7fffffffu);
+        used = false;
+        for (int i = 0; i < lane.count; ++i) used |= lane.events[i].id == take.event.id;
+      } while (used);
+      hasMelodyAudio |= appendPitchedTake(lane, take);
+    }
+    pitchedTakes[head % kPitchedTakes] = take;
+    AtomicStore(&pitchedWrite, head + 1);
+  }
+  take.pattern = -1;
+}
+
+void Plugin::recordPitchedInput(int engine, int note, int velocity, double beat, bool recording) {
+  auto& held = heldTakes[engine][note];
+  finishPitchedTake(held, beat);
+  if (!velocity || !recording || inputKeyboardRoot(engine) <= 0) return;
+  const auto& q = seqs[engine];
+  const int pat = Clamp(q.current, 0, Sequencer::kPatterns - 1);
+  const auto& pattern = q.pats[pat];
+  const auto& lane = melodyAudio[engine][pat];
+  const int source = inputKeyboardPad(engine);
+  if (pattern.trackLocked(source) || (eraseMidi >> engine & 1) || (eraseGui && cur == engine)) return;
+  held = {};
+  held.engine = engine;
+  held.pattern = pat;
+  held.source = source;
+  held.root = inputKeyboardRoot(engine) - 1;
+  held.state = AtomicLoad(&stateSerial);
+  held.beat = beat;
+  held.ticksPerBeat = kMelodyPPQ * q.tmRatio();
+  held.quantizeTicks = recQuant ? recordTicks[Clamp(recDivision, 0, kRecordGrids - 1)] : 0;
+  const int cycle = Max(1, (int)lround(pattern.length * StepBeats(pattern.res) * kMelodyPPQ));
+  double tick = (beat - q.origin) * held.ticksPerBeat;
+  held.position = tick;
+  if (held.quantizeTicks) tick = round(tick / held.quantizeTicks) * held.quantizeTicks;
+  held.event.start = (int)lround(fmod(tick, cycle) + cycle) % cycle;
+  held.event.pitch = note;
+  held.event.velocity = velocity;
+  held.event.gate = held.event.probability = 100;
+  if (AtomicLoad(&q.editorView) == 2 && lane.chordKeys) {
+    auto voicing = lane.chordKeyVoicing;
+    held.event.bass = voicing.bass;
+    VoiceMelodyChord(lane, held.event, voicing);
+  }
+}
+
+bool Plugin::appendPitchedTake(Melody& lane, const PitchedTake& take) {
+  for (int i = 0; take.event.id && i < lane.count; ++i)
+    if (lane.events[i].id == take.event.id) return true;
+  if (!lane.count && !lane.nextId && !lane.root && !lane.source && !lane.seed) {
+    lane.source = take.source;
+    lane.root = take.root;
+    lane.key = SpreadPitchClass(take.root);
+  }
+  return lane.add(take.event);
+}
+
+bool Plugin::drainPitchedTakes() {
+  const int head = AtomicLoad(&pitchedWrite);
+  int read = AtomicLoad(&pitchedRead);
+  bool changed = false;
+  bool full = false;
+  for (; read != head; ++read) {
+    const auto& take = pitchedTakes[read % kPitchedTakes];
+    if (take.state != AtomicLoad(&stateSerial)) continue;
+    auto& pattern = seqs[take.engine].pats[take.pattern];
+    if (pattern.trackLocked(take.source)) continue;
+    if (appendPitchedTake(pattern.melody, take)) changed = true;
+    else full = true;
+  }
+  AtomicStore(&pitchedRead, read);
+  if (full) setStatus("The melodic pattern is full");
+  if (changed) publishMelodies();
+  return changed;
+}
+
 Str Plugin::save() {
+  AudioPause pause(this);
+  drainPitchedTakes();
   Str s(Str::fmt("HEIST 2 %d\n", PLUG_VERSION).c());   // (11.4: the version follows - older builds read "HEIST 2" alone)
+  for (int i = 0; i < kProjectChordSlots; ++i) if (chordSlots[i].name[0]) {
+    const Str data = EncodeChordIdeasPreset(chordSlots[i].preset);
+    s += Str::fmt("chordslot %d %s|%s\n", i, chordSlots[i].name, data.c()).c();
+  }
   s += Str::fmt("master2 %.9g\n", params[PARAM_MASTER]).c();
+  s += Str::fmt("masterlim %d\n", AtomicLoad(&mix.limiterOn)).c();
+  s += Str::fmt("padsoloscope %d\n", AtomicLoad(&globalPadSoloScope)).c();
   for (int m = 0; m < 4; m++) s += Str::fmt("macro %d %.6g %s\n", m, params[PARAM_MACRO1 + m], macroName[m]).c();
   for (int k = 0; k < 16; k++) if (slotName[k][0]) s += Str::fmt("slotname %d %s\n", k, slotName[k]).c();
   {
@@ -366,6 +629,7 @@ Str Plugin::save() {
   }
   for (int k = 0; k < ModBank::kSlots; k++) if (modBank.s[k].type != MT_NONE) s += SlotLine(k, modBank.s[k]).c();   // 9.29: global slots
   s += Str::fmt("midiout %d %d %d %d\n", midiOutNote, midiOutCC, mapLock, mapAuto).c();
+  s += Str::fmt("midiinput %d\n", AtomicLoad(&midiSelectedEngine)).c();
   if (presetLabel[0]) s += Str::fmt("presetname %s\n", presetLabel).c();
   for (int e = 0; e < kEngines; e++) if (kitLabel[e][0]) s += Str::fmt("kitname %d %s\n", e, kitLabel[e]).c();
   for (int e = 0; e < kEngines; e++)
@@ -395,7 +659,7 @@ Str Plugin::save() {
     if (r.src <= MS_NONE || (r.kind != XK_AUX && r.kind != XK_MASTER) || r.depth == 0) continue;
     s += Str::fmt("gxr %d %d %d %d %g\n", r.src, r.kind, r.a, r.par, r.depth).c();
   }
-  s += Str::fmt("gmix m %.9g\n", mix.master.pitch).c();
+  s += Str::fmt("gmix m %.9g %.9g\n", mix.master.pitch, mix.master.pan).c();
   // effect chains: "chain <scope> <a> <b> power mix" then "fx <scope> <a> <b> <slot> <device ...>"
   {
     auto chain = [&](const char* scope, int a, int b, const FxChain& c) {
@@ -416,6 +680,12 @@ Str Plugin::save() {
   }
   if (!lastFolder.empty()) s += Str::fmt("folder %s\n", lastFolder.c()).c();
   s += Str::fmt("ui %d %d %d %d %d\n", bank, selPad, page, cur, padMode).c();
+  s += Str::fmt("recordgrid %d %d\n", recQuant, recDivision).c();
+  for (int e = 0; e < kEngines; ++e) {
+    const auto& view = enginePadView[e];
+    // The active engine's location is already stored by the legacy ui record.
+    if (e != cur && (view.bank || view.pad)) s += Str::fmt("engineview %d %d %d\n", e, view.bank, view.pad).c();
+  }
   for (int e = 0; e < kEngines; e++)
     if (engName[e][0]) s += Str::fmt("ename %d %s\n", e, engName[e]).c();
   // scenes and song
@@ -457,7 +727,29 @@ Str Plugin::save() {
     for (int i = 0; i < Sequencer::kPatterns && !any; i++) any = !seq.pats[i].empty();
     if (!any) continue;
     s += Str::fmt("engine %d\n", e).c();
+    for (int l = 0; l < 2; ++l) {
+      const auto& g = eng.percussionGlfo;
+      s += Str::fmt("asglfo %d %.9g %.9g %.9g %.9g %d\n", l, g.get(l, 0), g.get(l, 1), g.get(l, 2), g.get(l, 3), AtomicLoad(&g.imported)).c();
+    }
     s += Str::fmt("seq cur=%d swing=%d depth=%g power=%d swtpl=%d\n", seq.current, seq.swingOn ? 1 : 0, seq.swingDepth, seq.power ? 1 : 0, seq.swingTpl).c();
+    if (seq.editorView) s += Str::fmt("mview %d\n", seq.editorView).c();
+    if (int pitch = AtomicLoad(&seq.keyboardPitch)) s += Str::fmt("mkeys %d\n", pitch).c();
+    const auto& arp = seq.keyboardArp.settings;
+    if (seq.keyboardArp.enabled)
+      s += Str::fmt("marp %d %d %d %d %d %d %d\n", arp.mode, arp.rate, arp.octaves, arp.gate, arp.mode, arp.gateVariation, arp.keepBass).c();
+    else if (arp.mode != ARP_UP || arp.rate || arp.octaves != 1 || arp.gate != 75 || arp.gateVariation || arp.keepBass)
+      s += Str::fmt("marp 0 %d %d %d %d %d %d\n", arp.rate, arp.octaves, arp.gate, arp.mode, arp.gateVariation, arp.keepBass).c();
+    {
+      const auto& shape = seq.keyboardArp.shape;
+      const ArpShape defaults = {};
+      if (memcmp(&shape, &defaults, sizeof shape)) {
+        char steps[33];
+        for (int j = 0; j < 32; ++j) steps[j] = char('0' + (shape.steps[j] & 7));
+        steps[32] = 0;
+        s += Str::fmt("marps %d %d %d %d %d %d %s\n", shape.envelope, shape.swing, shape.length,
+                      shape.reset, shape.velocityVariation, shape.accentAmount, steps).c();
+      }
+    }
     if (seq.tmNum != 1 || seq.tmDen != 1) s += Str::fmt("tmod %d %d\n", seq.tmNum, seq.tmDen).c();
     if (seq.swingName[0]) {   // 9.24: a template made by Extract timing / Import MIDI template travels with the engine
       Str t = Str::fmt("swt %s|", seq.swingName);
@@ -498,13 +790,119 @@ Str Plugin::save() {
       const Pattern& P = seq.pats[i];
       bool anyTl = false;
       for (int r = 0; r < Pattern::kRows; r++) anyTl |= P.trackLen[r] != 0;
-      bool plain = P.length == 16 && P.res == RES_16 && !P.gated && !P.restart && !P.remix && !P.muteLo && !P.muteHi &&
+      bool plain = !AtomicLoad(&P.link) && P.length == 16 && P.res == RES_16 && !P.gated && !P.restart && !P.remix && !P.muteLo && !P.muteHi &&
                    !P.soloLo && !P.soloHi && !P.name[0] && !P.locked && !P.lockLo && !P.lockHi && !anyTl;
-      if (plain && P.empty()) continue;
-      s += Str::fmt("pat %d len=%d res=%d gated=%d restart=%d remix=%d mute=%u,%u solo=%u,%u lock=%d tlock=%u,%u\n", i, P.length, P.res,
+      const Melody& ml = P.melody;
+      const auto& keys = ml.chordKeyVoicing;
+      const bool chordSettings = ml.chordKeys || keys.scaleDegrees || keys.quality || keys.inversion || keys.spread ||
+                                 keys.voices || keys.dynamics || keys.bass || keys.lead || keys.strum || ml.chordDegree || ml.chordRoot;
+      const bool melodic = ml.count || ml.source || ml.root || ml.key || ml.scale || ml.fold || ml.scaleLock ||
+                           ml.rhythm[0].steps || ml.rhythm[1].steps ||
+                           ml.mono || ml.glideMs || ml.seed || ml.nextId || ml.generationSaved || ml.chordIdeas.initialized || ml.rangeCount || chordSettings;
+      if (plain && P.empty() && !melodic) continue;
+      s += Str::fmt("pat %d len=%d res=%d gated=%d restart=%d remix=%d mute=%u,%u solo=%u,%u lock=%d tlock=%u,%u link=%d\n", i, P.length, P.res,
                     P.gated ? 1 : 0, P.restart ? 1 : 0, P.remix ? 1 : 0, P.muteLo, P.muteHi, P.soloLo, P.soloHi, P.locked ? 1 : 0,
-                    P.lockLo, P.lockHi).c();
+                    P.lockLo, P.lockHi, AtomicLoad(&P.link)).c();
       if (P.name[0]) s += Str::fmt("pname %d %s\n", i, P.name).c();
+      if (melodic)
+        s += Str::fmt("melody %d 1 %d %d %d %d %d %d %d %d %u %u\n", i, ml.source, ml.root, ml.key, ml.scale,
+                      ml.fold, ml.scaleLock, ml.mono, ml.glideMs, ml.seed, ml.nextId).c();
+      if (ml.renderedPlayback) s += Str::fmt("mrender %d %d\n", i, ml.renderedPlayback).c();
+      if (chordSettings) {
+        s += Str::fmt("mchord %d %d %d %d %d %d %d %d %d %d", i, ml.chordKeys, keys.scaleDegrees, keys.quality,
+                      keys.inversion, keys.spread, keys.voices, keys.dynamics, keys.bass, keys.customCount).c();
+        for (int j = 0; j < keys.customCount; ++j) s += Str::fmt(" %d", keys.custom[j]).c();
+        if (ml.chordDegree) s += Str::fmt(" degree=%d", ml.chordDegree).c();
+        if (ml.chordRoot) s += Str::fmt(" root=%d", ml.chordRoot).c();
+        if (keys.lead) s += " lead=1";
+        if (keys.strum) s += Str::fmt(" strum=%d", keys.strum).c();
+        s += "\n";
+      }
+      if (ml.generationSaved) {
+        const auto& g = ml.generation;
+        s += Str::fmt("mgen %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n", i, g.profile,
+                      g.density, g.complexity, g.noteLength, g.low, g.high, g.movement, g.rootBias,
+                      g.repetition, g.syncopation, g.variation, g.legato, g.dynamics, g.bars).c();
+        if (g.detailed)
+          s += Str::fmt("mgenx %d %d %d %d %d %d %d %d %d %d\n", i, g.useScale, g.lengthTicks, g.step,
+                        g.rangeVariation, g.densityVariation, g.lengthLonger, g.movementVariation, g.detailed, g.lengthShorter).c();
+      }
+      for (int kind = 0; kind < 2; ++kind) {
+        const auto& rhythm = ml.rhythm[kind];
+        if (!rhythm.steps) continue;
+        char data[kRhythmCells * 2 + 1];
+        for (int j = 0; j < kRhythmCells; ++j) snprintf(data + j * 2, 3, "%02x", rhythm.length[j]);
+        s += Str::fmt("mrhy %d %d %d %d %d %s\n", i, kind, rhythm.enabled, rhythm.rate, rhythm.steps, data).c();
+        if (rhythm.pitchMode) s += Str::fmt("mrshape %d %d -1 %d 0\n", i, kind, rhythm.pitchMode).c();
+        for (int j = 0; j < rhythm.steps; ++j) if (rhythm.velocityOffset[j] || rhythm.pitchOffset[j])
+          s += Str::fmt("mrshape %d %d %d %d %d\n", i, kind, j, int(rhythm.velocityOffset[j]), int(rhythm.pitchOffset[j])).c();
+        if (rhythm.snap) s += Str::fmt("mrtime %d %d -1 %d\n", i, kind, rhythm.snap).c();
+        for (int j = 0; j < rhythm.steps; ++j) if (rhythm.duration[j])
+          s += Str::fmt("mrtime %d %d %d %d\n", i, kind, j, rhythm.duration[j]).c();
+        for (int j = 0; j < rhythm.steps; ++j) if (rhythm.tied(j))
+          s += Str::fmt("mrtime %d %d %d 1\n", i, kind, -2 - j).c();
+      }
+      const auto& ci = ml.chordIdeas;
+      if (ci.initialized) {
+        s += Str::fmt("mci %d %d %d %d %d %u\n", i, ci.rate, ci.movement, ci.movementVariation, ci.restAmount, ci.seed).c();
+        s += Str::fmt("mcix %d %d %d %d %d %d\n", i, ci.chordCount, ci.voicingVariation, ci.style, ci.masterOctave, ci.closeLead).c();
+        for (int j = 0; j < Clamp(ci.count, 0, kChordIdeaBlocks); ++j) {
+          const auto& b = ci.blocks[j];
+          s += Str::fmt("mcb %d %d %d %d %d %d %d\n", i, j, b.length, b.pitch, b.quality, b.rest, b.locked).c();
+          s += Str::fmt("mcbx %d %d %d %d %d %d %d %d %d %d\n", i, j, b.degree, b.octave, b.inversion,
+                        b.spread, b.voices, b.bass, b.lead, b.voiced).c();
+          if (b.extension || b.strum || b.tie) s += Str::fmt("mcext %d %d %d %d %d\n", i, j, b.extension, b.strum, b.tie).c();
+          if (b.customCount > 0) {
+            s += Str::fmt("mccustom %d %d %d", i, j, Clamp(b.customCount, 1, kMelodyTones)).c();
+            for (int t = 0; t < Clamp(b.customCount, 1, kMelodyTones); ++t) s += Str::fmt(" %d", int(b.custom[t])).c();
+            s += "\n";
+          }
+        }
+      }
+      for (int j = 0; j < ml.rangeCount; ++j)
+        s += Str::fmt("mrange %d %d %d\n", i, ml.protectedRanges[j].start, ml.protectedRanges[j].end).c();
+      for (int j = 0; j < ml.count; ++j) {
+        const auto& note = ml.events[j];
+        s += Str::fmt("mnote %d %u %d %d %d %d %d %d %d %d %d %d %d", i, note.id, note.start, note.length, note.pitch,
+                      note.velocity, note.probability, note.gate, note.tones, note.locked, note.tied, note.quality, note.strum).c();
+        for (int tone = 0; tone < note.tones; ++tone)
+          s += Str::fmt(" %d %d", note.intervals[tone], note.dynamics[tone]).c();
+        if (note.tones) {
+          s += Str::fmt(" %d %d %d %d %d %d", note.inversion, note.spread, note.voiceCount,
+                        note.velocitySpread, note.voiceLead, note.customCount).c();
+          for (int tone = 0; tone < note.customCount; ++tone) s += Str::fmt(" %d", note.custom[tone]).c();
+        }
+        bool firstEdit = true;
+        for (int ln = LANE_PAN; ln < LANE_COUNT; ++ln) {
+          if (ln == LANE_PROB || !IsMelodyEditLane(ln)) continue;
+          const int value = note.editValue(ln);
+          if (value == kLanes[ln].def) continue;
+          s += Str::fmt(firstEdit ? " edits=%d:%d" : ",%d:%d", ln, value).c();
+          firstEdit = false;
+        }
+        if (note.bass || note.arp.mode)
+          s += Str::fmt(" voicing=%d,%d,%d,%d,%d,%d", note.bass, note.arp.mode, note.arp.rate,
+                        note.arp.octaves, note.arp.gate, note.arpBass).c();
+        if (note.scaleDegrees) s += " degrees=1";
+        if (note.hasExpandedNotes) s += " forked=1";
+        if (note.expandedNote) s += " expanded=1";
+        if (note.rhythmBypass) s += " rhythmOff=1";
+        s += "\n";
+        if (note.tones && note.chordRhythm.steps) {
+          const auto& rhythm = note.chordRhythm;
+          char hex[kRhythmCells * 2 + 1];
+          for (int k = 0; k < kRhythmCells; ++k) snprintf(hex + k * 2, 3, "%02x", rhythm.length[k]);
+          s += Str::fmt("mcrhy %d %u %d %d %d %s\n", i, note.id, rhythm.enabled, rhythm.rate, rhythm.steps, hex).c();
+          if (rhythm.pitchMode) s += Str::fmt("mcrshape %d %u -1 %d 0\n", i, note.id, rhythm.pitchMode).c();
+          for (int k = 0; k < rhythm.steps; ++k) if (rhythm.velocityOffset[k] || rhythm.pitchOffset[k])
+            s += Str::fmt("mcrshape %d %u %d %d %d\n", i, note.id, k, int(rhythm.velocityOffset[k]), int(rhythm.pitchOffset[k])).c();
+          if (rhythm.snap) s += Str::fmt("mcrtime %d %u -1 %d\n", i, note.id, rhythm.snap).c();
+          for (int k = 0; k < rhythm.steps; ++k) if (rhythm.duration[k])
+            s += Str::fmt("mcrtime %d %u %d %d\n", i, note.id, k, rhythm.duration[k]).c();
+          for (int k = 0; k < rhythm.steps; ++k) if (rhythm.tied(k))
+            s += Str::fmt("mcrtime %d %u %d 1\n", i, note.id, -2 - k).c();
+        }
+      }
       if (anyTl) {   // 9.24: track lengths (polymeter)
         Str t = Str::fmt("tlen %d ", i);
         for (int r = 0; r < Pattern::kRows; r++) t += Str::fmt(r ? ",%d" : "%d", P.trackLen[r]).c();
@@ -538,6 +936,7 @@ Str Plugin::save() {
     }
     const PadParams def;
     for (int i = 0; i < Engine::kPads; i++) {
+      SavePercussion(s, i, eng.pads[i].percussion);
       const PadParams& p = eng.pads[i].p;
       Sample* smp = eng.pads[i].sample;
       const Str& miss = eng.pads[i].missing;
@@ -702,10 +1101,23 @@ void Plugin::finishOldSlots(LoadCtx& x) {
       if (src >= MS_SLOT1 && src < MS_SLOT1 + 16) { int j = to[src - MS_SLOT1]; src = j < 0 ? (signed char)MS_NONE : (signed char)(MS_SLOT1 + j); }
     };
     Engine& en = engs[e];
-    for (int q = 0; q < Engine::kPads; q++)
+    for (int q = 0; q < Engine::kPads; q++) {
+      if (x.remapPad >= 0 && q != x.remapPad) continue;
       for (int l = 0; l < Pad::kLayers; l++)
-        if (x.remapPad < 0 || q == x.remapPad)
-          for (int r = 0; r < kModRoutes; r++) remap(en.pads[q].layerP(l).mod[r].src);
+        for (int r = 0; r < kModRoutes; r++) remap(en.pads[q].layerP(l).mod[r].src);
+      auto& patch = en.pads[q].percussion;
+      const auto original = patch;
+      for (int k = 0; k < ModBank::kSlots; ++k)
+        patch.removeRoutes(kPercTransMod + MS_SLOT1 + k);
+      for (int r = 0; r < PercPatch::kRoutes; ++r) {
+        int src, dst;
+        float depth;
+        if (!original.routeAt(r, src, dst, depth)) continue;
+        const int slot = src - kPercTransMod - MS_SLOT1;
+        if (slot >= 0 && slot < ModBank::kSlots && to[slot] >= 0)
+          patch.setRoute(kPercTransMod + MS_SLOT1 + to[slot], dst, depth);
+      }
+    }
     for (int r = 0; r < kXRoutes; r++) {
       if (x.remapPad >= 0 && !((en.xr[r].kind == XK_PAD || en.xr[r].kind == XK_LAYER) && en.xr[r].a == x.remapPad)) continue;
       remap(en.xr[r].src);
@@ -790,17 +1202,19 @@ static void ConvertV1(PadParams& p, const V1Extra& x) {
 
 bool Plugin::load(const char* text, int mode) {
   if (!StateHeader(text)) return false;
+  AudioPause pause(this);
   if (hostLoading) hostLoadSerial = stateSerial + 1;   // 10.45: (set before the serial moves: the editor never sees it as Heist's own)
   stateSerial++;   // the editor starts a new undo history
+  previewChordEngine = previewChordPattern = -1;
   // 9.27: Lock mappings: a preset doesn't replace them (Open Mappings and Reset still do)
   bool keepMaps = mode == LOAD_PRESET && mapLock;
-  static MidiMap keptMaps[kMaps];
-  static GraphMap keptG[kGraphMaps];
+  MidiMap keptMaps[kMaps];
+  GraphMap keptG[kGraphMaps];
   int keptN = nMaps, keptNG = nGmaps;
   if (keepMaps) { memcpy((void*)keptMaps, (const void*)maps, sizeof maps); memcpy((void*)keptG, (const void*)gmaps, sizeof gmaps); }
   // 9.27: Restore outputs on preset load off: the output assignments stay as they are
   bool keepOuts = mode == LOAD_PRESET && !prefs.restoreOuts;
-  static signed char keptOut[kEngines][64][Pad::kLayers + 1];
+  signed char keptOut[kEngines][64][Pad::kLayers + 1];
   int keptEOut[kEngines], keptAOut[kAuxes];
   if (keepOuts) {
     for (int e = 0; e < kEngines; e++) {
@@ -812,14 +1226,22 @@ bool Plugin::load(const char* text, int mode) {
     }
     for (int a = 0; a < kAuxes; a++) keptAOut[a] = mix.aux[a].out;
   }
+  for (auto& slot : chordSlots) slot = {};
   // reset to defaults, then apply what the text says
+  if (mode != LOAD_PRESET) AtomicStore(&midiSelectedEngine, 0);  // older sessions use channel routing
+  cur = bank = selPad = 0;
+  for (auto& view : enginePadView) view = PadView();
   for (int e = 0; e < kEngines; e++) {
     setContext(e);
     for (int i = 0; i < Engine::kPads; i++) {
       eng.clearPad(i);
-      eng.pads[i].p = PadParams();
-      eng.pads[i].p.note = 36 + i;
-      for (int l = 1; l < Pad::kLayers; l++) eng.pads[i].layerP(l) = PadParams();
+      Pad& pad = eng.pads[i];
+      pad.percussion = PercPatch();
+      pad.name[0] = 0;
+      memset(pad.lname, 0, sizeof pad.lname);
+      pad.p = PadParams();
+      pad.p.note = 36 + i;
+      for (int l = 1; l < Pad::kLayers; l++) pad.layerP(l) = PadParams();
     }
     for (int i = 0; i < Sequencer::kPatterns; i++) {
       Pattern& P = seq.pats[i];
@@ -829,6 +1251,9 @@ bool Plugin::load(const char* text, int mode) {
       P.gated = P.restart = P.remix = false;
       P.tempoMod = 5;
     }
+    seq.editorView = 0;
+    setKeyboardPitch(e, 0);
+    setKeyboardArp(e, {});
     seq.swingOn = true;
     seq.swingDepth = 0;
     seq.setTemplate(0);
@@ -842,6 +1267,8 @@ bool Plugin::load(const char* text, int mode) {
   for (int m = 0; m < 4; m++) { params[PARAM_MACRO1 + m] = 0; macroName[m][0] = 0; }
   for (int k = 0; k < 16; k++) slotName[k][0] = 0;
   memset(auxName, 0, sizeof auxName);
+  AtomicStore(&mix.limiterOn, 0); // older states have no master limiter
+  AtomicStore(&globalPadSoloScope, 0);
   for (int k = 0; k < kXRoutes; k++) gxr[k] = XRoute();
   memset(srcBip, 0, sizeof(srcBip));
   presetLabel[0] = 0;
@@ -880,7 +1307,7 @@ bool Plugin::load(const char* text, int mode) {
       for (int k = 0; k < kAuxes; k++) g.send[k] = 0;
     }
     for (int a = 0; a < kAuxes; a++) { GlobalChan& g = mix.aux[a]; g.level = 0; g.mute = g.solo = 0; g.pre = prefs.auxPre; g.out = OUT_MASTER; }
-    mix.master.pitch = 0;
+    mix.master.pitch = mix.master.pan = 0;
   }
   for (int k = 0; k < Engine::kPads; k++) rowLane[k] = 0;
   memset(rowLaneX, 0, sizeof rowLaneX);
@@ -888,7 +1315,7 @@ bool Plugin::load(const char* text, int mode) {
   dragLane = LANE_VEL;
   seq.current = 0;
   shareLoaded = true;
-  static LoadCtx x;   // main thread only
+  LoadCtx x;
   x.v1 = StateHeader(text) == 1;
   x.ver = StateHeader(text);
   memset(x.v1seen, 0, sizeof(x.v1seen));
@@ -956,6 +1383,7 @@ bool Plugin::load(const char* text, int mode) {
   }
   setContext(cur);
   applyParams();
+  publishMelodies();
   if (missing) setStatus(Str::fmt("%d sample%s not found - the pads keep their file paths", missing, missing == 1 ? "" : "s").c());
   if (hif && ready) hif->paramsChanged();   // 10.27: the host parameters' names and values may have changed (not while init loads the default preset)
   return true;
@@ -963,7 +1391,26 @@ bool Plugin::load(const char* text, int mode) {
 
 // one line of a project / engine / kit text (in the context engine)
 void Plugin::loadLine(const char* c, LoadCtx& x) {
-  if (!strncmp(c, "master2 ", 8)) {
+  if (!strncmp(c, "chordslot ", 10)) {
+    char* end = nullptr;
+    long i = strtol(c + 10, &end, 10);
+    if (end != c + 10 && i >= 0 && i < kProjectChordSlots && *end == ' ') {
+      const char* name = end + 1;
+      const char* sep = strchr(name, '|');
+      if (sep && sep > name && sep - name < 32) {
+        ChordIdeasPreset preset;
+        if (DecodeChordIdeasPreset(sep + 1, preset)) {
+          memcpy(chordSlots[i].name, name, sep - name);
+          chordSlots[i].name[sep - name] = 0;
+          chordSlots[i].preset = preset;
+        }
+      }
+    }
+  } else if (!strncmp(c, "padsoloscope ", 13)) {
+    AtomicStore(&globalPadSoloScope, atoi(c + 13) != 0 ? 1 : 0);
+  } else if (!strncmp(c, "masterlim ", 10)) {
+    AtomicStore(&mix.limiterOn, atoi(c + 10) != 0 ? 1 : 0);
+  } else if (!strncmp(c, "master2 ", 8)) {
     params[PARAM_MASTER] = Clamp((float)atof(c + 8), 0.f, 1.f);
   } else if (!strncmp(c, "gmix ", 5)) {
     char k = c[5];
@@ -979,7 +1426,10 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
       sscanf(r, "%f %d %d %d %d", &g.level, &g.mute, &g.solo, &g.out, &g.pre);
       g.out = Clamp(g.out, 0, OUT_COUNT - 1);
     } else if (k == 'm') {
-      mix.master.pitch = Clamp((float)atof(c + 7), -12.f, 12.f);
+      float pitch = 0, pan = 0;
+      sscanf(c + 7, "%f %f", &pitch, &pan);
+      mix.master.pitch = Clamp(pitch, -12.f, 12.f);
+      mix.master.pan = Clamp(pan, -1.f, 1.f);
     }
   } else if (!strncmp(c, "chain ", 6) || !strncmp(c, "fx ", 3)) {
     bool isFx = c[0] == 'f';
@@ -1038,6 +1488,8 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
     int a = 0, b = 0, l = 0, au = 1;
     sscanf(c + 8, "%d %d %d %d", &a, &b, &l, &au);
     midiOutNote = a != 0; midiOutCC = b != 0; mapLock = l != 0; mapAuto = au != 0;
+  } else if (!strncmp(c, "midiinput ", 10)) {
+    AtomicStore(&midiSelectedEngine, atoi(c + 10) != 0 ? 1 : 0);
   } else if (!strncmp(c, "map ", 4)) {
     MidiMap m;
     int got = sscanf(c + 4, "%d %d %d %d %f %f %f %f %f %d %d %d", &m.ch, &m.cc, &m.target, &m.type, &m.mn, &m.mx, &m.lo, &m.hi, &m.curve, &m.focus,
@@ -1197,6 +1649,16 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
     if (sscanf(c + 5, "%d %d %lf %lf %lf", &cl.engine, &cl.pattern, &cl.start, &cl.len, &cl.phase) >= 4 && cl.engine >= 0 && cl.engine < kEngines &&
         cl.pattern >= 0 && cl.pattern < Sequencer::kPatterns && cl.len > 0 && cl.start >= 0 && song.room(1))
       song.clips.push(cl);
+  } else if (!strncmp(c, "engineview ", 11) && !x.engineOnly) {
+    int engine, viewedBank, pad;
+    if (sscanf(c + 11, "%d %d %d", &engine, &viewedBank, &pad) == 3 && engine >= 0 && engine < kEngines)
+      enginePadView[engine] = {Clamp(viewedBank, 0, 3), Clamp(pad, 0, Engine::kPads - 1)};
+  } else if (!strncmp(c, "recordgrid ", 11)) {
+    int enabled = 0, division = 4;
+    if (sscanf(c + 11, "%d %d", &enabled, &division) == 2) {
+      recQuant = enabled != 0;
+      recDivision = Clamp(division, 0, kRecordGrids - 1);
+    }
   } else if (!strncmp(c, "ui ", 3)) {
     int b = 0, sp = 0, pg = 0, ce2 = 0, pm = 0;
     int got = sscanf(c + 3, "%d %d %d %d %d", &b, &sp, &pg, &ce2, &pm);
@@ -1237,6 +1699,32 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
         q++;
       }
     }
+  } else if (!strncmp(c, "mview ", 6)) {
+    seq.editorView = Clamp(atoi(c + 6), 0, 2);
+  } else if (!strncmp(c, "mkeys ", 6)) {
+    setKeyboardPitch(eng.index, Clamp(atoi(c + 6), -128, 128));
+  } else if (!strncmp(c, "marps ", 6)) {
+    int env, swing, length, reset, velocity, accent, used = 0;
+    if (sscanf(c + 6, "%d %d %d %d %d %d%n", &env, &swing, &length, &reset, &velocity, &accent, &used) == 6) {
+      auto arp = seq.keyboardArp;
+      auto& shape = arp.shape;
+      shape.envelope = Clamp(env, 0, ARP_ENV_COUNT - 1); shape.swing = Clamp(swing, 0, 100);
+      shape.length = Clamp(length, 1, 32); shape.reset = !!reset;
+      shape.velocityVariation = Clamp(velocity, 0, 100); shape.accentAmount = Clamp(accent, 0, 100);
+      const char* text = c + 6 + used;
+      while (*text == ' ') ++text;
+      const size_t count = strlen(text);
+      for (int j = 0; j < 32; ++j) shape.steps[j] = size_t(j) < count && text[j] >= '0' && text[j] <= '7' ? text[j] - '0' : 0;
+      setKeyboardArp(eng.index, arp);
+    }
+  } else if (!strncmp(c, "marp ", 5)) {
+    int mode, rate, octaves, gate, savedDirection = ARP_UP, variation = 0, bass = 0;
+    if (sscanf(c + 5, "%d %d %d %d %d %d %d", &mode, &rate, &octaves, &gate, &savedDirection, &variation, &bass) >= 4) {
+      const bool enabled = mode > ARP_OFF && mode < ARP_MODES;
+      const int direction = enabled ? mode : Clamp(savedDirection, (int)ARP_UP, (int)ARP_MODES - 1);
+      setKeyboardArp(eng.index, {{(u8)direction, (u8)Clamp(rate, 0, kArpRates - 1),
+                                 (u8)Clamp(octaves, 1, 4), (u8)Clamp(gate, 1, 100), (u8)Clamp(variation, 0, 100), (u8)!!bass}, enabled});
+    }
   } else if (!strncmp(c, "tcol ", 5)) {
     const char* q = c + 5;
     for (int k = 0; k < 64 && *q; k++) {
@@ -1256,6 +1744,311 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
         if (!q) break;
         q++;
       }
+    }
+  } else if (!strncmp(c, "melody ", 7)) {
+    int i, version, source, root, key, scale, fold, lock, mono, glide;
+    unsigned seed, lastId;
+    // Older presets may append an imported-layer selector. Melody now plays the whole pad.
+    if (sscanf(c + 7, "%d %d %d %d %d %d %d %d %d %d %u %u", &i, &version, &source, &root,
+               &key, &scale, &fold, &lock, &mono, &glide, &seed, &lastId) == 12 &&
+        i >= 0 && i < Sequencer::kPatterns && version == 1) {
+      auto& ml = seq.pats[i].melody;
+      ml = {};
+      ml.source = Clamp(source, 0, Pattern::kRows - 1);
+      ml.root = Clamp(root, 0, 127);
+      ml.key = SpreadPitchClass(key);
+      ml.scale = Clamp(scale, 0, kSpreadScaleCount - 1);
+      ml.fold = fold != 0;
+      ml.scaleLock = lock != 0;
+      ml.mono = Clamp(mono, 0, 2);
+      ml.glideMs = Clamp(glide, 0, 1000);
+      ml.seed = seed;
+      ml.nextId = lastId;
+    }
+  } else if (!strncmp(c, "mchord ", 7)) {
+    MelodyVoicing voicing;
+    int i, enabled, degrees, bass, used = 0;
+    const char* data = c + 7;
+    if (sscanf(data, "%d %d %d %d %d %d %d %d %d %d %n", &i, &enabled, &degrees, &voicing.quality,
+               &voicing.inversion, &voicing.spread, &voicing.voices, &voicing.dynamics, &bass, &voicing.customCount, &used) == 10 &&
+        i >= 0 && i < Sequencer::kPatterns && used > 0) {
+      voicing.scaleDegrees = degrees != 0;
+      voicing.quality = Clamp(voicing.quality, 0, kMelodyChordCount - 1);
+      voicing.inversion = Clamp(voicing.inversion, 0, kMelodyTones - 1);
+      voicing.spread = Clamp(voicing.spread, 0, 2);
+      voicing.voices = Clamp(voicing.voices, 0, kMelodyTones);
+      voicing.dynamics = Clamp(voicing.dynamics, 0, 40);
+      voicing.bass = (u8)Clamp(bass, 0, 2);
+      voicing.customCount = Clamp(voicing.customCount, 1, kMelodyTones);
+      data += used;
+      for (int j = 0; j < voicing.customCount; ++j) {
+        int interval;
+        if (sscanf(data, "%d %n", &interval, &used) != 1) return;
+        voicing.custom[j] = (signed char)Clamp(interval, -36, 48);
+        data += used;
+      }
+      auto& lane = seq.pats[i].melody;
+      lane.chordKeys = enabled != 0;
+      lane.chordKeyVoicing = voicing;
+      if (const char* degree = strstr(data, "degree="))
+        lane.chordDegree = Clamp(atoi(degree + 7), 0, 11);
+      if (const char* root = strstr(data, "root="))
+        lane.chordRoot = Clamp(atoi(root + 5), 0, 12);
+      if (const char* lead = strstr(data, "lead=")) lane.chordKeyVoicing.lead = atoi(lead + 5) != 0;
+      if (const char* strum = strstr(data, "strum=")) lane.chordKeyVoicing.strum = Clamp(atoi(strum + 6), -240, 240);
+    }
+  } else if (!strncmp(c, "mrshape ", 8)) {
+    int i, kind, cell, a, b;
+    if (sscanf(c + 8, "%d %d %d %d %d", &i, &kind, &cell, &a, &b) == 5 &&
+        i >= 0 && i < Sequencer::kPatterns && kind >= 0 && kind < 2) {
+      auto& r = seq.pats[i].melody.rhythm[kind];
+      if (cell == -1) r.pitchMode = Clamp(a, 0, 2);
+      else if (cell >= 0 && cell < kRhythmCells) {
+        r.velocityOffset[cell] = Clamp(a, -127, 127); r.pitchOffset[cell] = Clamp(b, -24, 24);
+      }
+    }
+  } else if (!strncmp(c, "mcrshape ", 9)) {
+    int i, cell, a, b; unsigned id;
+    if (sscanf(c + 9, "%d %u %d %d %d", &i, &id, &cell, &a, &b) == 5 && i >= 0 && i < Sequencer::kPatterns) {
+      auto& lane = seq.pats[i].melody;
+      for (int j = 0; j < lane.count; ++j) if (lane.events[j].id == id && lane.events[j].tones) {
+        auto& r = lane.events[j].chordRhythm;
+        if (cell == -1) r.pitchMode = Clamp(a, 0, 2);
+        else if (cell >= 0 && cell < kRhythmCells) {
+          r.velocityOffset[cell] = Clamp(a, -127, 127); r.pitchOffset[cell] = Clamp(b, -24, 24);
+        }
+        break;
+      }
+    }
+  } else if (!strncmp(c, "mrstep ", 7)) {
+    int i, kind, j, enabled, length, tie;
+    if (sscanf(c + 7, "%d %d %d %d %d %d", &i, &kind, &j, &enabled, &length, &tie) == 6 &&
+        i >= 0 && i < Sequencer::kPatterns && kind >= 0 && kind < 2 && j >= 0 && j < kRhythmCells) {
+      auto& r = seq.pats[i].melody.rhythm[kind];
+      if (j < r.steps) {
+        r.length[j] = !!enabled;
+        r.setGateTicks(j, Max(1, kRhythmTicks[Clamp(r.rate, 0, kRhythmRates - 1)] * Clamp(length, 1, 100) / 100));
+        r.setTie(j, !!tie);
+      }
+    }
+  } else if (!strncmp(c, "mrtime ", 7)) {
+    int i, kind, cell, value;
+    if (sscanf(c + 7, "%d %d %d %d", &i, &kind, &cell, &value) == 4 &&
+        i >= 0 && i < Sequencer::kPatterns && kind >= 0 && kind < 2) {
+      auto& r = seq.pats[i].melody.rhythm[kind];
+      if (cell == -1) r.snap = Clamp(value, 0, 5);
+      else if (cell <= -2 && cell >= -1 - kRhythmCells) r.setTie(-2 - cell, value != 0);
+      else if (cell >= 0 && cell < kRhythmCells) r.duration[cell] = Clamp(value, 1, kRhythmCells * kRhythmTicks[0] / 2);
+    }
+  } else if (!strncmp(c, "mcrtime ", 8)) {
+    int i, cell, value; unsigned id;
+    if (sscanf(c + 8, "%d %u %d %d", &i, &id, &cell, &value) == 4 && i >= 0 && i < Sequencer::kPatterns) {
+      auto& lane = seq.pats[i].melody;
+      for (int j = 0; j < lane.count; ++j) if (lane.events[j].id == id && lane.events[j].tones) {
+        auto& r = lane.events[j].chordRhythm;
+        if (cell == -1) r.snap = Clamp(value, 0, 5);
+        else if (cell <= -2 && cell >= -1 - kRhythmCells) r.setTie(-2 - cell, value != 0);
+        else if (cell >= 0 && cell < kRhythmCells) r.duration[cell] = Clamp(value, 1, kRhythmCells * kRhythmTicks[0] / 2);
+        break;
+      }
+    }
+  } else if (!strncmp(c, "mcrhy ", 6)) {
+    int i, enabled, rate, steps; unsigned id; char hex[kRhythmCells * 2 + 1] = {};
+    if (sscanf(c + 6, "%d %u %d %d %d %256s", &i, &id, &enabled, &rate, &steps, hex) == 6 &&
+        i >= 0 && i < Sequencer::kPatterns && strlen(hex) == kRhythmCells * 2) {
+      auto& lane = seq.pats[i].melody;
+      for (int j = 0; j < lane.count; ++j) if (lane.events[j].id == id && lane.events[j].tones) {
+        auto& r = lane.events[j].chordRhythm;
+        r.enabled = !!enabled; r.rate = Clamp(rate, 0, kRhythmRates - 1); r.steps = Clamp(steps, 1, kRhythmCells);
+        for (int k = 0; k < kRhythmCells; ++k) {
+          char pair[3] = {hex[2*k], hex[2*k+1], 0};
+          r.length[k] = (u8)Clamp((int)strtol(pair, nullptr, 16), 0, Max(0, r.steps - k));
+        }
+        break;
+      }
+    }
+  } else if (!strncmp(c, "mrender ", 8)) {
+    int i, mode;
+    if (sscanf(c + 8, "%d %d", &i, &mode) == 2 && i >= 0 && i < Sequencer::kPatterns)
+      seq.pats[i].melody.renderedPlayback = Clamp(mode, 0, 2);
+  } else if (!strncmp(c, "mrhy ", 5)) {
+    int i, kind, enabled, rate, steps; char data[kRhythmCells * 2 + 1] = {};
+    if (sscanf(c + 5, "%d %d %d %d %d %256s", &i, &kind, &enabled, &rate, &steps, data) == 6 &&
+        i >= 0 && i < Sequencer::kPatterns && kind >= 0 && kind < 2 && strlen(data) == kRhythmCells * 2) {
+      auto& rhythm = seq.pats[i].melody.rhythm[kind];
+      rhythm.enabled = enabled != 0; rhythm.rate = Clamp(rate, 0, kRhythmRates - 1);
+      rhythm.steps = Clamp(steps, 1, kRhythmCells);
+      for (int j = 0; j < kRhythmCells; ++j) {
+        char pair[3] = {data[j * 2], data[j * 2 + 1], 0};
+        rhythm.length[j] = (u8)Clamp((int)strtol(pair, nullptr, 16), 0, Max(0, rhythm.steps - j));
+      }
+    } else {
+      int mode, oldRate, count;
+      if (sscanf(c + 5, "%d %d %d %d %d", &i, &kind, &enabled, &mode, &oldRate) == 5 &&
+          i >= 0 && i < Sequencer::kPatterns && kind >= 0 && kind < 2 &&
+          sscanf(c + 5, "%d %d %d %d %d %d", &i, &kind, &enabled, &mode, &oldRate, &count) == 6) {
+        auto& r = seq.pats[i].melody.rhythm[kind];
+        r = {}; r.enabled = !!enabled; r.steps = Clamp(count, 1, kRhythmCells);
+        int best = 0;
+        for (int j = 1; j < kRhythmRates; ++j)
+          if (abs(kRhythmTicks[j] - oldRate) < abs(kRhythmTicks[best] - oldRate)) best = j;
+        r.rate = best;
+      }
+    }
+  } else if (!strncmp(c, "mci ", 4)) {
+    int i, rate, move, variation, rest; unsigned seed;
+    if (sscanf(c + 4, "%d %d %d %d %d %u", &i, &rate, &move, &variation, &rest, &seed) == 6 && i >= 0 && i < Sequencer::kPatterns) {
+      auto& ci = seq.pats[i].melody.chordIdeas;
+      ci = {}; ci.initialized = 1; ci.rate = Clamp(rate, 1, kMelodyMaxTicks);
+      ci.movement = Clamp(move, 0, 12); ci.movementVariation = Clamp(variation, 0, 12);
+      ci.restAmount = Clamp(rest, 0, 100); ci.seed = seed;
+    }
+  } else if (!strncmp(c, "mcix ", 5)) {
+    int i, count, variation, style = 0, octave = 0, lead = 1;
+    if (sscanf(c + 5, "%d %d %d %d %d %d", &i, &count, &variation, &style, &octave, &lead) >= 3 && i >= 0 && i < Sequencer::kPatterns) {
+      auto& ci = seq.pats[i].melody.chordIdeas;
+      ci.chordCount = Clamp(count, 1, 32); ci.voicingVariation = Clamp(variation, 0, 100);
+      ci.style = Clamp(style, 0, kChordStylesCount - 1);
+      ci.masterOctave = Clamp(octave, -3, 3); ci.closeLead = !!lead;
+    }
+  } else if (!strncmp(c, "mccustom ", 9)) {
+    int i, j, count, used = 0;
+    if (sscanf(c + 9, "%d %d %d%n", &i, &j, &count, &used) == 3 &&
+        i >= 0 && i < Sequencer::kPatterns && j >= 0 && j < kChordIdeaBlocks) {
+      auto& b = seq.pats[i].melody.chordIdeas.blocks[j];
+      b.customCount = 0;
+      const char* text = c + 9 + used;
+      for (int t = 0; t < Clamp(count, 0, kMelodyTones); ++t) {
+        int value, consumed = 0;
+        if (sscanf(text, "%d%n", &value, &consumed) != 1) break;
+        b.custom[b.customCount++] = (signed char)Clamp(value, -127, 127);
+        text += consumed;
+      }
+    }
+  } else if (!strncmp(c, "mcext ", 6)) {
+    int i, j, ext, strum = 0, tie = 0;
+    if (sscanf(c + 6, "%d %d %d %d %d", &i, &j, &ext, &strum, &tie) >= 3 && i >= 0 && i < Sequencer::kPatterns && j >= 0 && j < kChordIdeaBlocks) {
+      auto& b = seq.pats[i].melody.chordIdeas.blocks[j];
+      b.extension = Clamp(ext, 0, 5); b.strum = Clamp(strum, -240, 240); b.tie = !!tie;
+    }
+  } else if (!strncmp(c, "mcbx ", 5)) {
+    int i, j, degree, octave, inversion, spread, voices, bass, lead, voiced;
+    if (sscanf(c + 5, "%d %d %d %d %d %d %d %d %d %d", &i, &j, &degree, &octave, &inversion,
+               &spread, &voices, &bass, &lead, &voiced) == 10 &&
+        i >= 0 && i < Sequencer::kPatterns && j >= 0 && j < kChordIdeaBlocks) {
+      auto& b = seq.pats[i].melody.chordIdeas.blocks[j];
+      b.degree = Clamp(degree, -1, 11); b.octave = Clamp(octave, -1, 9);
+      b.inversion = Clamp(inversion, 0, 7); b.spread = Clamp(spread, 0, 2);
+      b.voices = Clamp(voices, 0, 8); b.bass = Clamp(bass, 0, 2);
+      b.lead = !!lead; b.voiced = !!voiced;
+    }
+  } else if (!strncmp(c, "mcb ", 4)) {
+    int i, j, length, pitch, quality, rest, locked;
+    if (sscanf(c + 4, "%d %d %d %d %d %d %d", &i, &j, &length, &pitch, &quality, &rest, &locked) == 7 &&
+        i >= 0 && i < Sequencer::kPatterns && j >= 0 && j < kChordIdeaBlocks) {
+      auto& ci = seq.pats[i].melody.chordIdeas;
+      ci.blocks[j] = {Clamp(length, 1, kMelodyMaxTicks), Clamp(pitch, 0, 127), Clamp(quality, 0, kMelodyChordCount - 1), bool(rest), bool(locked)};
+      ci.count = Max(ci.count, j + 1);
+    }
+  } else if (!strncmp(c, "mgenx ", 6)) {
+    int i, use, length, step, range, density, lv, mv, detailed, shorter;
+    int fields = sscanf(c + 6, "%d %d %d %d %d %d %d %d %d %d", &i, &use, &length, &step, &range, &density, &lv, &mv, &detailed, &shorter);
+    if (fields >= 9 && i >= 0 && i < Sequencer::kPatterns) {
+      auto& g = seq.pats[i].melody.generation;
+      g.useScale = !!use; g.lengthTicks = Clamp(length, 1, 4 * kMelodyPPQ); g.step = Clamp(step, 0, 24);
+      g.rangeVariation = Clamp(range, 0, 24); g.densityVariation = Clamp(density, 0, 100);
+      g.lengthLonger = Clamp(lv, 0, 4 * kMelodyPPQ);
+      g.lengthShorter = Clamp(fields >= 10 ? shorter : lv, 0, 4 * kMelodyPPQ);
+      g.movementVariation = Clamp(mv, 0, 24); g.detailed = !!detailed;
+    }
+  } else if (!strncmp(c, "mgen ", 5)) {
+    int i;
+    MelodyGeneration g;
+    if (sscanf(c + 5, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d", &i, &g.profile, &g.density,
+               &g.complexity, &g.noteLength, &g.low, &g.high, &g.movement, &g.rootBias, &g.repetition,
+               &g.syncopation, &g.variation, &g.legato, &g.dynamics, &g.bars) == 15 &&
+        i >= 0 && i < Sequencer::kPatterns) {
+      g.profile = Clamp(g.profile, 0, 6);
+      g.low = Clamp(g.low, 0, 127);
+      g.high = Clamp(g.high, 0, 127);
+      g.bars = Clamp(g.bars, 1, 32);
+      for (int* value : {&g.density, &g.complexity, &g.noteLength, &g.movement, &g.rootBias, &g.repetition,
+                         &g.syncopation, &g.variation, &g.legato, &g.dynamics}) *value = Clamp(*value, 0, 100);
+      seq.pats[i].melody.generation = g;
+      seq.pats[i].melody.generationSaved = 1;
+    }
+  } else if (!strncmp(c, "mrange ", 7)) {
+    int i, start, end;
+    if (sscanf(c + 7, "%d %d %d", &i, &start, &end) == 3 && i >= 0 && i < Sequencer::kPatterns &&
+        start >= 0 && start < end && end <= kMelodyMaxTicks) {
+      auto& lane = seq.pats[i].melody;
+      if (lane.rangeCount < kMelodyRanges) lane.protectedRanges[lane.rangeCount++] = {start, end};
+    }
+  } else if (!strncmp(c, "mnote ", 6)) {
+    MelodyEvent note = {};
+    int i, pitch, velocity, probability, gate, tones, locked, tied, quality, strum, used = 0;
+    const char* data = c + 6;
+    if (sscanf(data, "%d %u %d %d %d %d %d %d %d %d %d %d %d %n", &i, &note.id, &note.start, &note.length,
+               &pitch, &velocity, &probability, &gate, &tones, &locked, &tied, &quality, &strum, &used) == 13 &&
+        i >= 0 && i < Sequencer::kPatterns && used > 0 && tones >= 0 && tones <= kMelodyTones) {
+      note.length = Clamp(note.length, 1, kMelodyMaxTicks);
+      note.pitch = (u8)Clamp(pitch, 0, 127);
+      note.velocity = (u8)Clamp(velocity, 1, 127);
+      note.probability = (u8)Clamp(probability, 0, 100);
+      note.gate = (u8)Clamp(gate, 1, 100);
+      note.tones = (u8)tones;
+      note.locked = locked != 0;
+      note.tied = tied != 0;
+      note.quality = (u8)Clamp(quality, 0, kMelodyChordCount - 1);
+      note.strum = (short)Clamp(strum, -240, 240);
+      data += used;
+      for (int tone = 0; tone < tones; ++tone) {
+        int interval, dynamics;
+        if (sscanf(data, "%d %d %n", &interval, &dynamics, &used) != 2) return;
+        note.intervals[tone] = (signed char)Clamp(interval, -int(note.pitch), 127 - int(note.pitch));
+        note.dynamics[tone] = (signed char)Clamp(dynamics, -40, 40);
+        data += used;
+      }
+      int inversion, spread, voices, dynamics, lead, custom;
+      if (tones && sscanf(data, "%d %d %d %d %d %d %n", &inversion, &spread, &voices, &dynamics, &lead, &custom, &used) == 6) {
+        note.inversion = (u8)Clamp(inversion, 0, kMelodyTones - 1);
+        note.spread = (u8)Clamp(spread, 0, 2);
+        note.voiceCount = (u8)Clamp(voices, 0, kMelodyTones);
+        note.velocitySpread = (u8)Clamp(dynamics, 0, 40);
+        note.voiceLead = lead != 0;
+        note.customCount = (u8)Clamp(custom, 0, kMelodyTones);
+        data += used;
+        for (int j = 0; j < note.customCount; ++j) {
+          int interval;
+          if (sscanf(data, "%d %n", &interval, &used) != 1) return;
+          note.custom[j] = (signed char)Clamp(interval, -36, 48);
+          data += used;
+        }
+      }
+      if (const char* edits = strstr(data, "edits=")) {
+        edits += 6;
+        for (int ln, value; sscanf(edits, "%d:%d%n", &ln, &value, &used) == 2; ++edits) {
+          if (ln != LANE_VEL && ln != LANE_PROB) note.setEditValue(ln, value);
+          edits += used;
+          if (*edits != ',') break;
+        }
+      }
+      if (const char* settings = strstr(data, "voicing=")) {
+        int bass, mode, rate, octaves, gate, bassInArp;
+        if (sscanf(settings + 8, "%d,%d,%d,%d,%d,%d", &bass, &mode, &rate, &octaves, &gate, &bassInArp) == 6) {
+          note.bass = Clamp(bass, 0, 2);
+          note.arpBass = bassInArp != 0;
+          note.arp = {(u8)Clamp(mode, 0, (int)ARP_MODES - 1), (u8)Clamp(rate, 0, kArpRates - 1),
+                      (u8)Clamp(octaves, 1, 4), (u8)Clamp(gate, 1, 100)};
+        }
+      }
+      note.scaleDegrees = strstr(data, "degrees=1") != nullptr;
+      note.hasExpandedNotes = strstr(data, "forked=1") != nullptr;
+      note.expandedNote = strstr(data, "expanded=1") != nullptr;
+      note.rhythmBypass = strstr(data, "rhythmOff=1") != nullptr;
+      auto& lane = seq.pats[i].melody;
+      for (int j = 0; j < lane.count; ++j) if (lane.events[j].id == note.id) { note.id = 0; break; }
+      lane.add(note);
     }
   } else if (!strncmp(c, "dur ", 4)) {
     int i = -1, r = -1, pos = 0;
@@ -1280,6 +2073,10 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
         static const int kN[kTempoMods] = {1, 1, 1, 2, 3, 1, 4, 3, 2, 3, 4}, kD[kTempoMods] = {4, 3, 2, 3, 4, 1, 3, 2, 1, 1, 1};
         int k = Clamp(atoi(t + 5), 0, kTempoMods - 1);
         if (seq.tmLegacy && i == seq.current) { seq.tmNum = kN[k]; seq.tmDen = kD[k]; }
+      }
+      if ((t = strstr(c, "link="))) {
+        int link = atoi(t + 5);
+        AtomicStore(&P.link, link > 0 && link <= kEngines * Sequencer::kPatterns ? link : 0);
       }
       if ((t = strstr(c, "lock="))) P.locked = atoi(t + 5) != 0;
       if ((t = strstr(c, "tlock="))) sscanf(t + 6, "%u,%u", &P.lockLo, &P.lockHi);
@@ -1368,6 +2165,44 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
     }
   } else if (!strncmp(c, "folder ", 7)) {
     lastFolder = c + 7;
+  } else if (!strncmp(c, "asglfo ", 7)) {
+    int l;
+    float v[4];
+    int imported = 0;
+    if (sscanf(c + 7, "%d %f %f %f %f %d", &l, &v[0], &v[1], &v[2], &v[3], &imported) >= 5 && l >= 0 && l < 2) {
+      AtomicStore(&eng.percussionGlfo.imported, imported ? 1 : 0);
+      for (int j = 0; j < 4; ++j) eng.percussionGlfo.set(l, j, v[j]);
+    }
+  } else if (!strncmp(c, "psyn ", 5)) {
+    int pad, version, mode, read = 0;
+    if (sscanf(c + 5, "%d %d %d%n", &pad, &version, &mode, &read) == 3 && (version == 1 || version == 2) &&
+        pad >= 0 && pad < Engine::kPads) {
+      auto& patch = eng.pads[pad].percussion;
+      patch = PercPatch();
+      // Older projects used a one-shot attack/hold/decay pad envelope.
+      patch.set(PS_PAD_ADHSR, 0);
+      const char* t = c + 5 + read;
+      int key;
+      float value;
+      while (sscanf(t, "%d:%f%n", &key, &value, &read) == 2) {
+        if (key >= 0 && key < PS_COUNT) patch.set(key, value);
+        t += read;
+      }
+      AtomicStore(&patch.mode, Clamp(mode, int(PS_SAMPLE), version == 2 ? int(PS_SILENT) : int(PS_HYBRID)));
+    }
+  } else if (!strncmp(c, "psgraph ", 8)) {
+    int pad, index, used = 0;
+    PercGraph graph;
+    if (sscanf(c + 8, "%d %d %n", &pad, &index, &used) == 2 && used &&
+        pad >= 0 && pad < Engine::kPads && index >= 0 && index < 4 &&
+        PercParseGraph(c + 8 + used, graph))
+      eng.pads[pad].percussion.setGraph(index, graph);
+  } else if (!strncmp(c, "psmod ", 6)) {
+    int pad, version, source, dest;
+    float depth;
+    if (sscanf(c + 6, "%d %d %d %d %f", &pad, &version, &source, &dest, &depth) == 5 && version == 1 &&
+        pad >= 0 && pad < Engine::kPads)
+      eng.pads[pad].percussion.setRoute(source, dest, depth);
   } else if (!strncmp(c, "padname ", 8)) {
     int i = atoi(c + 8);
     const char* sp = strchr(c + 8, ' ');
@@ -1520,7 +2355,11 @@ void Plugin::restoreLocks(int e, LockKeep* k) {
     if (!o) continue;
     Pattern& P = seqs[e].pats[i];
     if (o->locked) P = *o;
-    else for (int r = 0; r < Pattern::kRows; r++) if (o->trackLocked(r)) P.copyRowFrom(*o, r);
+    else {
+      for (int r = 0; r < Pattern::kRows; r++) if (o->trackLocked(r)) P.copyRowFrom(*o, r);
+      if ((o->melody.count && o->trackLocked(o->melody.source)) ||
+          (P.melody.count && o->trackLocked(P.melody.source))) P.melody = o->melody;
+    }
     delete o;
   }
   if (k->any) setStatus("Locked pads, layers and patterns were kept");
@@ -1529,17 +2368,19 @@ void Plugin::restoreLocks(int e, LockKeep* k) {
 
 bool Plugin::loadEngineText(int e, const char* text, bool kitOnly) {
   if (!StateHeader(text)) return false;
+  AudioPause pause(this);
   LockKeep* lk = keepLocks(e, true, !kitOnly);
   bool ok = loadEngineTextRaw(e, text, kitOnly);
   restoreLocks(e, lk);
+  publishMelodies();
   return ok;
 }
 
 bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
   if (!StateHeader(text)) return false;
   loadSerial++;   // 9.27: an undo step in the editor (was: a new history)
-  static const char* global[] = {"master", "gmix ", "auxname ", "gxr ", "ui ", "ename ", "scenecfg ", "scene ", "scenename ", "scenestart ", "song ", "clip ", "folder ", "lanes", "edit", "drag ", "engine "};
-  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "p ", "tmod ", "swt ", "tcol ", "tlen ", "dur "};
+  static const char* global[] = {"master", "padsoloscope ", "gmix ", "auxname ", "gxr ", "ui ", "ename ", "scenecfg ", "scene ", "scenename ", "scenestart ", "song ", "clip ", "folder ", "lanes", "edit", "drag ", "engine "};
+  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "p ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord ", "mrhy ", "mrstep ", "mrtime ", "mrshape ", "mcrhy ", "mcrtime ", "mcrshape ", "mrender ", "mci ", "mcix ", "mcb ", "mcbx ", "mcext "};
   int keep = cur;
   // 10.16 (as designed): an engine file brings the engine's name, kit name and Global Mixer channel (reset first, then
   // the file's), while the engine's current pattern and Pattern power stay as they are
@@ -1553,10 +2394,16 @@ bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
     kitLabel[e][0] = 0;
   }
   if (kitOnly) {   // the pads only: keep the patterns
+    setKeyboardPitch(e, 0);
+    setKeyboardArp(e, {});
     int ep = AtomicLoad(&engs[0].epoch);
     Engine& d = engs[e];
+    AtomicStore(&d.percussionGlfo.imported, 0);
+    for (int l = 0; l < 2; ++l) for (int j = 0; j < 4; ++j)
+      d.percussionGlfo.set(l, j, j == 0 ? 1.f : 0.f);
     for (int i = 0; i < Engine::kPads; i++) {
       d.clearPad(i);
+      d.pads[i].percussion = PercPatch();
       d.pads[i].p = PadParams();
       d.pads[i].p.note = 36 + i;
       for (int l = 1; l < Pad::kLayers; l++) d.pads[i].layerP(l) = PadParams();
@@ -1567,7 +2414,7 @@ bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
     for (int k = 0; k < kXRoutes; k++) d.xr[k] = XRoute();
   } else resetEngine(e);
   setContext(e);
-  static LoadCtx x;
+  LoadCtx x;
   x.v1 = false;
   x.ver = StateHeader(text);
   x.missing = 0;
@@ -1628,12 +2475,12 @@ bool Plugin::loadEngineTextRaw(int e, const char* text, bool kitOnly) {
 }
 
 // ---- parts: which lines belong to a pad / pattern, and where their index sits
-static const char* const kPadKeys[] = {"pad ", "file ", "layer ", "lfile ", "chain l ", "chain p ", "fx l ", "fx p ", "padname ", "layername ", "lmark "};
-static const char* const kPatKeys[] = {"pat ", "pname ", "row ", "lane ", "var ", "tlen ", "dur "};
+static const char* const kPadKeys[] = {"psyn ", "psmod ", "psgraph ", "pad ", "file ", "layer ", "lfile ", "chain l ", "chain p ", "fx l ", "fx p ", "padname ", "layername ", "lmark "};
+static const char* const kPatKeys[] = {"pat ", "pname ", "row ", "lane ", "var ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mchord ", "mrhy ", "mrstep ", "mrtime ", "mrshape ", "mcrhy ", "mcrtime ", "mcrshape ", "mrender ", "mci ", "mcix ", "mcb ", "mcbx ", "mcext "};
 // the index token of a part line: [*a, *b); -1 when the line isn't one
 static int PartIndex(const char* c, bool pad, int* a, int* b) {
   const char* const* keys = pad ? kPadKeys : kPatKeys;
-  int nk = pad ? 11 : 7;
+  int nk = pad ? int(sizeof kPadKeys / sizeof *kPadKeys) : int(sizeof kPatKeys / sizeof *kPatKeys);
   for (int k = 0; k < nk; k++) {
     size_t n = strlen(keys[k]);
     if (strncmp(c, keys[k], n)) continue;
@@ -1661,6 +2508,9 @@ void Plugin::slotsUsed(int e, int pad, bool* used) {
   Engine& en = engs[Clamp(e, 0, kEngines - 1)];
   for (int q = 0; q < Engine::kPads; q++) {
     if (pad >= 0 && q != pad) continue;
+    const u32 synthSources = en.pads[q].percussion.transModSources();
+    for (int k = 0; k < ModBank::kSlots; ++k)
+      if (synthSources & (1u << (MS_SLOT1 + k))) used[k] = true;
     for (int l = 0; l < Pad::kLayers; l++)
       for (int r = 0; r < kModRoutes; r++) {
         const ModRoute& mr = en.pads[q].layerP(l).mod[r];
@@ -1735,8 +2585,41 @@ Str Plugin::savePart(int kind, int e, int idx) {
   return out;
 }
 
+Str Plugin::saveInstrument(int e, int pad) {
+  e = Clamp(e, 0, kEngines - 1);
+  pad = Clamp(pad, 0, Engine::kPads - 1);
+  Str part = savePart(PART_PAD, e, pad);
+  const auto& lane = seqs[e].pats[Clamp(seqs[e].current, 0, Sequencer::kPatterns - 1)].melody;
+  const bool bound = (lane.count || lane.nextId || lane.root || lane.source || lane.seed) && lane.source == pad;
+  const int root = bound ? lane.root : Clamp(engs[e].pads[pad].p.note, 0, 127);
+  const int key = bound ? lane.key : SpreadPitchClass(root);
+  Str out;
+  // The pad part ends with "end\n". Keep the metadata outside the pad data.
+  out.set(part.c(), Max(0, part.len - 4));
+  out += Str::fmt("minstrument 1 %d %d %d %d %d\n", root, key, bound ? lane.scale : 0,
+                  bound ? lane.mono : 1, bound ? lane.glideMs : 0).c();
+  out += "end\n";
+  return out;
+}
+
 bool Plugin::loadPart(int kind, int e, int idx, const char* text) {
   if (!StateHeader(text)) return false;
+  AudioPause pause(this);
+  int instrumentRoot = 0, instrumentKey = 0, instrumentScale = 0, instrumentMono = 0, instrumentGlide = 0;
+  const char* instrument = kind == PART_PAD ? strstr(text, "\nminstrument ") : nullptr;
+  if (instrument) {
+    int version = 0;
+    if (sscanf(instrument + 13, "%d %d %d %d %d %d", &version, &instrumentRoot, &instrumentKey,
+               &instrumentScale, &instrumentMono, &instrumentGlide) != 6 || version != 1 ||
+        instrumentRoot < 0 || instrumentRoot > 127 || instrumentKey < 0 || instrumentKey > 11 ||
+        instrumentScale < 0 || instrumentScale >= kSpreadScaleCount || instrumentMono < 0 || instrumentMono > 2 ||
+        instrumentGlide < 0 || instrumentGlide > 1000) return false;
+    const int ee = Clamp(e, 0, kEngines - 1), dest = Clamp(idx, 0, Engine::kPads - 1);
+    const auto& pat = seqs[ee].pats[Clamp(seqs[ee].current, 0, Sequencer::kPatterns - 1)];
+    if (!lockRestoring && (pat.trackLocked(dest) || (pat.melody.count && pat.trackLocked(Clamp(pat.melody.source, 0, Engine::kPads - 1))))) {
+      setStatus("The current melodic pattern is locked"); return false;
+    }
+  }
   if (kind == PART_PAD || kind == PART_PATTERN || kind == PART_PATBANK) {   // 9.31: locked things stay as they are
     int ee = Clamp(e, 0, kEngines - 1);
     if (kind == PART_PAD && engs[ee].pads[Clamp(idx, 0, Engine::kPads - 1)].p.dlock && !lockRestoring) {
@@ -1776,6 +2659,7 @@ bool Plugin::loadPart(int kind, int e, int idx, const char* text) {
         d.xr[k] = XRoute();
     int note = d.pads[idx].p.note;
     d.clearPad(idx);
+    d.pads[idx].percussion = PercPatch();
     d.pads[idx].p = PadParams();
     for (int l = 1; l < Pad::kLayers; l++) d.pads[idx].layerP(l) = PadParams();
     for (int l = 0; l < Pad::kLayers; l++)
@@ -1792,7 +2676,7 @@ bool Plugin::loadPart(int kind, int e, int idx, const char* text) {
   } else if (kind == PART_MAPS) nMaps = 0;
   int keep = cur;
   setContext(e);
-  static LoadCtx x;
+  LoadCtx x;
   x.v1 = false;
   x.ver = StateHeader(text);
   x.missing = 0;
@@ -1833,6 +2717,12 @@ bool Plugin::loadPart(int kind, int e, int idx, const char* text) {
   }
   setContext(keep);
   if (x.missing) setStatus(Str::fmt("%d sample%s not found", x.missing, x.missing == 1 ? "" : "s").c());
+  if (instrument) {
+    auto& lane = seqs[e].pats[Clamp(seqs[e].current, 0, Sequencer::kPatterns - 1)].melody;
+    lane.source = idx; lane.root = instrumentRoot; lane.key = instrumentKey; lane.scale = instrumentScale;
+    lane.mono = instrumentMono; lane.glideMs = instrumentGlide;
+  }
+  if (kind == PART_PATTERN || kind == PART_PATBANK || instrument) publishMelodies();
   return true;
 }
 
@@ -1880,12 +2770,12 @@ bool Plugin::liveNote(int e, int note, int vel, long long at, double spb) {
   };
   const double stepS = Max(1.0, seqs[e].stepBeats() * spb);   // a step of the engine's current pattern, in samples
   if (!nLiveHits)   // old Pad FX values go (all of them when no queued hit still reads them; else each pad's own below)
-    for (Pattern::PfxGraph& q : P.pfxg) q.lane = 0;
+    for (Pattern::StepGraph& q : P.stepGraphs) q.lane = 0;
   for (int pad = 0; pad < Engine::kPads; pad++) {
     en.noteMods[pad] = nullptr;
     en.noteSkip[pad] = false;
     if (en.pads[pad].p.note != note) continue;
-    if (nLiveHits) P.clearPfx(pad, -1);
+    if (nLiveHits) P.clearSparseRow(pad);
     for (int l = LANE_PAN; l < LANE_COUNT; l++)
       P.set(l, pad, 0, liveCC[e][l] >= 0 && laneCC[e][l] >= 0 ? LaneFromCC(l, liveCC[e][l]) : kLanes[l].def);
     u32 vr = 0;
@@ -1909,6 +2799,7 @@ bool Plugin::liveNote(int e, int note, int vel, long long at, double spb) {
         h.e = e; h.pad = pad; h.vel = v; h.key = j == 0 ? tok : -1;
         h.gate = reps == 1 ? -1 : Max(1, (int)(stepS / reps));
         h.mods = mods[pad];
+        h.mods.repeatRamp = reps > 1 ? 1.f - float(j) / (reps - 1) : 0.f;
       }
     } else if (!roll(prob)) en.noteSkip[pad] = true;
   }
@@ -1958,8 +2849,8 @@ void Plugin::midiCCMap(int e, int pat, int* ccOf) {
 
 void Plugin::patternToMidi(int e, int pat, Vec<u8>& out) {
   e = Clamp(e, 0, kEngines - 1);
-  const Pattern& P = seqs[e].pats[Clamp(pat, 0, Sequencer::kPatterns - 1)];
-  const int ppq = 96;
+  const Pattern& P = PlaybackPattern(*this, e, pat);
+  const int ppq = P.melody.count ? kMelodyPPQ : 96;
   double sb = StepBeats(P.res) / seqs[e].tmRatio();
   struct N { int tick, on, note, vel; };   // on: 0 note-off, 1 note-on, 2 CC (note = the controller)
   static const int kMaxEv = 65536;
@@ -2008,6 +2899,71 @@ void Plugin::patternToMidi(int e, int pat, Vec<u8>& out) {
       ev[n++] = {t0, 1, note, P.vel[r][s]};
       ev[n++] = {t1, 0, note, 0};
     }
+  const Melody& lane = P.melody;
+  if (lane.count) {
+    const int limit = Max(1, (int)lround(L * sb * ppq));
+    const int limitTicks = (int)lround(L * StepBeats(P.res) * kMelodyPPQ);
+    struct PitchedMidi { int start, end, pitch, velocity, order; };
+    for (long pass = 0; pass * L < total; ++pass) {
+      PitchedMidi mono[kMelodyEvents * 8];
+      int monoCount = 0;
+      for (int i = 0; i < lane.count; ++i) {
+        const auto& note = lane.events[i];
+        if (!MelodyEventAudible(lane, note, sq.editorView)) continue;
+        if (!note.probability || MelodyTieContinuation(lane, note)) continue;
+        const int len = MelodyTiedTicks(lane, note);
+        const int pitchOffset = note.editValue(LANE_OCTAVE) * 12 + note.editValue(LANE_COARSE) +
+                                (int)lround(note.editValue(LANE_FINE) / 100.0);
+        const bool monoNote = lane.mono != 0 && !note.expandedNote &&
+                              !(note.tones && (sq.editorView == 2 || (note.hasExpandedNotes && lane.renderedPlayback == 1)));
+        const MelodyRhythm noRhythm = {};
+        const auto& rhythm = note.rhythmBypass ? noRhythm : note.tones ? ChordRhythm(lane, note) : lane.rhythm[0];
+        RhythmSlices slices(rhythm, note.start, note.start + len, 0, limitTicks,
+                            note.tones && note.chordRhythm.steps ? note.start : 0);
+        int sliceStart, sliceEnd;
+        while (n < kMaxEv - 1 && slices.next(sliceStart, sliceEnd)) {
+        MelodyEvent shaped = note;
+        if (rhythm.enabled && rhythm.steps > 0) { shaped.start = sliceStart; shaped.length = sliceEnd - sliceStart; }
+        ShapeRhythmEvent(lane, shaped, rhythm, slices.lastCell);
+        MelodyTones tones(shaped, monoNote, sliceEnd - sliceStart, 0, limitTicks, false);
+        MelodyTone tone;
+        while (n < kMaxEv - 1 && tones.next(tone)) {
+          double on, off;
+          sq.melodyTiming(P, note, tone.start, tone.end - note.start, on, off);
+          const int start = (int)(pass * limit);
+          const int a = start + Clamp((int)lround(on * ppq), 0, limit - 1);
+          if (a >= cycleEnd) continue;
+          const int b = Clamp(start + (int)lround(off * ppq), a + 1, Min(start + limit, cycleEnd));
+          const int pitch = Clamp(tone.pitch + pitchOffset, 0, 127);
+          const int vel = tone.velocity;
+          const int reps = Min(note.editValue(LANE_REPEAT), b - a);
+          for (int repeat = 0; repeat < reps && n < kMaxEv - 1; ++repeat) {
+            const int begin = a + (b - a) * repeat / reps;
+            const int end = a + (b - a) * (repeat + 1) / reps;
+            if (monoNote) {
+              mono[monoCount] = {begin, end, pitch, vel, monoCount};
+              ++monoCount;
+            } else {
+              ev[n++] = {begin, 1, pitch, vel};
+              ev[n++] = {end, 0, pitch, 0};
+            }
+          }
+        }
+        }
+      }
+      if (!lane.mono) continue;
+      std::sort(mono, mono + monoCount, [](const auto& a, const auto& b) {
+        return a.start == b.start ? a.order < b.order : a.start < b.start;
+      });
+      for (int i = 0; i < monoCount && n < kMaxEv - 1; ++i) {
+        const auto& note = mono[i];
+        if (i + 1 < monoCount && note.start == mono[i + 1].start) continue;
+        const int end = i + 1 < monoCount ? Min(note.end, mono[i + 1].start) : note.end;
+        ev[n++] = {note.start, 1, note.pitch, note.velocity};
+        ev[n++] = {end, 0, note.pitch, 0};
+      }
+    }
+  }
   // by time; at the same tick note-offs first (stable: each note stays right after its own CCs)
   static int order[kMaxEv], tmp[kMaxEv];
   for (int i = 0; i < n; i++) order[i] = i;
@@ -2234,7 +3190,7 @@ Str Plugin::saveEngineText(int e, bool kitOnly) {
   char mark[16];
   sprintf(mark, "engine %d", e);
   bool in = false;
-  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "tmod ", "swt ", "tcol ", "tlen ", "dur "};
+  static const char* pattern[] = {"seq ", "pat ", "row ", "lane ", "var ", "pname ", "tmod ", "swt ", "tcol ", "tlen ", "dur ", "melody ", "mnote ", "mgen ", "mgenx ", "mrange ", "mview ", "mchord ", "mrhy ", "mrstep ", "mrtime ", "mrshape ", "mcrhy ", "mcrtime ", "mcrshape ", "mrender ", "mci ", "mcix ", "mcb ", "mcbx ", "mcext "};
   while (*t) {
     const char* eol = strchr(t, '\n');
     int len = eol ? (int)(eol - t) : (int)strlen(t);
@@ -2299,6 +3255,7 @@ bool Plugin::loadPadFile(int pad, const char* path, int layer) {
   }
   eng.setLayerSample(pad, layer, s);
   eng.pads[pad].layerMissing(layer) = "";
+  if (!shareLoaded && !fileRestore) eng.pads[pad].layerP(layer).sliceFadeMs = 0;
   if (prefs.resetLayer && !shareLoaded && !fileRestore) {   // 9.27: Reset layer settings on load
     PadParams& lp = eng.pads[pad].layerP(layer);
     PadParams o = lp;
@@ -2406,8 +3363,101 @@ void Plugin::process(float** in, float** out, int n) {
   midiOutBase = 0;
   hostSubBeats = 0;
 }
+void Plugin::publishMelodies() {
+  int available = 0;
+  while (!__atomic_compare_exchange_n(&melodyExchange, &available, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+    available = 0;
+  for (int e = 0; e < kEngines; ++e) for (int pat = 0; pat < Sequencer::kPatterns; ++pat) {
+    const auto& src = seqs[e].pats[pat].melody;
+    auto& dst = melodyStaged[e][pat];
+    auto publish = [&](const Melody& source) {
+      const size_t size = offsetof(Melody, events) + sizeof(MelodyEvent) * source.count;
+      if (memcmp(&source, &dst, size) == 0) return;
+      memcpy(&dst, &source, size);
+      stagedTakePosition[e][pat] = AtomicLoad(&pitchedRead);
+      melodyPending[e][pat] = true;
+      AtomicStore(&melodyPublished, 1);
+    };
+    if (e == previewChordEngine && pat == previewChordPattern) {
+      if (e == previewRhythmEngine && pat == previewRhythmPattern && !previewRhythmChord && previewRhythmKind == 1) {
+        Melody preview = previewChordMelody;
+        preview.rhythm[1] = previewRhythm;
+        publish(preview);
+      } else publish(previewChordMelody);
+    } else if (e == previewRhythmEngine && pat == previewRhythmPattern) {
+      Melody preview = src;
+      if (previewRhythmChord) {
+        for (int i = 0; i < preview.count; ++i) if (preview.events[i].id == previewRhythmChord) {
+          preview.events[i].chordRhythm = previewRhythmInherit ? MelodyRhythm{} : previewRhythm;
+          // Rendered notes remain independent. Audition the original chord part.
+          if (preview.renderedPlayback == 2) preview.renderedPlayback = 1;
+          break;
+        }
+      } else {
+        preview.rhythm[previewRhythmKind] = previewRhythm;
+        if (previewRhythmKind == 0 && previewRhythm.enabled)
+          for (int i = 0; i < preview.count; ++i) if (!preview.events[i].tones) preview.events[i].rhythmBypass = false;
+      }
+      publish(preview);
+    } else publish(src);
+  }
+  AtomicStore(&melodyExchange, 0);
+}
+
+// A single bounded snapshot, copied without waiting on the audio thread.
+void Plugin::publishStepPreview(int engine, int pattern, int pad, const u8* velocity) {
+  int available;
+  do { available = 0; } while (!__atomic_compare_exchange_n(&stepPreviewExchange, &available, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED));
+  stepPreviewStaged.engine = engine;
+  stepPreviewStaged.pattern = pattern;
+  stepPreviewStaged.pad = pad;
+  if (velocity) memcpy(stepPreviewStaged.velocity, velocity, sizeof stepPreviewStaged.velocity);
+  AtomicStore(&stepPreviewPending, 1);
+  AtomicStore(&stepPreviewExchange, 0);
+}
+void Plugin::receiveStepPreview() {
+  if (!AtomicLoad(&stepPreviewPending)) return;
+  int available = 0;
+  if (!__atomic_compare_exchange_n(&stepPreviewExchange, &available, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+  stepPreviewAudio = stepPreviewStaged;
+  AtomicStore(&stepPreviewPending, 0);
+  AtomicStore(&stepPreviewExchange, 0);
+}
+
+void Plugin::receiveMelodies() {
+  if (!AtomicLoad(&melodyPublished)) return;
+  int available = 0;
+  if (!__atomic_compare_exchange_n(&melodyExchange, &available, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
+  bool any = false;
+  for (int e = 0; e < kEngines; ++e) for (int pat = 0; pat < Sequencer::kPatterns; ++pat) {
+    const auto& src = melodyStaged[e][pat];
+    auto& dst = melodyAudio[e][pat];
+    if (melodyPending[e][pat]) {
+      memcpy(&dst, &src, offsetof(Melody, events) + sizeof(MelodyEvent) * src.count);
+      // Takes completed since the editor snapshot still play on the next loop.
+      for (int i = Max(stagedTakePosition[e][pat], pitchedWrite - kPitchedTakes); i < pitchedWrite; ++i) {
+        const auto& take = pitchedTakes[i % kPitchedTakes];
+        if (take.engine == e && take.pattern == pat && take.state == AtomicLoad(&stateSerial))
+          appendPitchedTake(dst, take);
+      }
+      melodyPending[e][pat] = false;
+    }
+    any |= dst.count != 0;
+  }
+  hasMelodyAudio = any;
+  AtomicStore(&melodyPublished, 0);
+  AtomicStore(&melodyExchange, 0);
+}
+
 void Plugin::processBlock(float** in, float** out, int n) {
-  if (AtomicLoad(&liveResetReq)) { liveClear(); AtomicStore(&liveResetReq, 0); }
+  if (AtomicLoad(&liveResetReq)) {
+    liveClear();
+    for (auto& arp : keyboardArpRun) arp = {};
+    for (auto& engine : inputNotes) for (auto& note : engine) AtomicStore(&note, u8(0));
+    memset(keyboardAliasEngine, 0, sizeof keyboardAliasEngine);
+    memset(selectedInputOwner, 0, sizeof selectedInputOwner);
+    AtomicStore(&liveResetReq, 0);
+  }
   const long long clkBlock = clockSamples;   // (10.39: the later hits of host notes count from here)
   clockSamples += n;
   for (int c = 0; c < 2; c++) {   // 9.30: the Sampler's External input (copied before anything writes the outputs)
@@ -2417,6 +3467,8 @@ void Plugin::processBlock(float** in, float** out, int n) {
   }
   if (AtomicLoad(&panicFx)) {   // 9.97: Panic - delays and reverbs stop ringing too ("stop all playing audio")
     AtomicStore(&panicFx, 0);
+    bus->followPrevious = {};
+    bus->duckCapture = false;
     forEachChain([&](FxChain& c) { for (int k = 0; k < FxChain::kSlots; k++) if (FxDsp* d = AtomicLoad(&c.s[k].dsp)) d->reset(); });
   }
   // denormals off for this thread (flush-to-zero + denormals-are-zero)
@@ -2437,6 +3489,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
   double tmp = ti && (ti->flags & kVstTempoValid) && ti->tempo > 1 ? ti->tempo : offlineClock ? renderTempo : 120.0;
   double spb = sr * 60.0 / tmp;   // samples per beat
   bool hostPlay = ti && (ti->flags & kVstTransportPlaying) && (ti->flags & kVstPpqPosValid);
+  const bool hostStarted = hostPlay && !hostRunning;
   bool internal = AtomicLoad(&internalPlay);
   bool running = false;
   double beat0 = 0;
@@ -2461,6 +3514,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
     counting = false;
     if (internal) AtomicStore(&internalPlay, false);   // the host took over
   } else if (internal && !lastInternal && prefs.preRoll > 0 && (!prefs.preRollRecOnly || recOn)) {
+    countedIn = false;
     counting = true;   // 9.27: the pre-roll - the metronome counts in before the transport moves
     countPos = 0;
     countLen = prefs.preRoll * barBeats;
@@ -2510,7 +3564,44 @@ void Plugin::processBlock(float** in, float** out, int n) {
   for (int e = 0; e < kEngines; e++) { seqs[e].tempo = tmp; seqs[e].hostRunning = hostPlay; engs[e].tempo = tmp; engs[e].fxTempo = tmp; }
   for (int e = 0; e < kEngines; e++) engs[e].repDefer = (padRepeat || rptMidi) && repeatSync && running;   // 9.70
   double beat1 = beat0 + n / spb;
-  bool songRec = song.on && recOn && running;
+  if (hostPlay && recOn && (!wasRecording || hostStarted || hostCountRemaining < 0))
+    hostCountRemaining = prefs.preRoll * barBeats;
+  if (!recOn || !hostPlay) {
+    hostRecordReady = -1;
+    hostCountRemaining = -1;
+  } else hostRecordReady = beat0 + Max(0.0, hostCountRemaining);
+  captureReady = running && recOn && (!hostPlay || beat0 >= hostRecordReady - 1e-8);
+  wasRecording = recOn;
+  receiveMelodies();
+  receiveStepPreview();
+  auto noteOffset = [&](const OutNote& note) {
+    if (!note.melodic) return note.left;
+    return (int)lround(Clamp((note.endBeat - beat0) * spb, -2147483000.0, 2147483000.0));
+  };
+  auto endMelodyMidi = [&](int engine, int offset) {
+    for (int i = 0; i < nOutNotes;) {
+      const auto& note = outNotes[i];
+      if (!note.melodic || (engine >= 0 && note.ch != engine)) { ++i; continue; }
+      midiOut(Clamp(noteOffset(note), 0, offset), 0x80 | note.ch, note.note, 0);
+      outNotes[i] = outNotes[--nOutNotes];
+    }
+  };
+  const bool discontinuity = !running || (lastRunning && fabs(beat0 - lastEnd) > Max(1e-3, 1.0 / spb));
+  if (discontinuity)
+    for (auto& arp : keyboardArpRun)
+      for (auto& tone : arp.pattern) tone.hit.melodicPitch = -1;
+  const bool recordingPitches = captureReady && !song.on && !offlineClock;
+  if (!recordingPitches || discontinuity)
+    for (auto& engine : heldTakes) for (auto& take : engine)
+      if (take.pattern >= 0) finishPitchedTake(take, lastEnd);
+  if (discontinuity) endMelodyMidi(-1, 0);
+  for (int e = 0; e < kEngines; ++e) if (melodyPlayPattern[e] >= 0) {
+    if (discontinuity) {
+      engs[e].releaseMelody();
+      melodyPlayPattern[e] = -1;
+    } else engs[e].clockMelody(beat0, spb);
+  }
+  bool songRec = song.on && captureReady;
   if (running && !lastRunning) {
     modBank.resetTransport();   // 9.29: Reset at transport start
     // 10.30: new Variance draws for this play (from the engine's own dice) - unless it resumes exactly where the last
@@ -2548,6 +3639,43 @@ void Plugin::processBlock(float** in, float** out, int n) {
     for (int e = 0; e < kEngines; e++) recLive[e] = false;
   }
 
+  int keyboardPitch[kEngines];
+  for (int e = 0; e < kEngines; ++e) {
+    const auto& q = seqs[e];
+    keyboardPitch[e] = inputKeyboardRoot(e);
+    if (keyboardPitch[e] <= 0 && keyboardWasActive[e]) {
+      engs[e].releaseKeyboard();
+      memset(keyboardArpRun[e].held, 0, sizeof keyboardArpRun[e].held);
+    }
+    keyboardWasActive[e] = keyboardPitch[e] > 0;
+    if (arpPowerChanged[e]) {
+      endMelodyMidi(e, 0);
+      auto& run = keyboardArpRun[e];
+      if (keyboardPitch[e] > 0) for (int note = 0; note < 128; ++note) if (run.held[note]) {
+        if (q.keyboardArp.enabled) { run.next = clkBlock; break; }
+        int pitches[kMelodyTones + 1];
+        const int count = keyboardChordPitches(e, note, pitches);
+        for (int i = 0; i < count; ++i)
+          triggerKeyboard(e, keyboardPitch[e] - 1, pitches[i], run.held[note], Engine::kKeyboardKey + note);
+      }
+    }
+  }
+  // Selected Engine routes notes from every input channel to the selected engine.
+  // Remember the destination at note-on so switching tabs while holding a key releases the right voice.
+  const bool selectedInput = AtomicLoad(&midiSelectedEngine) != 0;
+  for (int i = 0; i < nev; ++i) {
+    Ev& ev = evs[i];
+    const int ch = ev.st & 15, type = ev.st & 0xF0;
+    if (type != 0x90 && type != 0x80) continue;
+    u8& owner = selectedInputOwner[ch][ev.d1];
+    if (type == 0x90 && ev.d2 && selectedInput) {
+      owner = (u8)(Clamp(cur, 0, kEngines - 1) + 1);
+      ev.st = (u8)(type | (owner - 1));
+    } else if ((type == 0x80 || !ev.d2) && owner) {
+      ev.st = (u8)(type | (owner - 1));
+      owner = 0;
+    }
+  }
   // ---- 9.23: MIDI channel 9 and 16 play the selected engine (16: except the scene notes 52 - 63)
   {
     int ce = Clamp(cur, 0, kEngines - 1);
@@ -2556,14 +3684,22 @@ void Plugin::processBlock(float** in, float** out, int n) {
       int ch = ev.st & 0x0F, ty = ev.st & 0xF0;
       bool note = ty == 0x80 || ty == 0x90;
       if (ty == 0xB0 && ev.d1 != 1) continue;   // controllers keep their channel (mappings); the mod wheel follows
-      if (ch == 8 || (ch == 15 && !(note && ev.d1 >= 52 && ev.d1 < 64))) ev.st = (u8)(ty | ce);
+      if (ch != 8 && (ch != 15 || (note && ev.d1 >= 52 && ev.d1 < 64))) continue;
+      int target = ce;
+      if (note) {
+        u8& heldEngine = keyboardAliasEngine[ch == 15][ev.d1];
+        const bool on = ty == 0x90 && ev.d2 > 0;
+        if (heldEngine) target = heldEngine - 1;
+        heldEngine = on && keyboardPitch[target] > 0 ? target + 1 : 0;
+      }
+      ev.st = (u8)(ty | target);
     }
   }
   // ---- 9.27: G#6 (104) holds Erase mode, F#6 (102) holds Rpt, on channels 1-9 (9 = the selected engine)
   for (int i = 0; i < nev; i++) {
     Ev& ev = evs[i];
     int ch = ev.st & 0x0F, ty = ev.st & 0xF0;
-    if (ch >= kEngines || (ty != 0x90 && ty != 0x80) || (ev.d1 != 104 && ev.d1 != 102)) continue;
+    if (ch >= kEngines || keyboardPitch[ch] > 0 || (ty != 0x90 && ty != 0x80) || (ev.d1 != 104 && ev.d1 != 102)) continue;
     bool on = ty == 0x90 && ev.d2 > 0;
     if (ev.d1 == 104) eraseMidi = on ? eraseMidi | 1u << ch : eraseMidi & ~(1u << ch);
     else rptMidi = Max(0, rptMidi + (on ? 1 : -1));
@@ -2630,7 +3766,9 @@ void Plugin::processBlock(float** in, float** out, int n) {
     if (ch == 9) { sc.midiEngine = ev.d1 / 16 % kEngines; sc.midiPad = ev.d1 % 16; }
     else if (ch < kEngines) {
       sc.midiEngine = ch;
-      for (int k = 0; k < Engine::kPads && sc.midiPad < 0; k++) if (engs[ch].pads[k].p.note == ev.d1) sc.midiPad = k;
+      if (keyboardPitch[ch] > 0) sc.midiPad = inputKeyboardPad(ch);
+      else for (int k = 0; k < Engine::kPads && sc.midiPad < 0; k++)
+        if (engs[ch].pads[k].p.note == ev.d1) sc.midiPad = k;
     }
   }
   // ---- 9.27: Erase mode - the held pads' events go as the playhead passes them (before they are collected)
@@ -2663,7 +3801,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
     struct Act { int at; int kind; int v; double beat; };
     Act acts[160];
     int na = 0;
-    for (int i = 0; i < nev && na < 120; i++) {
+    for (int i = 0; keyboardPitch[e] <= 0 && i < nev && na < 120; i++) {
       Ev& ev = evs[i];
       int type = ev.st & 0xF0;
       int pat = ev.d1 - Sequencer::kPatternNoteLow;
@@ -2694,20 +3832,55 @@ void Plugin::processBlock(float** in, float** out, int n) {
     for (int i = 1; i < na; i++)   // by time; at the same sample an end comes before a start
       for (int j = i; j > 0 && (acts[j].at < acts[j - 1].at || (acts[j].at == acts[j - 1].at && acts[j].kind == 3 && acts[j - 1].kind == 2)); j--)
         Swap(acts[j], acts[j - 1]);
+    auto collectSegment = [&](int from, int to) {
+      if (!running || to <= from) return;
+      const int destPat = Clamp(q.current, 0, Sequencer::kPatterns - 1);
+      const int resolved = resolvePattern(e, destPat);
+      const int srcEngine = resolved / Sequencer::kPatterns, srcPat = resolved % Sequencer::kPatterns;
+      const Pattern& play = seqs[srcEngine].pats[srcPat];
+      const Pattern* linked = resolved != e * Sequencer::kPatterns + destPat ? &play : nullptr;
+      const Melody* pitched = nullptr;
+      if (hasMelodyAudio || melodyPlayPattern[e] >= 0) {
+        const int pat = destPat;
+        const auto& lane = melodyAudio[srcEngine][srcPat];
+        const Pattern& pattern = play;
+        const int source = Clamp(lane.source, 0, Pattern::kRows - 1);
+        const int active = lane.count && !pattern.muted(source) && (!pattern.anySolo() || pattern.soloed(source)) &&
+                           q.held && q.power && q.active ? pat : -1;
+        if (melodyPlayPattern[e] >= 0 && (active != melodyPlayPattern[e] || q.origin != melodyPlayOrigin[e])) {
+          if (nh >= kMaxHits) --nh;  // reserve space for the release
+          SeqHit cut = {};
+          cut.offset = from;
+          cut.melodicCut = true;
+          hits_[nh++] = cut;
+        }
+        melodyPlayPattern[e] = active;
+        melodyPlayOrigin[e] = q.origin;
+        if (active >= 0) pitched = &lane;
+      }
+      const double beat = beat0 + from / spb;
+      // Preserve step hits first if dense chords fill the fixed event buffer.
+      const bool stepAudition = stepPreviewAudio.engine == e && stepPreviewAudio.pattern == q.current;
+      nh += q.collect(beat, to - from, spb, from, hits_ + nh, kMaxHits - nh,
+                      stepAudition ? stepPreviewAudio.pad : -1, stepAudition ? stepPreviewAudio.velocity : nullptr, linked);
+      if (pitched) nh += q.collectMelody(*pitched, beat, to - from, spb, from, hits_ + nh, kMaxHits - nh,
+                                        AtomicLoad(&seqs[srcEngine].editorView), false, from == 0 && (arpPowerChanged[e] || !lastRunning), linked);
+    };
+    const bool sortMelody = hasMelodyAudio || melodyPlayPattern[e] >= 0;
     int segStart = 0;
     double originAfter = 0;
     bool originAfterSet = false;
     for (int i = 0; i < na; i++) {
       Act& a2 = acts[i];
       int at = Clamp(a2.at, 0, n);
-      if (a2.kind == 1 && !(a2.v == q.current && q.pats[a2.v].gated)) continue;
-      if (running && at > segStart) nh += q.collect(beat0 + segStart / spb, at - segStart, spb, segStart, hits_ + nh, kMaxHits - nh);
+      if (a2.kind == 1 && !(a2.v == q.current && PlaybackPattern(*this, e, a2.v).gated)) continue;
+      if (at > segStart) collectSegment(segStart, at);
       if (a2.kind == 0) {
         if (songRec) recLive[e] = true;   // recording the song: this lane now plays what is performed
         if (!song.on || !running || recLive[e]) {
           q.current = a2.v;
           q.held = true;
-          if (q.pats[a2.v].restart) q.origin = beat0 + at / spb;   // Restart: the pattern starts from its beginning now
+          if (PlaybackPattern(*this, e, a2.v).restart) q.origin = beat0 + at / spb;   // Restart: the pattern starts from its beginning now
           else q.origin = 0;   // 9.31: otherwise in phase with the playing position (the bar grid)
           if (running) pushTrig(TRIG_SWITCH, e, beat0 + at / spb, songRec);
         }
@@ -2725,8 +3898,8 @@ void Plugin::processBlock(float** in, float** out, int n) {
         const Scene& sc = scenes[a2.v];
         q.current = Clamp((int)sc.pat[e], 0, Sequencer::kPatterns - 1);
         q.power = sc.power[e] != 0;
-        q.held = !q.pats[q.current].gated || sceneKey == a2.v;
-        q.origin = q.pats[q.current].restart ? a2.beat : 0;   // in phase with the bar grid unless Restart
+        q.held = !PlaybackPattern(*this, e, q.current).gated || sceneKey == a2.v;
+        q.origin = PlaybackPattern(*this, e, q.current).restart ? a2.beat : 0;   // in phase with the bar grid unless Restart
         if (songRec) recLive[e] = true;
         // 10.19: due at the loop's end (Next Bar), it plays from the loop's start once play wraps there (the next block):
         //   the song records it there
@@ -2738,7 +3911,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
         if (song.on && loopSong && internal && !hostPlay && lb > la && beat0 < lb - eps && beat1 >= lb - eps && tb >= lb - eps) {
           const double wb = tb - lb > eps ? la + fmod(tb - lb, lb - la) : la;
           // (the rest of this block still plays before the wrap: the Restart origin moves once the block is done)
-          if (q.pats[q.current].restart) { originAfter = wb; originAfterSet = true; }
+          if (PlaybackPattern(*this, e, q.current).restart) { originAfter = wb; originAfterSet = true; }
           if (songRec) { tb = wb; wrapped = true; if (originAfterSet) q.origin = wb; }   // (Retro keeps the beat it landed on)
         }
         pushTrig(TRIG_SWITCH, e, tb, songRec, wrapped);
@@ -2746,7 +3919,11 @@ void Plugin::processBlock(float** in, float** out, int n) {
       }
       segStart = Max(segStart, at);
     }
-    if (running && segStart < n) nh += q.collect(beat0 + segStart / spb, n - segStart, spb, segStart, hits_ + nh, kMaxHits - nh);
+    if (segStart < n) collectSegment(segStart, n);
+    if (sortMelody) {
+      for (int i = 1; i < nh; ++i)
+        for (int j = i; j > 0 && hits_[j].offset < hits_[j - 1].offset; --j) Swap(hits_[j], hits_[j - 1]);
+    }
     nhits[e] = nh;
     if (song.on && running && !recLive[e]) { logPat[e] = q.current; logPow[e] = q.power; }   // the song's own switches
     if (originAfterSet) q.origin = originAfter;   // 10.19: a Restart pattern a scene started at the loop's end: from the loop's start
@@ -2801,6 +3978,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
   songBeat = running ? beat0 : -1;
   if (running) lastEnd = beat1;
   lastRunning = running;
+  for (bool& changed : arpPowerChanged) changed = false;
 
   // ---- render in mixer-sized pieces, stopping at every MIDI event and sequencer hit
   int pos = 0, ev_i = 0;
@@ -2813,11 +3991,33 @@ void Plugin::processBlock(float** in, float** out, int n) {
   int chunk0 = 0;
   bus->clear();
   while (pos < n) {
+    // Install this slice's clock before triggering any MIDI notes. Otherwise
+    // the first hit sees the previous block's transport (stopped on play).
+    for (int e = 0; e < kEngines; ++e) {
+      engs[e].beatNow = running ? beat0 + pos / spb : -1;
+      const double cb = countBlk ? countPos - countLen - (n - pos) / spb : 1;
+      engs[e].countBeat = recOn && !song.on && cb <= 0 && cb >= -0.5 * seqs[e].stepBeats() ? cb : 1;
+    }
+    if (pos == chunk0) {
+      const int frames = Min(kMixChunk, n - pos);
+      bus->startTriggers(frames);
+      bus->fxBeat = running ? beat0 + pos / spb : -1;
+      if (bus->duckCapture && pos < kSmpMax)
+        bus->triggers.capture(FxTriggerHistory::Outputs, smpIn[0] + pos, smpIn[1] + pos, Min(frames, kSmpMax - pos));
+    }
     while (ev_i < nev && evs[ev_i].delta <= pos) {
       Ev& ev = evs[ev_i++];
       int type = ev.st & 0xF0, ch = ev.st & 0x0F;
+      if (ch < kEngines && ev.d1 < 128 && (type == 0x90 || type == 0x80))
+        AtomicStore(&inputNotes[ch][ev.d1], u8(type == 0x90 ? ev.d2 : 0));
+      if (ch < kEngines && (type == 0x80 || (type == 0x90 && !ev.d2)) && keyboardPitch[ch] <= 0)
+        finishPitchedTake(heldTakes[ch][ev.d1], beat0 + pos / spb);
       if (type == 0xB0 && (ev.d1 == 120 || ev.d1 == 123)) {
+        for (auto& engine : inputNotes) for (auto& note : engine) AtomicStore(&note, u8(0));
+        for (auto& engine : heldTakes) for (auto& take : engine)
+          finishPitchedTake(take, running ? beat0 + pos / spb : lastEnd);
         for (int e = 0; e < kEngines; e++) engs[e].allNotesOff();
+        for (auto& arp : keyboardArpRun) arp = {};
         liveClear();
         continue;
       }
@@ -2867,6 +4067,32 @@ void Plugin::processBlock(float** in, float** out, int n) {
         for (int l = LANE_PAN; l < LANE_COUNT; l++)
           if (laneCC[ch][l] == ev.d1) { liveCC[ch][l] = (signed char)Clamp((int)ev.d2, 0, 127); lane = true; }
         if (lane) continue;
+      }
+      if (keyboardPitch[ch] > 0 && (type == 0x90 || type == 0x80)) {
+        const int velocity = type == 0x90 ? ev.d2 : 0;
+        const double inputBeat = beat0 + pos / spb;
+        const bool inputReady = running && recOn && !song.on && !offlineClock &&
+                                (!hostPlay || inputBeat >= hostRecordReady - 1e-8);
+        recordPitchedInput(ch, ev.d1, velocity, inputBeat, inputReady);
+        auto& arp = keyboardArpRun[ch];
+        if (velocity && !arp.held[ev.d1]) arp.order[ev.d1] = ++arp.orderCounter;
+        arp.held[ev.d1] = velocity;
+        if (seqs[ch].keyboardArp.enabled) {
+          const double at = clkBlock + pos;
+          if (velocity && seqs[ch].keyboardArp.shape.reset && arp.lastChordAt != at) {
+            arp.step = arp.subdivision = 0; arp.next = at; arp.lastChordAt = at;
+          }
+          if (velocity && arp.next < 0) { arp.next = at; arp.subdivision = 0; }
+        } else if (velocity) {
+          const int key = Engine::kKeyboardKey + ev.d1;
+          engs[ch].noteOff(key);
+          int pitches[kMelodyTones + 1];
+          const int count = keyboardChordPitches(ch, ev.d1, pitches);
+          for (int i = 0; i < count; ++i) triggerKeyboard(ch, keyboardPitch[ch] - 1, pitches[i], velocity, key);
+        } else {
+          engs[ch].noteOff(Engine::kKeyboardKey + ev.d1);
+        }
+        continue;
       }
       if (ch == cur && (padMode == 1 || padMode == 2 || padMode == 3) && (type == 0x90 || type == 0x80)) {   // 9.27: pad modes
         Engine& en = engs[ch];
@@ -2919,26 +4145,182 @@ void Plugin::processBlock(float** in, float** out, int n) {
     for (int e = 0; e < kEngines; e++) {
       while (hi[e] < nhits[e] && hits[e][hi[e]].offset <= pos) {
         SeqHit& sh = hits[e][hi[e]++];
-        if (sh.pad < 0) engs[e].patternRestart();
+        if (sh.melodicCut) {
+          engs[e].releaseMelody();
+          endMelodyMidi(e, sh.offset);
+          for (auto& tone : keyboardArpRun[e].pattern) tone.hit.melodicPitch = -1;
+        }
+        else if (sh.pad < 0) engs[e].patternRestart();
         else {
-          if (sh.rep) engs[e].triggerPad(sh.pad, sh.vel / 127.f, sh.gate, nullptr, KEY_REPEAT);   // (recorded)
+          if (sh.melodicPitch >= 0 && seqs[e].keyboardArp.enabled) {
+            auto& run = keyboardArpRun[e];
+            auto& tone = run.pattern[sh.melodicPitch];
+            if (tone.hit.melodicPitch < 0) run.order[sh.melodicPitch] = ++run.orderCounter;
+            const bool overlaps = tone.hit.melodicPitch >= 0 && tone.end > beat0 + pos / spb;
+            tone.end = overlaps ? Max(tone.end, sh.melodicEnd) : sh.melodicEnd;
+            tone.hit = sh;
+            if (sh.mods.melodyEdits) {
+              tone.edits = *sh.mods.melodyEdits;
+              tone.hit.mods.melodyEdits = &tone.edits;
+            }
+            const double at = clkBlock + pos;
+            if (seqs[e].keyboardArp.shape.reset && run.lastChordAt != at) {
+              run.step = run.subdivision = 0; run.next = at; run.lastChordAt = at;
+            }
+            if (run.next < 0) { run.next = at; run.subdivision = 0; }
+            continue;
+          }
+          if (sh.melodicPitch >= 0) engs[e].triggerMelody(sh, beat0 + pos / spb, spb);
+          else if (sh.rep) engs[e].triggerPad(sh.pad, sh.vel / 127.f, sh.gate, nullptr, KEY_REPEAT);   // (recorded)
           else engs[e].triggerPad(sh.pad, sh.vel / 127.f, sh.gate, &sh.mods);
           if (midiOutCC && sh.step >= 0 && sh.pat >= 0) {   // 9.22: Send CC: the graphs given a MIDI CC go out with each hit
-            const Pattern& P = seqs[e].pats[sh.pat];
+            const Pattern& P = PlaybackPattern(*this, e, sh.pat);
             for (int l = LANE_PAN; l < LANE_COUNT; l++)
               if (laneCC[e][l] >= 0) midiOut(sh.offset, 0xB0 | e, laneCC[e][l], LaneToCC(l, P.get(l, sh.pad, sh.step)));
           }
           if (midiOutNote) {   // Send Note: the hit goes out on the engine's channel with the pad's note
-            int note = Clamp((int)engs[e].pads[sh.pad].p.note, 0, 127);
+            int note = sh.melodicPitch >= 0
+                ? Clamp(sh.melodicPitch + (int)lroundf(sh.mods.melodyPitchOffset), 0, 127)
+                : Clamp((int)engs[e].pads[sh.pad].p.note, 0, 127);
             int len = sh.gate > 0 ? sh.gate : (int)(sr * 60.0 / tmp / 4);   // a 16th when the pad isn't gated
-            for (int k = 0; k < nOutNotes; k++)   // the same note still sounding: end it first
-              if (outNotes[k].ch == e && outNotes[k].note == note) { midiOut(sh.offset, 0x80 | e, note, 0); outNotes[k] = outNotes[--nOutNotes]; break; }
-            midiOut(sh.offset, 0x90 | e, note, Clamp(sh.vel, 1, 127));
-            if (nOutNotes < 256) outNotes[nOutNotes++] = {sh.offset + Max(1, len), (unsigned char)e, (unsigned char)note};
+            for (int k = 0; k < nOutNotes;) {
+              const auto& previous = outNotes[k];
+              if (previous.ch != e || (previous.note != note && !(sh.melodicMono && previous.mono))) {
+                ++k;
+                continue;
+              }
+              midiOut(Clamp(noteOffset(previous), 0, sh.offset), 0x80 | e, previous.note, 0);
+              outNotes[k] = outNotes[--nOutNotes];
+            }
+            if (nOutNotes < 256) {
+              midiOut(sh.offset, 0x90 | e, note, Clamp(sh.vel, 1, 127));
+              outNotes[nOutNotes++] = {sh.offset + Max(1, len), (u8)e, (u8)note, sh.melodicPitch >= 0,
+                                       sh.melodicMono != 0, sh.melodicEnd};
+            }
           }
         }
       }
       if (hi[e] < nhits[e]) next = Min(next, Max(pos + 1, hits[e][hi[e]].offset));
+    }
+    for (int e = 0; e < kEngines; ++e) {
+      auto& run = keyboardArpRun[e];
+      const auto& arp = seqs[e].keyboardArp;
+      if (!arp.enabled || run.next < 0) continue;
+      if (keyboardPitch[e] <= 0) memset(run.held, 0, sizeof run.held);
+      const double now = beat0 + pos / spb;
+      bool active = false;
+      for (int note = 0; note < 128; ++note) {
+        auto& tone = run.pattern[note];
+        if (tone.hit.melodicPitch >= 0 && tone.end <= now + 1e-8) tone.hit.melodicPitch = -1;
+        active |= run.held[note] || tone.hit.melodicPitch >= 0;
+      }
+      if (!active) {
+        run.next = -1;
+        engs[e].noteOff(900);
+        run.bassPitch = -1;
+        engs[e].releaseKeyboard();
+        continue;
+      }
+      if (run.next <= clkBlock + pos) {
+        int pitches[128], count = 0, liveVelocity[128] = {};
+        int source[128];
+        for (int note = 0; note < 128; ++note) if (run.held[note]) {
+          int tones[kMelodyTones + 1];
+          const int voices = keyboardChordPitches(e, note, tones);
+          for (int i = 0; i < voices; ++i)
+            liveVelocity[tones[i]] = Max(liveVelocity[tones[i]], int(run.held[note]));
+        }
+        bool included[128] = {};
+        for (int oct = 0; oct < arp.settings.octaves; ++oct)
+          for (int note = 0; note < 128 - oct * 12; ++note) {
+            const int pitch = note + oct * 12;
+            if (included[pitch] || (!liveVelocity[note] && run.pattern[note].hit.melodicPitch < 0)) continue;
+            included[pitch] = true;
+            source[pitch] = note;
+          }
+        for (int note = 0; note < 128; ++note) if (included[note]) pitches[count++] = note;
+        const double interval = Max(1.0, spb * kArpRateTicks[arp.settings.rate] / kMelodyPPQ);
+        const auto& shape = arp.shape;
+        const int cycleStep = run.step % Clamp(int(shape.length), 1, 32);
+        const int cell = shape.steps[cycleStep];
+        if (!run.subdivision) {
+          run.divisions = (cell & 3) + 1;
+          const double swing = Clamp(int(shape.swing), 0, 100) * .005;
+          run.stepDuration = Max(1.0, interval * (run.step % 2 ? 1 - swing : 1 + swing));
+        }
+        const double pulseDuration = run.stepDuration / run.divisions;
+        auto advance = [&]() {
+          run.next += pulseDuration;
+          if (++run.subdivision >= run.divisions) { run.subdivision = 0; ++run.step; }
+        };
+        if (!count) { run.next = -1; engs[e].noteOff(900); run.bassPitch = -1; continue; }
+        if (arp.settings.keepBass) {
+          const int bass = pitches[0], original = source[bass];
+          if (bass != run.bassPitch) {
+            engs[e].noteOff(900);
+            if (run.pattern[original].hit.melodicPitch >= 0) {
+              auto hit = run.pattern[original].hit;
+              hit.mods.pitch += bass - original;
+              hit.mods.pitchedNote = bass;
+              const int gate = Max(1, (int)lround((run.pattern[original].end - now) * spb));
+              engs[e].triggerPad(hit.pad, hit.vel / 127.f, gate, &hit.mods, 900);
+            } else triggerKeyboard(e, keyboardPitch[e] - 1, bass, liveVelocity[original], 900);
+            run.bassPitch = bass;
+          }
+          for (int i = 1; i < count; ++i) pitches[i - 1] = pitches[i];
+          --count;
+        }
+        if (arp.settings.mode == ARP_AS_PLAYED) {
+          for (int i = 1; i < count; ++i) {
+            int pitch = pitches[i], j = i;
+            while (j > 0 && run.order[source[pitches[j - 1]]] > run.order[source[pitch]]) {
+              pitches[j] = pitches[j - 1]; --j;
+            }
+            pitches[j] = pitch;
+          }
+        }
+        if (!count) { advance(); next = Min(next, Max(pos + 1, (int)Min((double)n, ceil(run.next - clkBlock)))); continue; }
+        auto direction = arp.settings;
+        direction.octaves = 1;
+        const int pitch = ArpPitch(pitches, count, direction, run.step);
+        const int original = source[pitch];
+        const int pulse = run.step * 4 + run.subdivision;
+        double gateRatio = ArpGate(arp.settings, pulse) / 100.0;
+        if (shape.envelope == ARP_ENV_SHORT) gateRatio *= .5;
+        if (shape.envelope == ARP_ENV_LEGATO) {
+          auto legato = arp.settings; legato.gate = 100;
+          gateRatio = 1.05 * ArpGate(legato, pulse) / 100.0;
+        }
+        const int gate = Max(1, (int)lround(pulseDuration * gateRatio));
+        auto velocity = [&](int v) {
+          return ArpVelocity(v, shape.velocityVariation, shape.accentAmount, (cell & 4) && !run.subdivision, pulse);
+        };
+        if (run.pattern[original].hit.melodicPitch >= 0) {
+          SeqHit hit = run.pattern[original].hit;
+          hit.vel = velocity(hit.vel);
+          hit.melodicPitch = hit.mods.pitchedNote = pitch;
+          hit.mods.pitch += pitch - original;
+          // Arp gates send note-offs. Let each voice finish its own amp release.
+          hit.melodicMono = 0;
+          hit.glideMs = 0;
+          hit.melodicEnd = Min(run.pattern[original].end, now + gate / spb);
+          hit.gate = Max(1, (int)lround((hit.melodicEnd - now) * spb));
+          engs[e].triggerMelody(hit, now, spb);
+          if (midiOutNote) {
+            endMelodyMidi(e, pos);
+            if (nOutNotes < 256) {
+              int note = Clamp(pitch + (int)lroundf(hit.mods.melodyPitchOffset), 0, 127);
+              midiOut(pos, 0x90 | e, note, hit.vel);
+              outNotes[nOutNotes++] = {pos + hit.gate, (u8)e, (u8)note, true, false, hit.melodicEnd};
+            }
+          }
+        } else {
+          const int key = Engine::kKeyboardKey + pitch;
+          triggerKeyboard(e, keyboardPitch[e] - 1, pitch, velocity(liveVelocity[original]), key, gate);
+        }
+        advance();
+      }
+      next = Min(next, Max(pos + 1, (int)Min((double)n, ceil(run.next - clkBlock))));
     }
     if (ev_i < nev) next = Min(next, Max(pos + 1, evs[ev_i].delta));
     next = Min(next, pos + kModBlock);   // 9.61: the modulators and the live knobs move every 32 samples at most (they were
@@ -2952,17 +4334,21 @@ void Plugin::processBlock(float** in, float** out, int n) {
       // 9.64: the slots' own knobs take TransMod from every engine's routes: cleared here, then each engine adds its own
       for (int k = 0; k < ModBank::kSlots; k++) memset(modBank.s[k].xm, 0, sizeof(modBank.s[k].xm));
     }
+    unsigned soloPadEngines = 0;
+    if (AtomicLoad(&globalPadSoloScope)) {
+      for (int e = 0; e < kEngines; ++e)
+        for (int pad = 0; pad < Engine::kPads; ++pad)
+          if (engs[e].pads[pad].p.solo) { soloPadEngines |= 1u << e; break; }
+    }
+    mix.globalPadSoloActive = soloPadEngines != 0;
+    mix.soloPadEngines = soloPadEngines;
     bool engSolo = false;   // 9.53 (measured): a muted engine (or one silenced by another's solo) mutes
     for (int e = 0; e < kEngines; e++) engSolo |= mix.ech[e].solo != 0;   // everything it plays - direct outs, sends too
     for (int e = 0; e < kEngines; e++) {
       // 9.64: the engine / master Pitch (and its modulation) every piece - once per host buffer it was a staircase
       engs[e].busPitch = Clamp(mix.ech[e].pitch + mix.ech[e].run.xm[XP_PITCH] * 24.f, -12.f, 12.f) + Clamp(mix.master.pitch, -12.f, 12.f);
-      engs[e].beatNow = running ? beat0 + pos / spb : -1;
-      {   // 9.97: the last half step of the pre-roll while recording: a hit there is on the first step
-        double cb = countBlk ? countPos - countLen - (n - pos) / spb : 1;
-        engs[e].countBeat = recOn && !song.on && cb <= 0 && cb >= -0.5 * seqs[e].stepBeats() ? cb : 1;
-      }
-      engs[e].chanMuted = mix.ech[e].mute || (engSolo && !mix.ech[e].solo);
+      engs[e].globalPadSoloActive = mix.globalPadSoloActive;
+      engs[e].chanMuted = mix.ech[e].mute || (mix.globalPadSoloActive ? !(soloPadEngines & (1u << e)) : (engSolo && !mix.ech[e].solo));
       engs[e].render(*bus, pos - chunk0, next - pos);
     }
     pos = next;
@@ -2975,8 +4361,9 @@ void Plugin::processBlock(float** in, float** out, int n) {
   if (!AtomicLoad(&offline)) samplerBlock(out, n, sc);   // 9.30: the Sampler records (and monitors) the finished mix or the input
   // ---- MIDI out: note-offs that fall in this block, mapped controls that moved (Send CC), then hand it all to the host
   for (int k = 0; k < nOutNotes;) {
-    if (outNotes[k].left < n) { midiOut(Max(0, outNotes[k].left), 0x80 | outNotes[k].ch, outNotes[k].note, 0); outNotes[k] = outNotes[--nOutNotes]; }
-    else { outNotes[k].left -= n; k++; }
+    const int offset = noteOffset(outNotes[k]);
+    if (offset < n) { midiOut(Max(0, offset), 0x80 | outNotes[k].ch, outNotes[k].note, 0); outNotes[k] = outNotes[--nOutNotes]; }
+    else { if (!outNotes[k].melodic) outNotes[k].left -= n; ++k; }
   }
   if (!midiOutNote && nOutNotes) { for (int k = 0; k < nOutNotes; k++) midiOut(0, 0x80 | outNotes[k].ch, outNotes[k].note, 0); nOutNotes = 0; }
   if (midiOutCC)
@@ -3000,13 +4387,14 @@ void Plugin::processBlock(float** in, float** out, int n) {
   }
   nOut = 0;
   if (running || AtomicLoad(&retroReq)) recordHits(running ? beat1 : lastEnd);
-  if (running && recOn && !song.on) recordGraphs(beat0);
+  if (captureReady && !song.on) recordGraphs(beat0);
   else if (!countBlk) for (int e = 0; e < kEngines; e++) recRead[e] = engs[e].recHead;
   // metronome: a click on every beat, higher on the bar (9.27: or the chosen metronome's bar / beat sounds; its volume and
   // output from the Transport options; only while recording if asked; 9.57 (as designed): the pre-roll counts in silently
   // with the metronome off)
   bool countNow = countBlk;
-  if (metronome && ((running && (!prefs.metroRecOnly || recOn)) || countNow) && fx.numOutputs >= 2) {
+  const bool hostCount = hostPlay && recOn && !captureReady;
+  if ((countNow || hostCount || (metronome && running && (!prefs.metroRecOnly || recOn))) && fx.numOutputs >= 2) {
     int oc = prefs.metroOut > 0 ? 2 + 2 * (prefs.metroOut - 1) : 0;
     if (oc + 1 >= fx.numOutputs || !out[oc] || !out[oc + 1]) oc = 0;
     float vol = Clamp(prefs.metroVol, 0.f, 1.f) * 2.f;
@@ -3044,6 +4432,7 @@ void Plugin::processBlock(float** in, float** out, int n) {
     if (sensingT >= 0.3) { sensingT = 0; midiOut(0, 0xFE, 0, 0); }
   }
   audioCalls++;
+  if (hostCountRemaining >= 0) hostCountRemaining = Max(0.0, hostCountRemaining - n / spb);
   nev = 0;
 #if defined(__aarch64__) || defined(__arm64__)
   __asm__ volatile("msr fpcr, %0" :: "r"(csr));
@@ -3135,18 +4524,16 @@ bool Plugin::loadPadFileTo(int engine, int pad, const char* path, int layer) {
 //      thread while the host's process calls get silence. Playback stops; the engines' sound and effects start clean.
 // 10.74: an export's clean start (the host's process calls stopped, what it changes kept, voices off, the effects forgetting
 // their tails) and its way back (stopped) - renderOffline's, shared with renderShot
-static bool HoldHost(Plugin* p) {   // stop the host's process calls and wait for one in flight (false: still in it after 2 s)
+static bool HoldHost(Plugin* p) {
+  p->beginAudioPause();
   AtomicStore(&p->offline, 1);
-  __atomic_thread_fence(__ATOMIC_SEQ_CST);   // (10.27: seen before inProcess is read - pairs with the CLAP block's own fence)
-  for (int i = 0; i < 400 && AtomicLoad(&p->inProcess); i++) SleepMs(5);
-  if (AtomicLoad(&p->inProcess)) { AtomicStore(&p->offline, 0); return false; }   // 10.74: not now
   return true;
 }
-static void ReleaseHost(Plugin* p) {   // the host's moves that waited go in, its blocks play again
-  // (the host's block is kept out while offline is set; one that parks a move after this gets it applied by its next block)
+static void ReleaseHost(Plugin* p) {
   if (__atomic_exchange_n(&p->parked, 0, __ATOMIC_ACQ_REL))
-    for (int i = 0; i < PARAM_TOTAL; i++) if (__atomic_exchange_n(&p->parkOn[i], (u8)0, __ATOMIC_ACQ_REL)) p->setParam(i, p->parkPar[i]);
+    for (int i = 0; i < PARAM_TOTAL; i++) if (__atomic_exchange_n(&p->parkOn[i], (u8)0, __ATOMIC_ACQ_REL)) p->setParam(i, parkedValue(&p->parkPar[i]));
   AtomicStore(&p->offline, 0);
+  p->endAudioPause();
 }
 bool Plugin::batchBegin() {
   if (!HoldHost(this)) return false;
@@ -3166,6 +4553,7 @@ bool Plugin::offlineBegin(OfflineKeep& k, double tempo) {
     const Sequencer& q = seqs[e];
     k.current[e] = q.current; k.power[e] = q.power; k.held[e] = q.held; k.active[e] = q.active; k.origin[e] = q.origin;
     k.salt[e] = q.playSalt;
+    k.percClock[e] = engs[e].percussionClock;
     k.dice[e] = q.rng;   // 10.74: the Probability dice - the play after the export rolls as it would have
   }
   k.saltBeat = saltBeat;
@@ -3198,6 +4586,7 @@ bool Plugin::offlineBegin(OfflineKeep& k, double tempo) {
   liveClear();                                                                                                        //  queued just before: played in the settling)
   freshRuns();
   modBank.freshRun();   // 10.75: free LFOs, the Mini Sequencer ... from their start (after the settling) - the same export gives the same file
+  for (int e = 0; e < kEngines; ++e) engs[e].percussionClock = 0;
   return true;
 }
 void Plugin::offlineEnd(const OfflineKeep& k) {
@@ -3217,9 +4606,10 @@ void Plugin::offlineEnd(const OfflineKeep& k) {
     // 10.75: as after a stop - no pattern key held (the host's note-off for it, while exporting, never came: a Gated
     // pattern would play on with no key down)
     gateKey[e] = false;
-    if (q.current >= 0 && q.current < Sequencer::kPatterns && q.pats[q.current].gated) q.held = false;
+    if (q.current >= 0 && q.current < Sequencer::kPatterns && PlaybackPattern(*this, e, q.current).gated) q.held = false;
     q.playSalt = k.salt[e];
     q.rng = k.dice[e];
+    engs[e].percussionClock = k.percClock[e];
     q.exEnd = 0; q.exStart = false;
   }
   saltBeat = k.saltBeat;
@@ -3266,7 +4656,7 @@ bool Plugin::renderOffline(const RenderReq& rq, RenderOut& ro) {
       const Sequencer& q = seqs[e];
       if (!q.power && rq.source == 0) continue;
       int pat = rq.source == 1 && rq.pattern >= 0 ? rq.pattern : q.current;
-      const Pattern& P = q.pats[Clamp(pat, 0, Sequencer::kPatterns - 1)];
+      const Pattern& P = PlaybackPattern(*this, e, pat);
       // 10.35: tracks with their own length run until they all meet again, at most 16 bars - as the MIDI export
       long L = Clamp(P.length, 1, Pattern::kMaxSteps), total = L;
       for (int r = 0; r < Pattern::kRows; r++)
@@ -3378,6 +4768,11 @@ int Plugin::renderShot(const ShotReq& rq, Vec<float>& L, Vec<float>& R, int* rat
   for (int j = 0; j < Engine::kPads; j++) {
     if (!inShot(j)) continue;
     Pad& qd = en.pads[j];
+    if (qd.hasSynth()) {
+      const auto& patch = qd.percussion;
+      natural = Max(natural, double(patch.get(PS_AMP_A) + patch.get(PS_AMP_H) + patch.get(PS_AMP_D) +
+                                    patch.get(PS_REPEATS) * patch.get(PS_INTERVAL)));
+    }
     const double busJ = Clamp(mix.ech[e].pitch, -12.f, 12.f) + Clamp(mix.master.pitch, -12.f, 12.f) + Clamp(qd.p.padPitch, -12.f, 12.f);
     for (int l = 0; l < Pad::kLayers; l++)
       if (Sample* s = qd.layerSample(l)) {
@@ -3432,6 +4827,7 @@ int Plugin::renderShot(const ShotReq& rq, Vec<float>& L, Vec<float>& R, int* rat
     memcpy(smod[k], q.sendMod, sizeof smod[k]); memset(q.sendMod, 0, sizeof q.sendMod);   // (no graph values from the last step)
   }
   const u32 engRng = en.randState();
+
   // (10.75: for the pad and the pads linked to it) no Pad FX graph values from the last step; effects off if asked
   for (int j = 0; j < Engine::kPads; j++) {
     if (!inShot(j)) continue;
@@ -3454,6 +4850,7 @@ int Plugin::renderShot(const ShotReq& rq, Vec<float>& L, Vec<float>& R, int* rat
     freshRuns();
     modBank.freshRun();
     en.setRandState(engRng);
+    en.percussionClock = 0;
     for (int k = 0; k < Engine::kPads; k++) en.pads[k].cycle = cyc[k];
   };
   auto block = [&](int n, float* l, float* r) {   // n frames of every output summed
@@ -3698,9 +5095,15 @@ static int GchField(const GlobalChan& g, const float* v) {
 // a pad's own settings (its mixer strip, Mute, Solo, Layer Play Mode, V-to-A) live in its first layer's: their mapping names
 // say "Engine 1 | Pad 1" and Focus mappings follow the selected pad, not the focused layer
 static bool PadLevelKey(const char* key) {
-  static const char* const kPadKeys[] = {"plev", "ppan", "ppit", "pout", "ps1", "ps2", "ps3", "ps4", "mute", "solo", "lmode", "vel"};
+  static const char* const kPadKeys[] = {"plev", "ppan", "ppit", "pout", "ps1", "ps2", "ps3", "ps4", "mute", "solo", "lmode", "vel", "pinv"};
   for (const char* k : kPadKeys) if (!strcmp(key, k)) return true;
   return false;
+}
+static void DecodePercussionTarget(int target, int& engine, int& pad, int& parameter) {
+  const int index = target - Plugin::MAPT_PERC;
+  parameter = index % 128;
+  pad = index / 128 % Engine::kPads;
+  engine = index / (128 * Engine::kPads);
 }
 void Plugin::mapTargetName(int t, char* name, char* path) const {
   name[0] = path[0] = 0;
@@ -3786,6 +5189,14 @@ void Plugin::mapTargetName(int t, char* name, char* path) const {
     nm(k < mi.n && mi.p[k].tip ? mi.p[k].tip : Str::fmt("Knob %d", k + 1).c());
     snprintf(path, 40, "TransMod | S %d", sl + 1);
     (void)e;
+  } else if (PercTarget(t)) {
+    int engine, pad, param;
+    DecodePercussionTarget(t, engine, pad, param);
+    if (param == PERC_SAMPLE_SWITCH) nm("Samples On");
+    else if (param == PERC_SYNTH_SWITCH) nm("Synth On");
+    else if (param == PERC_LEGACY_MODE) nm("Sound source");
+    else nm(kPercParams[param].name);
+    snprintf(path, 72, "Engine %d | Pad %d | Synth", engine + 1, pad + 1);
   } else { nm("?"); }
 }
 
@@ -3801,6 +5212,16 @@ float Plugin::mapNorm(const MidiMap& m) const {
   if (t >= MAPT_AUX1 && t < MAPT_AUX1 + kAuxes) return Clamp(FaderDbToPos(mix.aux[t - MAPT_AUX1].level, 2.f), 0.f, 1.f);
   if (t >= MAPT_EMUTE1 && t < MAPT_EMUTE1 + kEngines) return mix.ech[t - MAPT_EMUTE1].mute ? 1.f : 0.f;
   if (t >= MAPT_ESOLO1 && t < MAPT_ESOLO1 + kEngines) return mix.ech[t - MAPT_ESOLO1].solo ? 1.f : 0.f;
+  if (PercTarget(t)) {
+    int engine, pad, param;
+    DecodePercussionTarget(t, engine, pad, param);
+    const auto& patch = engs[engine].pads[pad].percussion;
+    const int mode = AtomicLoad(&patch.mode);
+    if (param == PERC_SAMPLE_SWITCH) return PercSamplesEnabled(mode);
+    if (param == PERC_SYNTH_SWITCH) return PercSynthEnabled(mode);
+    if (param == PERC_LEGACY_MODE) return mode == PS_SILENT ? 0.f : mode / 2.f;
+    return patch.toUnit(param, patch.get(param));
+  }
   if (t >= MAPT_ESET && t < MAPT_ESET_END) return esetNorm(t);   // 9.79
   if (t >= MAPT_GVAL && t < MAPT_GVAL_END) return m.gv;           // 9.79: what it was last set to
   if (const int* ip = intParamPtr(t)) {   // 9.79
@@ -3897,6 +5318,15 @@ void Plugin::applyMapX(MidiMap& m, float x) {
   setTargetNorm(m, m.focus ? focusTarget(m.target) : m.target, Clamp(v, 0.f, 1.f));
 }
 void Plugin::setTargetNorm(const MidiMap& m, int t, float v) {
+  if (PercTarget(t)) {
+    int engine, pad, param;
+    DecodePercussionTarget(t, engine, pad, param);
+    auto& patch = engs[engine].pads[pad].percussion;
+    if (param == PERC_SAMPLE_SWITCH || param == PERC_SYNTH_SWITCH) patch.setSourceEnabled(param == PERC_SYNTH_SWITCH, v >= .5f);
+    else if (param == PERC_LEGACY_MODE) AtomicStore(&patch.mode, (int)lroundf(2 * Clamp(v, 0.f, 1.f)));
+    else patch.set(param, patch.fromUnit(param, v));
+    return;
+  }
   if (t >= MAPT_ESET && t < MAPT_ESET_END) { esetSet(t, v); return; }   // 9.79: an engine setting
   if (t >= MAPT_GVAL && t < MAPT_GVAL_END) {   // 9.79: a setting on screen - the GUI sets it
     int h = AtomicLoad(&gvalReqHead);
@@ -4139,7 +5569,8 @@ void Plugin::fxSlotsSwapped(const FxChain* ch, int xkind, int e, int ca, int cb,
     }
   if (xkind == XK_PAD && e >= 0 && e < kEngines)
     for (int i = 0; i < Sequencer::kPatterns; i++)
-      for (Pattern::PfxGraph& g : seqs[e].pats[i].pfxg) {
+      for (int j = 0; j < Pattern::kPfxGraphs; ++j) {
+        auto& g = seqs[e].pats[i].stepGraphs[j];
         if (!g.lane || g.row != ca) continue;
         int lane = LANE_PFX1 + g.lane - 1;
         g.lane = (u8)(1 + LanePfx(sw(PfxLaneSlot(lane)), PfxLaneParam(lane)) - LANE_PFX1);
@@ -4192,6 +5623,7 @@ float* Plugin::paramPtr(int t) const {
   return nullptr;
 }
 bool Plugin::FocusableTarget(int t) {
+  if (PercTarget(t)) return true;
   if (t >= MAPT_ENGINE1 && t < MAPT_ENGINE1 + kEngines) return true;
   if (t >= MAPT_EMUTE1 && t < MAPT_ESOLO1 + kEngines) return true;
   if (t >= MAPT_PARAM && t < MAPT_PARAM_END) return true;
@@ -4202,6 +5634,7 @@ bool Plugin::FocusableTarget(int t) {
 }
 int Plugin::focusTarget(int t) const {
   int e = Clamp(cur, 0, kEngines - 1), pad = Clamp(selPad, 0, 63), l = Clamp(focusLayer, 0, Pad::kLayers - 1);
+  if (PercTarget(t)) return PercTargetId(e, pad, (t - MAPT_PERC) % 128);
   if (t >= MAPT_ENGINE1 && t < MAPT_ENGINE1 + kEngines) return MAPT_ENGINE1 + e;
   if (t >= MAPT_EMUTE1 && t < MAPT_EMUTE1 + kEngines) return MAPT_EMUTE1 + e;
   if (t >= MAPT_ESOLO1 && t < MAPT_ESOLO1 + kEngines) return MAPT_ESOLO1 + e;
@@ -4253,7 +5686,7 @@ void Plugin::recordHits(double beatEnd) {
     if (song.on && !retro) { recRead[e] = head; continue; }   // Song mode: Record is for the song
     if (((eraseMidi >> e & 1) || (eraseGui && e == cur)) && !retro) { recRead[e] = head; continue; }   // 9.27: erasing, not recording
     if (retro) from = Max(Max(head - Engine::kRecHits, 0), runHead[e]);   // 9.53 (as designed): this run's hits only
-    else if (!recOn) { recRead[e] = head; continue; }
+    else if (!recOn || (!captureReady && (hostRecordReady < 0 || beatEnd <= hostRecordReady))) { recRead[e] = head; continue; }
     recRead[e] = head;
     if (head - from > Engine::kRecHits) from = head - Engine::kRecHits;
     Pattern& P = q.pats[Clamp(q.current, 0, Sequencer::kPatterns - 1)];
@@ -4276,10 +5709,11 @@ void Plugin::recordHits(double beatEnd) {
     }
     for (int k = from; k < head; k++) {
       const Engine::RecHit& h = en.recHits[k % Engine::kRecHits];
+      if (!retro && hostRecordReady >= 0 && h.beat < hostRecordReady - 1e-8) continue;
       if (retro && (h.beat < cyc0 || h.beat >= cyc1)) continue;
       if (h.pad < 0 || h.pad >= Pattern::kRows) continue;
       if (P.trackLocked(h.pad)) continue;
-      double x = (h.beat - q.origin) / sb;
+      double x = quantizeInput(h.beat - q.origin, q.tmRatio()) / sb;
       double gst = floor(x + 0.5);
       double off = x - gst;
       int tl = P.tlen(h.pad);   // 9.24: a track with its own length (polymeter) takes the hit at its own step
@@ -4287,7 +5721,7 @@ void Plugin::recordHits(double beatEnd) {
       int st = (int)(((gi % tl) + tl) % tl);
       P.vel[h.pad][st] = (u8)Clamp(h.vel, 1, 127);
       P.remixClaim(h.pad, st);   // 9.98: Remix takes the step from the other tracks (it no longer filters the playback)
-      if (!recQuant) P.set(LANE_SHIFT, h.pad, st, Clamp((int)lround(off * 100), -100, 100));
+      P.set(LANE_SHIFT, h.pad, st, Clamp((int)lround(off * 100), -100, 100));
       if (h.pitch != -999) {   // 9.24: Chromatic pads write the pitch graphs
         int oc = h.pitch / 12, co = h.pitch - oc * 12;
         P.set(LANE_OCTAVE, h.pad, st, oc);
@@ -4300,9 +5734,11 @@ void Plugin::recordHits(double beatEnd) {
 
 // ---------------------------------------------------------------- engines: copy / reset (main thread)
 void Plugin::copyEngine(Engine& d, Sequencer& dq, Engine& s, Sequencer& sq) {
+  AudioPause pause(this);
   int ep = AtomicLoad(&engs[0].epoch);
   for (int i = 0; i < Engine::kPads; i++) {
     d.clearPad(i);
+    d.pads[i].percussion = s.pads[i].percussion;
     for (int l = 0; l < Pad::kLayers; l++) {
       d.pads[i].layerP(l) = s.pads[i].layerP(l);
       d.setLayerSample(i, l, s.pads[i].layerSample(l));
@@ -4314,6 +5750,7 @@ void Plugin::copyEngine(Engine& d, Sequencer& dq, Engine& s, Sequencer& sq) {
         FxSetType(dc.s[k], sc.s[k].type, sr, engs[0].fxGy, ep);
         dc.s[k].active = sc.s[k].active; dc.s[k].trim = sc.s[k].trim; dc.s[k].mix = sc.s[k].mix; dc.s[k].level = sc.s[k].level;
         memcpy(dc.s[k].p, sc.s[k].p, sizeof(sc.s[k].p));
+        dc.s[k].lofi.publish(sc.s[k].lofi.read());
       }
       dc.power = sc.power;
       dc.mix = sc.mix;
@@ -4323,6 +5760,15 @@ void Plugin::copyEngine(Engine& d, Sequencer& dq, Engine& s, Sequencer& sq) {
   }
   for (int i = 0; i < Sequencer::kPatterns; i++) dq.pats[i] = sq.pats[i];
   dq.current = sq.current;
+  dq.editorView = sq.editorView;
+  const int pitch = AtomicLoad(&sq.keyboardPitch);
+  if (&d == &engs[d.index]) {
+    setKeyboardPitch(d.index, pitch);
+    setKeyboardArp(d.index, sq.keyboardArp);
+  } else {
+    dq.keyboardPitch = pitch;
+    dq.keyboardArp = sq.keyboardArp;
+  }
   dq.swingOn = sq.swingOn;
   dq.swingDepth = sq.swingDepth;
   dq.swingTpl = sq.swingTpl;
@@ -4339,10 +5785,14 @@ void Plugin::copyEngine(Engine& d, Sequencer& dq, Engine& s, Sequencer& sq) {
 }
 void Plugin::resetEngine(int e) {
   Engine& d = engs[e];
+  AtomicStore(&d.percussionGlfo.imported, 0);
+  for (int l = 0; l < 2; ++l) for (int j = 0; j < 4; ++j)
+    d.percussionGlfo.set(l, j, j == 0 ? 1.f : 0.f);
   Sequencer& q = seqs[e];
   int ep = AtomicLoad(&engs[0].epoch);
   for (int i = 0; i < Engine::kPads; i++) {
     d.clearPad(i);
+    d.pads[i].percussion = PercPatch();
     d.pads[i].p = PadParams();
     d.pads[i].p.note = 36 + i;
     for (int l = 1; l < Pad::kLayers; l++) d.pads[i].layerP(l) = PadParams();
@@ -4359,6 +5809,9 @@ void Plugin::resetEngine(int e) {
     P.tempoMod = 5;
   }
   q.current = 0;
+  q.editorView = 0;
+  setKeyboardPitch(e, 0);
+  setKeyboardArp(e, {});
   q.swingOn = true;
   q.swingDepth = 0;
   q.setTemplate(0);
@@ -4386,8 +5839,8 @@ void Plugin::applyScene(int i, double beat) {
     Sequencer& q = seqs[e];
     q.current = Clamp((int)scenes[i].pat[e], 0, Sequencer::kPatterns - 1);
     q.power = scenes[i].power[e] != 0;
-    q.held = !q.pats[q.current].gated || sceneKey == i;
-    q.origin = q.pats[q.current].restart ? beat : 0;
+    q.held = !PlaybackPattern(*this, e, q.current).gated || sceneKey == i;
+    q.origin = PlaybackPattern(*this, e, q.current).restart ? beat : 0;
   }
   sceneSel = i;
 }
@@ -4405,7 +5858,8 @@ void Plugin::pushTrig(int kind, int e, double beat, bool rec, bool wrapped) {
   if (e >= 0 && e < kEngines) {
     Sequencer& q = seqs[e];
     int pat = Clamp(q.current, 0, Sequencer::kPatterns - 1);
-    double pl = q.patternBeats(pat);
+    const Pattern& play = PlaybackPattern(*this, e, pat);
+    double pl = Clamp(play.length, 1, Pattern::kMaxSteps) * StepBeats(play.res) / q.tmRatio();
     t.pattern = (signed char)pat;
     t.power = q.power && q.held && !q.pats[pat].empty() ? 1 : 0;   // (9.31: a released Gated pattern isn't playing)
     t.phase = pl > 0 ? fmod(beat - q.origin, pl) : 0;
@@ -4422,7 +5876,7 @@ void Plugin::releaseScene(int i, double beat, bool rec) {
   if (i < 0 || i >= kScenes || !scenes[i].used) return;
   for (int e = 0; e < kEngines; e++) {
     Sequencer& q = seqs[e];
-    if (q.current == scenes[i].pat[e] && q.pats[q.current].gated && q.held) {
+    if (q.current == scenes[i].pat[e] && PlaybackPattern(*this, e, q.current).gated && q.held) {
       q.held = false;
       if (beat >= 0 && (!song.on || recLive[e])) pushTrig(TRIG_SWITCH, e, beat, rec);   // 9.31: recorded / Retro parts end here
     }
@@ -4549,7 +6003,9 @@ void Plugin::destroy() {
   delete this;
 }
 void Plugin::setRate(double rate) {
+  AudioPause pause(this);
   sr = rate > 0 ? rate : 44100;
+  mix.limiterRelease = expf(-1.f / (0.080f * (float)sr));
   for (int e = 0; e < kEngines; e++) engs[e].setRate(sr);
   rebuildFx();
 }

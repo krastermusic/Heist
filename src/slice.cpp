@@ -2,6 +2,24 @@
 #include "sound.h"
 #include "soundid.h"
 
+int SliceZeroCrossing(const Sample* s, int target, int lo, int hi) {
+  target = Clamp(target, lo, hi);
+  if (!s || !s->ch[0] || s->frames < 2) return target;
+  lo = Max(1, lo);
+  hi = Min(s->frames - 1, hi);
+  for (int d = 0; d <= 256; ++d) {
+    for (int k = 0; k < (d ? 2 : 1); ++k) {
+      const int i = target + (k ? d : -d);
+      if (i < lo || i > hi) continue;
+      for (int ch = 0; ch < 2; ++ch) {
+        const float* a = s->ch[ch] ? s->ch[ch] : s->ch[0];
+        if ((a[i - 1] <= 0 && a[i] >= 0) || (a[i - 1] >= 0 && a[i] <= 0)) return i;
+      }
+    }
+  }
+  return target;
+}
+
 int LoopBeats(const Sample* s, double tempo) {
   double beats = s->frames / s->rate * tempo / 60.0;
   static const int choices[5] = {1, 2, 4, 8, 16};

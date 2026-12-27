@@ -3,6 +3,9 @@
 #define Pattern QDPatternLegacy
 #define FontInfo QDFontInfoLegacy
 #import <Cocoa/Cocoa.h>
+#if defined(HEIST_AU_EDITOR)
+#import <AudioToolbox/AUCocoaUIView.h>
+#endif
 #undef Rect
 #undef Pattern
 #undef FontInfo
@@ -12,9 +15,42 @@
 struct MacEditor;
 @interface HeistNativeView : NSView <NSDraggingSource>
 @property(nonatomic, assign) MacEditor* owner;
+@property(nonatomic, assign) BOOL controlClick;
 @end
 
 static NSString* NSStr(const char* s) { return s ? ([NSString stringWithUTF8String:s] ?: @"") : @""; }
+// AppKit's modal loop can leave a plug-in host's floating editor as a stale
+// key window. Restore the window that owned the keyboard before the dialog.
+class DialogFocus {
+  NSWindow* key = [NSApp.keyWindow retain];
+  NSWindow* main = [NSApp.mainWindow retain];
+  NSResponder* responder = [key.firstResponder retain];
+  NSWindow* dialog;
+public:
+  explicit DialogFocus(NSWindow* w) : dialog(w) {}
+  ~DialogFocus() {
+    [dialog orderOut:nil];
+    NSWindow* current = NSApp.keyWindow;
+    if (NSApp.isActive && key && key != dialog && key.isVisible && key.canBecomeKeyWindow &&
+        (!current || current == dialog || current == key || current == main)) {
+      if (current != key) [key makeKeyWindow];
+      if (key.firstResponder != responder && responder &&
+          (![responder isKindOfClass:NSView.class] || [(NSView*)responder window] == key))
+        [key makeFirstResponder:responder];
+    }
+    [responder release];
+    [main release];
+    [key release];
+  }
+};
+static NSModalResponse RunFilePanel(NSSavePanel* panel) {
+  DialogFocus focus(panel);
+  return [panel runModal];
+}
+static NSModalResponse RunAlert(NSAlert* alert) {
+  DialogFocus focus(alert.window);
+  return [alert runModal];
+}
 static bool Pick(void*, bool save, const char* what, const char* ext, const char* dir, const char* name, Str* out) {
   NSSavePanel* panel = save ? [NSSavePanel savePanel] : [NSOpenPanel openPanel];
   panel.title = NSStr(what);
@@ -24,7 +60,7 @@ static bool Pick(void*, bool save, const char* what, const char* ext, const char
     panel.allowsOtherFileTypes = !save;
   }
   if (save && name && *name) panel.nameFieldStringValue = NSStr(name);
-  if ([panel runModal] != NSModalResponseOK) return false;
+  if (RunFilePanel(panel) != NSModalResponseOK) return false;
   *out = panel.URL.fileSystemRepresentation;
   return true;
 }
@@ -34,7 +70,7 @@ static bool FolderPick(void*, const char* title, const char* start, Str* out) {
   p.canChooseFiles = NO;
   p.canChooseDirectories = YES;
   if (start && *start) p.directoryURL = [NSURL fileURLWithPath:NSStr(start) isDirectory:YES];
-  if ([p runModal] != NSModalResponseOK) return false;
+  if (RunFilePanel(p) != NSModalResponseOK) return false;
   *out = p.URL.fileSystemRepresentation;
   return true;
 }
@@ -44,7 +80,7 @@ static bool Ask(const char* title, const char* text, NSString* yes, NSString* no
   a.informativeText = NSStr(text);
   [a addButtonWithTitle:yes];
   [a addButtonWithTitle:no];
-  return [a runModal] == NSAlertFirstButtonReturn;
+  return RunAlert(a) == NSAlertFirstButtonReturn;
 }
 static bool YesNo(void*, const char* t, const char* s) { return Ask(t, s, @"Yes", @"No"); }
 static bool OkCancel(void*, const char* t, const char* s) { return Ask(t, s, @"OK", @"Cancel"); }
@@ -73,10 +109,19 @@ struct MacEditor : Editor {
   int shownCursor = -1;
   NSCursor* custom[CURSOR_COUNT] = {};
   NSPoint motion{};
+  void sizeView() {
+    int cw = app->cv.w, ch = app->cv.h;
+    w = App::DisplaySize(cw, app->settings.uiPct);
+    h = App::DisplaySize(ch, app->settings.uiPct);
+    [view setFrameSize:NSMakeSize(w, h)];
+    [view setBounds:NSMakeRect(0, 0, cw, ch)];
+    [view setNeedsDisplay:YES];
+  }
   NSCursor* cursor() {
     int c = app->cursor;
     if (c == CURSOR_NONE && !app->in.down[0]) return NSCursor.arrowCursor;
     if (c == CURSOR_IBEAM) return NSCursor.IBeamCursor;
+    if (c == CURSOR_CROSS) return NSCursor.crosshairCursor;
     if (c == CURSOR_NS) return NSCursor.resizeUpDownCursor;
     if (c == CURSOR_WE) return NSCursor.resizeLeftRightCursor;
     int index = CursorArtIndex(c);
@@ -110,25 +155,34 @@ struct MacEditor : Editor {
         dst[2] = ((px & 255) * a + 127) / 255;
         dst[3] = a;
       }
-    } else if (index >= 0) {
-      auto& art = kCursorArt[index];
-      hot = NSMakePoint(art.hx, art.hy);
-      for (int y = 0; y < 24 && art.rows[y]; ++y)
-        for (int x = 0; x < 24 && art.rows[y][x]; ++x) {
-          char ch = art.rows[y][x];
-          if (ch != ' ') [rep setColor:ch == '#' ? NSColor.blackColor : NSColor.whiteColor atX:x y:y];
-        }
-    } else if (c == CURSOR_NWSE) {
-      hot = NSMakePoint(12, 12);
-      for (int i = 5; i <= 19; i++) {
-        [rep setColor:NSColor.blackColor atX:i y:i];
-        [rep setColor:NSColor.whiteColor atX:i + 1 y:i];
-        if (i <= 10)
-          for (int edge : {5, 19}) {
-            int j = edge == 5 ? i : 24 - i;
-            [rep setColor:NSColor.blackColor atX:edge y:j];
-            [rep setColor:NSColor.blackColor atX:j y:edge];
+    } else {
+      // Write the monochrome cursor art into the same RGBA bitmap as the grid
+      // pencil. AppKit's setColor conversion can leave device-RGB cursors
+      // transparent when its cursor image is rasterized.
+      auto pixel = [&](int x, int y, bool white) {
+        auto* p = rep.bitmapData + y * rep.bytesPerRow + x * 4;
+        p[0] = p[1] = p[2] = white ? 255 : 0;
+        p[3] = 255;
+      };
+      if (index >= 0) {
+        const auto& art = kCursorArt[index];
+        hot = NSMakePoint(art.hx, art.hy);
+        for (int y = 0; y < 24 && art.rows[y]; ++y)
+          for (int x = 0; x < 24 && art.rows[y][x]; ++x) {
+            const char ch = art.rows[y][x];
+            if (ch != ' ') pixel(x, y, ch != '#');
           }
+      } else if (c == CURSOR_NWSE) {
+        hot = NSMakePoint(12, 12);
+        for (int i = 5; i <= 19; ++i) {
+          pixel(i, i, false);
+          pixel(i + 1, i, true);
+          if (i <= 10) for (int edge : {5, 19}) {
+            const int j = edge == 5 ? i : 24 - i;
+            pixel(edge, j, false);
+            pixel(j, edge, false);
+          }
+        }
       }
     }
     NSImage* img = [[[NSImage alloc] initWithSize:NSMakeSize(width, height)] autorelease];
@@ -160,9 +214,8 @@ struct MacEditor : Editor {
       auto& title = ((MacEditor*)c)->app->openTitle;
       return Pick(c, false, title.empty() ? "Open audio" : title.c(), "wav aif aiff aifc rx2 rex rcy", "", "", out);
     };
-    w = app->cv.w;
-    h = app->cv.h;
-    view = [[HeistNativeView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    view = [[HeistNativeView alloc] initWithFrame:NSMakeRect(0, 0, app->cv.w, app->cv.h)];
+    sizeView();
     view.owner = this;
     [view registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
     [(NSView*)parent addSubview:view];
@@ -216,12 +269,16 @@ struct MacEditor : Editor {
     if (app->wantW > 0) {
       app->setSize(app->wantW, app->wantH);
       app->wantW = app->wantH = 0;
-      w = app->cv.w;
-      h = app->cv.h;
-      [view setFrameSize:NSMakeSize(w, h)];
+      sizeView();
       resized = true;
     }
     bool changed = app->frame();
+    // Keep the host's responder for transport and shortcuts. Only claim the
+    // keyboard while a Heist text field actually needs it.
+    if (app->typingNow() && view.window.isKeyWindow && view.window.firstResponder != view)
+      [view.window makeFirstResponder:view];
+    else if (view.window.firstResponder == view && !app->typingNow())
+      [view.window makeFirstResponder:nil];
     if (shownCursor != app->cursor) {
       shownCursor = app->cursor;
       if (view.window.isKeyWindow && NSPointInRect([view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil], view.visibleRect))
@@ -252,8 +309,8 @@ struct MacEditor : Editor {
     Input& in = app->in;
     NSPoint pt = [view convertPoint:e.locationInWindow fromView:nil];
     if (app->cursor == CURSOR_NONE && e.type == NSEventTypeLeftMouseDragged) {
-      motion.x += e.deltaX;
-      motion.y += e.deltaY;
+      motion.x += e.deltaX * app->cv.w / Max(1, w);
+      motion.y += e.deltaY * app->cv.h / Max(1, h);
     } else
       motion = pt;
     in.setMouse((int)motion.x, (int)motion.y);
@@ -335,7 +392,7 @@ struct MacEditor : Editor {
   return YES;
 }
 - (BOOL)acceptsFirstResponder {
-  return YES;
+  return self.owner && self.owner->app->typingNow();
 }
 - (BOOL)acceptsFirstMouse:(NSEvent*)e {
   return YES;
@@ -366,7 +423,7 @@ struct MacEditor : Editor {
     CGContextSaveGState(ctx);
     CGContextTranslateCTM(ctx, 0, self.bounds.size.height);
     CGContextScaleCTM(ctx, 1, -1);
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
+    CGContextSetInterpolationQuality(ctx, e->app->settings.uiPct < 100 ? kCGInterpolationMedium : kCGInterpolationNone);
     CGContextDrawImage(ctx, CGRectMake(0, 0, self.bounds.size.width, self.bounds.size.height), img);
     CGContextRestoreGState(ctx);
     CGImageRelease(img);
@@ -375,11 +432,12 @@ struct MacEditor : Editor {
   CGColorSpaceRelease(cs);
 }
 - (void)mouseDown:(NSEvent*)e {
-  [self.window makeFirstResponder:self];
-  if (self.owner) self.owner->mouse(e, 0, 1);
+  self.controlClick = (e.modifierFlags & NSEventModifierFlagControl) != 0;
+  if (self.owner) self.owner->mouse(e, self.controlClick ? 1 : 0, 1);
 }
 - (void)mouseUp:(NSEvent*)e {
-  if (self.owner) self.owner->mouse(e, 0, -1);
+  if (self.owner) self.owner->mouse(e, self.controlClick ? 1 : 0, -1);
+  self.controlClick = NO;
 }
 - (void)rightMouseDown:(NSEvent*)e {
   if (self.owner) self.owner->mouse(e, 1, 1);
@@ -426,14 +484,19 @@ struct MacEditor : Editor {
       (ev.scrollingDeltaX || ev.scrollingDeltaY))
     axis = fabs(ev.scrollingDeltaX) > fabs(ev.scrollingDeltaY) ? Input::AxisPan : Input::AxisZoom;
   e->app->in.waveWheelScale = ev.momentumPhase != NSEventPhaseNone ? 0.f : ev.hasPreciseScrollingDeltas ? 0.25f : 1.f;
-  e->app->in.wheel += ev.scrollingDeltaY / div;
-  e->app->in.hwheel += ev.scrollingDeltaX / div;
+  // Express gestures as up/right movement regardless of macOS's natural
+  // scrolling preference. Wheel notches retain their usual up-positive sign.
+  const bool natural = ev.isDirectionInvertedFromDevice;
+  const float dy = ev.hasPreciseScrollingDeltas && natural ? -ev.scrollingDeltaY : ev.scrollingDeltaY;
+  const float dx = ev.hasPreciseScrollingDeltas && !natural ? -ev.scrollingDeltaX : ev.scrollingDeltaX;
+  e->app->in.wheel += dy / div;
+  e->app->in.hwheel += dx / div;
   e->mouse(ev);
 }
 - (BOOL)handlePatternShortcut:(NSEvent*)ev {
   auto* e = self.owner;
   auto mods = ev.modifierFlags;
-  if (!e || e->rendering || self.window.firstResponder != self || !(mods & NSEventModifierFlagCommand) ||
+  if (!e || e->rendering || (self.window.firstResponder != self && !self.window.isKeyWindow) || !(mods & NSEventModifierFlagCommand) ||
       (mods & (NSEventModifierFlagOption | NSEventModifierFlagControl))) return NO;
   NSString* chars = ev.charactersIgnoringModifiers.lowercaseString;
   if (chars.length != 1) return NO;
@@ -465,6 +528,11 @@ struct MacEditor : Editor {
   }
   NSString* chars = ev.characters;
   int ch = chars.length ? [chars characterAtIndex:0] : 0;
+  if (ch == ' ' && e->app->keyRoute(KEY_SPACE) == App::KEYS_HOST) {
+    // Let the host's responder chain see transport keys immediately.
+    [super keyDown:ev];
+    return;
+  }
   int vk = 0;
   switch (ch) {
     case NSUpArrowFunctionKey:
@@ -513,6 +581,102 @@ struct MacEditor : Editor {
   if (!used) [super keyDown:ev];
 }
 @end
+#if defined(HEIST_AU_EDITOR)
+// AUv2 hosts discover a Cocoa editor through a small factory object. The
+// shared MacEditor is embedded into a container so the same editor used by
+// VST3/CLAP is presented by Audio Units as well.
+extern "C" bool HeistAUOpenEditor(AudioUnit, void*, void (*)(void*, int, int));
+extern "C" void HeistAUCloseEditor(AudioUnit, void*);
+extern "C" void HeistAUIdleEditor(AudioUnit, void*);
+#if defined(HEIST_AU_DIAGNOSTICS)
+extern "C" NSString* HeistAUDiagnosticReport(AudioUnit);
+static constexpr CGFloat kDiagnosticBarHeight = 32;
+#endif
+@interface HeistAUViewContainer : NSView {
+  AudioUnit _unit;
+  NSTimer* _timer;
+#if defined(HEIST_AU_DIAGNOSTICS)
+  NSButton* _exportButton;
+#endif
+}
+- (BOOL)attachUnit:(AudioUnit)unit;
+#if defined(HEIST_AU_DIAGNOSTICS)
+- (void)resizeEditorWidth:(int)width height:(int)height;
+- (void)exportDiagnostics:(id)sender;
+#endif
+@end
+@implementation HeistAUViewContainer
+#if defined(HEIST_AU_DIAGNOSTICS)
+- (void)resizeEditorWidth:(int)width height:(int)height {
+  [self setFrameSize:NSMakeSize(width, height + kDiagnosticBarHeight)];
+  if (_exportButton) [_exportButton setFrame:NSMakeRect(8, height + 3, 210, 26)];
+}
+- (void)exportDiagnostics:(id)sender {
+  (void)sender;
+  NSString* report = _unit ? HeistAUDiagnosticReport(_unit) : nil;
+  if (!report) { NSBeep(); return; }
+  NSSavePanel* panel = [NSSavePanel savePanel];
+  panel.title = @"Save Heist AU diagnostic report";
+  panel.nameFieldStringValue = @"Heist-AU-Diagnostics.txt";
+  panel.allowedFileTypes = @[@"txt"];
+  if (RunFilePanel(panel) != NSModalResponseOK) return;
+  NSError* error = nil;
+  if (![report writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+    NSAlert* alert = [NSAlert alertWithError:error];
+    RunAlert(alert);
+  }
+}
+#endif
+- (BOOL)attachUnit:(AudioUnit)unit {
+  if (!HeistAUOpenEditor(unit, self, [](void* owner, int w, int h) {
+#if defined(HEIST_AU_DIAGNOSTICS)
+    [(HeistAUViewContainer*)owner resizeEditorWidth:w height:h];
+#else
+    [(NSView*)owner setFrameSize:NSMakeSize(w, h)];
+#endif
+  })) return NO;
+  _unit = unit;
+#if defined(HEIST_AU_DIAGNOSTICS)
+  _exportButton = [NSButton buttonWithTitle:@"Export AU Diagnostic Report…" target:self action:@selector(exportDiagnostics:)];
+  [_exportButton setFrame:NSMakeRect(8, self.bounds.size.height - kDiagnosticBarHeight + 3, 210, 26)];
+  [self addSubview:_exportButton];
+#endif
+  return YES;
+}
+- (void)viewDidMoveToWindow {
+  [super viewDidMoveToWindow];
+  [_timer invalidate];
+  _timer = nil;
+  if (self.window && _unit) {
+    // The timer does not own the view. Invalidate it on detach and dealloc.
+    void* owner = self;
+    AudioUnit unit = _unit;
+    _timer = [NSTimer timerWithTimeInterval:1.0 / 30.0 repeats:YES block:^(NSTimer*) {
+      HeistAUIdleEditor(unit, owner);
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_timer forMode:NSRunLoopCommonModes];
+  }
+}
+- (void)dealloc {
+  [_timer invalidate];
+  if (_unit) HeistAUCloseEditor(_unit, self);
+  [super dealloc];
+}
+@end
+
+@interface HeistAUCocoaViewFactory : NSObject <AUCocoaUIBase>
+@end
+@implementation HeistAUCocoaViewFactory
+- (unsigned)interfaceVersion { return 0; }
+- (NSView*)uiViewForAudioUnit:(AudioUnit)audioUnit withSize:(NSSize)preferredSize {
+  if (preferredSize.width < 100) preferredSize.width = 1100;
+  if (preferredSize.height < 100) preferredSize.height = 700;
+  HeistAUViewContainer* container = [[[HeistAUViewContainer alloc] initWithFrame:NSMakeRect(0, 0, preferredSize.width, preferredSize.height)] autorelease];
+  return [container attachUnit:audioUnit] ? container : nil;
+}
+@end
+#endif
+
 Editor* CreateEditor(Plugin* p) { return new MacEditor(p); }
 
 bool MacShowEditor(Editor* editor, bool show) {

@@ -27,8 +27,6 @@ static const Steinberg_Vst_ParamID kV3MidiBase = 0x10000; // the hidden MIDI par
 static const int kV3MidiParams = 16 * kV3CcPerCh;
 static const Steinberg_TUID kV3Cid = SMTG_INLINE_UID(0x48656973, 0x74506C75, 0x67696E73, 0x56535433);   // never change it
 
-#define HEIST_STR2(x) #x
-#define HEIST_STR(x) HEIST_STR2(x)
 
 static bool V3Same(const Steinberg_TUID a, const Steinberg_TUID b) { return memcmp(a, b, 16) == 0; }
 static void V3Str(Steinberg_Vst_String128 dst, const char* src) {   // ASCII text into the host's 16-bit strings
@@ -575,8 +573,17 @@ static tresult V3CALL V3Process(void* self, Steinberg_Vst_ProcessData* d) {
   Plugin* p = o->p;
   if (!d || !p) return Steinberg_kInvalidArgument;
   int n = d->numSamples;
-  AtomicStore(&p->inProcess, 1);   // (before the events are read: an export starting now waits for this block)
-  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  Plugin::RenderAccess access(p);
+  if (!access.acquired) {
+    for (int b = 0; b < d->numOutputs && d->outputs; ++b) {
+      auto& bus = d->outputs[b];
+      if (bus.Steinberg_Vst_AudioBusBuffers_channelBuffers32)
+        for (int c = 0; c < bus.numChannels; ++c)
+          if (auto* dst = bus.Steinberg_Vst_AudioBusBuffers_channelBuffers32[c]) memset(dst, 0, sizeof(float) * Max(0, n));
+      bus.silenceFlags = bus.numChannels >= 64 ? ~Steinberg_uint64(0) : (Steinberg_uint64(1) << bus.numChannels) - 1;
+    }
+    return Steinberg_kResultOk;
+  }
   // the host's transport, as the VST2 time info the core reads
   o->tiValid = false;
   if (Steinberg_Vst_ProcessContext* c = d->processContext) {
@@ -603,7 +610,6 @@ static tresult V3CALL V3Process(void* self, Steinberg_Vst_ProcessData* d) {
   if (!offline) p->sortMidiIn();
   if (n <= 0) {   // (a parameter flush: no block to play - the notes wait for the next one)
     o->tiValid = false;
-    AtomicStore(&p->inProcess, 0);
     return Steinberg_kResultOk;
   }
   for (int i = 0; i < PARAM_TOTAL; i++) if (AtomicLoad(&o->guiGrace[i]) > 0) __atomic_sub_fetch(&o->guiGrace[i], 1, __ATOMIC_ACQ_REL);
@@ -627,8 +633,7 @@ static tresult V3CALL V3Process(void* self, Steinberg_Vst_ProcessData* d) {
   if (spare) {
     for (int k = 0; k < kV3OutBuses * 2; k++) if (out[k]) memset(out[k], 0, sizeof(float) * n);
     if (!offline) p->nev = 0;   // (the block's events go with it, as in a played block)
-    AtomicStore(&p->inProcess, 0);
-  } else p->hostProcess(in[0] ? in : nullptr, out, kV3OutBuses * 2, n);   // (it uses the block's events and ends the block)
+  } else p->hostProcess(in[0] ? in : nullptr, out, kV3OutBuses * 2, n, true);   // (it uses the block's events and ends the block)
   for (int k = 0; k < d->numOutputs && d->outputs; k++) d->outputs[k].silenceFlags = 0;
   // Master / the Macros moved inside Heist (a MIDI mapping, a preset): the host hears the new value (the format's own
   // way: an output parameter change at the end of the block)
@@ -731,6 +736,11 @@ static tresult V3CALL V3SetParamNormalized(void* self, Steinberg_Vst_ParamID id,
   if (id >= (Steinberg_Vst_ParamID)PARAM_TOTAL) return Steinberg_kInvalidArgument;
   const float fv = (float)Clamp(v, 0.0, 1.0);
   if (AtomicLoad(&o->guiHeld[id]) || AtomicLoad(&o->guiGrace[id]) > 0) return Steinberg_kResultOk;   // (the editor's own edit coming back)
+  Plugin::RenderAccess access(o->p);
+  if (!access.acquired) {
+    o->p->queueHostParam((int)id, fv);
+    return Steinberg_kResultOk;
+  }
   if (fabsf(o->p->fx.getParameter(&o->p->fx, (VstInt32)id) - fv) < 1e-6f) return Steinberg_kResultOk;   // (no change)
   if (!AtomicLoad(&o->processing)) {
     o->p->hostParam((int)id, fv);   // (10.74: an export on the editor's thread - it waits)
@@ -930,7 +940,7 @@ static tresult V3CALL V3FClassInfo2(void*, Steinberg_int32 i, Steinberg_PClassIn
   info->classFlags = 0;
   snprintf(info->subCategories, sizeof info->subCategories, "Instrument|Drum");   // (10.29: with "|Sampler" added, one host listed it as an effect)
   snprintf(info->vendor, sizeof info->vendor, "%s", PLUG_VENDOR);
-  snprintf(info->version, sizeof info->version, "%s", HEIST_STR(HEIST_VER_MAJOR) "." HEIST_STR(HEIST_VER_MINOR));
+  snprintf(info->version, sizeof info->version, "%s", HEIST_DISPLAY_VERSION);
   snprintf(info->sdkVersion, sizeof info->sdkVersion, "VST 3.8.1");
   return Steinberg_kResultOk;
 }

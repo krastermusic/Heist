@@ -13,7 +13,9 @@ enum {
   FX_DJEQ, FX_HILO, FX_VARIEQ, FX_ENHANCER,
   FX_MODFILTER, FX_COMB, FX_F303, FX_FHOOVER, FX_FGRANDAD, FX_FFATTY, FX_FGENIUS, FX_FJAPAN, FX_FMORPH,
   FX_FREQSHIFT, FX_AMBER, FX_PHASEMOD, FX_FREEZER, FX_BLOOM,
-  FX_HALL, FX_PLATE, FX_ROOM, FX_INVERSE, FX_TINCAN,
+  FX_HALL, FX_PLATE, FX_ROOM, FX_INVERSE, FX_TINCAN, FX_STEELPLATE, FX_LOFI, FX_HISPEEDDUPE, FX_FET1176,
+  FX_TRANCEGATE, FX_DUCKER, FX_TAPE_DELAY, FX_GALAXY, FX_SPACE_PLATE, FX_SPACE_HALL, FX_SPACE_AMBIENT,
+  FX_TRANSIENT, FX_DBX160A, FX_API2500, FX_NOISE,
   FX_TYPES
 };
 // value kinds (how a parameter is shown and how its knob moves)
@@ -82,9 +84,58 @@ float FxFromNorm(const FxParamDef& d, float n);
 struct FxMenuEntry { const char* name; int cat; int type; };
 static const int kFxCats = 6;
 extern const char* const kFxCatNames[kFxCats];
-static const int kFxMenu = 47;
+static const int kFxMenu = FX_TYPES - 1;
 extern const FxMenuEntry kFxMenuList[kFxMenu];
 bool FxHasInput(int type);   // 9.31: the slot's Input knob (delays and reverbs)
+// Lo-Fi noise cross-channel follower IDs are stored with the effect slot.
+struct FxNoiseSource {
+  static constexpr int kEngines = 8, kPads = 64;
+  enum { Free, Input, Main, Engine, Pad = Engine + kEngines, Count = Pad + kEngines * kPads };
+  static int engine(int e) { return Engine + e; }
+  static int pad(int e, int p) { return Pad + e * kPads + p; }
+};
+struct FxLofiSettings {
+  enum NoiseType { TapeHiss, VinylCrackle, Hum, NoiseTypes };
+  enum FilterPosition { BeforeCompressor, First, Last, FilterPositions };
+  enum Position { Pre, Post };
+  enum DriveOrder { FollowChain, AfterFilters };
+  enum FilterModel { Sem, Ladder, Ms20, SallenKey, FilterModels };
+  int source = FxNoiseSource::Free;
+  int noiseType = TapeHiss;
+  int filters = BeforeCompressor;
+  int compressor = Post;
+  int noisePosition = Pre;
+  int highQ = 7071, lowQ = 7071;  // Q times 10000
+  int noiseAttack = 20, noiseDecay = 850;  // milliseconds times 10
+  int driveOrder = FollowChain;
+  int age = 0;  // normalized tape wear times 10000
+  int highModel = Sem, lowModel = Sem;
+  FxLofiSettings read() const;
+  void publish(const FxLofiSettings& values);
+};
+struct FxFollowLevels {
+  float peak[FxNoiseSource::Count];
+  void capture(int source, const float* l, const float* r, int n, float gain);
+};
+
+// A fixed 64-sample lookback makes cross-channel triggers independent of
+// mixer order, including when a ducker listens to its own output.
+struct FxTriggerHistory {
+  enum { PadHit, EngineHit, Output, Sidechain };
+  static constexpr int Delay = 64, Capacity = Delay * 2, Outputs = 32;
+  unsigned head = 0;
+  uint64_t hits[FxNoiseSource::kEngines][Capacity];
+  float audio[Outputs + 1][Capacity];
+  void begin(int n);
+  void advance(int n) { head = (head + n) & (Capacity - 1); }
+  void hit(int engine, int offset, uint64_t pads);
+  void capture(int source, const float* l, const float* r, int n, float gain = 1.f);
+  float sample(int source, int engine, int index, int offset) const;
+};
+float FxDuckCurve(int shape, float position);
+float FxDuckBend(float position, float bend);
+bool FxTriggersNeeded();
+
 struct FxSlot;
 void FxUpgradeModes(FxSlot& s, int ver);   // a device's values from a project saved before (9.75: the vintage filters' modes; 9.76: units)
 
@@ -93,10 +144,19 @@ struct FxDsp {
   int type = FX_NONE;
   double sr = 44100;
   float gr = 0;           // gain reduction for the meter (dB, >= 0)
+  void publishReduction(float db) { __atomic_store(&gr, &db, __ATOMIC_RELAXED); }
+  float readReduction() const {
+    float db;
+    __atomic_load(&gr, &db, __ATOMIC_RELAXED);
+    return db;
+  }
   float outPeak = 0;      // 9.75: the level after the device (the needle meter), falling back slowly
   virtual ~FxDsp() {}
   virtual void process(float* L, float* R, int n, const float* p, double tempo) { (void)L; (void)R; (void)n; (void)p; (void)tempo; }
   virtual void reset() {}
+  virtual void setLofiSettings(const FxLofiSettings&, float follow) { (void)follow; }
+  virtual void timing(const FxTriggerHistory*, int, double) {}
+  int displayStep = -1;
   // 10.94: a hit on the pad whose chain this is (Pad FX, or the played layer's Layer FX): oscillators start over, as designed
   virtual void retrig() {}
   virtual float response(const float* p, float hz) { (void)p; (void)hz; return 1.f; }   // magnitude (for the display)
@@ -107,6 +167,18 @@ struct FxDsp {
   // slot's Mix: which 0, the chain's Mix: which 1) goes through the same shift here, in place, so the blend stays in phase
   virtual bool aligns() const { return false; }
   virtual void alignDry(float* L, float* R, int n, int which) { (void)L; (void)R; (void)n; (void)which; }
+};
+// Shared detector routing for compressors. Parameter 6 selects Internal,
+// Pad, Engine, Output or Sidechain; 7/8 select the source as in the Ducker.
+struct FxSidechainComp : FxDsp {
+  const FxTriggerHistory* history = nullptr;
+  int historyOffset = 0, lastSource = -1;
+  float hitLevel = 0, hitFall = 0;
+  double hitRate = 0;
+  FxSidechainComp();
+  ~FxSidechainComp() override;
+  void timing(const FxTriggerHistory* h, int at, double) override { history = h; historyOffset = at; }
+  void detector(float& l, float& r, int i, const float* p);
 };
 FxDsp* FxCreate(int type, double sr);
 const float* FxDspUnits(int type, const float* in, float* out);   // 9.76: the knobs' values in the device's own units
@@ -125,6 +197,7 @@ struct FxSlot {
   float xm[FXI_COUNT] = {};              // TransMod (9.14): offsets on the knobs' 0..1 travel, then [FXI_TRIM] Input [FXI_MIX] Mix [FXI_LEVEL] Output; audio thread
   float lvRun = -1;                       // the Output gain last block (ramped)
   FxDsp* dsp = nullptr;                  // published with AtomicStore
+  FxLofiSettings lofi;                  // Lo-Fi controls stored after the standard parameter slots
   short preset = -1;                     // 9.29: the preset last chosen (for < >; not saved)
   char pname[32] = {};                   // 9.75: the preset's name, shown in the header as designed ("Delay (Tape Delay)"); saved
   void setDefaults();                    // the device's defaults (the user's, after Save as default), Input / Mix / Output 100 %
@@ -144,7 +217,8 @@ struct FxChain {
   bool any() const;
   bool lit(int i) const { return s[i].type != FX_NONE && s[i].active && power; }
   // audio thread: process in place (scratch: 2 x n floats)
-  void process(float* L, float* R, int n, double tempo, float* scratch);
+  void process(float* L, float* R, int n, double tempo, float* scratch, const FxFollowLevels* follow = nullptr,
+               const FxTriggerHistory* triggers = nullptr, int offset = 0, double beat = -1);
 };
 
 // effects whose DSP is replaced while the audio thread may still use it; freed later (main thread)
@@ -165,7 +239,7 @@ int FxFileVer(const char* firstLine, const char* tag);   // ("HEIST FX 2" / "HEI
 
 // ---- 9.29: presets
 // Save as default: the user's defaults for a device (read at start from Documents/Heist/Effects/<device>/.default.phfx)
-struct FxUserDefault { bool set; float trim, mix, level; float p[kFxParams]; };
+struct FxUserDefault { bool set; float trim, mix, level; float p[kFxParams]; FxLofiSettings lofi; };
 extern FxUserDefault gFxUserDef[FX_TYPES];
 // a slot's values from FxSaveSlot text (the device must match; the DSP is kept, so no click): false if it is another device
 bool FxApplyText(FxSlot& s, const char* text, int ver = 1 << 30);

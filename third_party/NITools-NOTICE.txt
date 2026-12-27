@@ -1,0 +1,6 @@
+Battery 4 reader adapted from NITools, by Joan Roig and contributors.
+Source: https://github.com/joanroig/nitools
+Revision: c4a88f81a5d31d1826bd67d2bab0464cfc236b62
+Files: src/formats/battery.py and src/formats/ni_container.py
+License: GNU General Public License version 3 (see Heist's LICENSE).
+The reader has been ported to C++ and adapted to produce Heist kit data.

@@ -1,6 +1,7 @@
 // Heist - sampler engine: 64 pads x 8 layers, voices, envelopes, filter, choke, looping, time-stretch.
 // Behaviour modelled on classic (measured from the demo; see classic_SPEC_STAGE3.md).
 #pragma once
+#include "percussion.h"
 #include "base.h"
 #include "seq.h"
 #include "fx.h"
@@ -25,22 +26,40 @@ inline float XFaderDb(float db, float off, float k) {
 inline void BalancePan(float pan, float* l, float* r) { *l = Min(1.f, 1.f - pan); *r = Min(1.f, 1.f + pan); }
 // audio-thread state of a mixer channel
 struct ChanRun { float gl = 1, gr = 1; float meter[2] = {0, 0}; bool init = false; float disp[2] = {0, 0}; unsigned gframe = 0;
+                 float polarity = 1.f;
                  float hold[2] = {0, 0}; double holdT[2] = {0, 0}; bool clip = false;   // clip: 9.25, latched until clicked
                  float sendRun[4] = {-1, -1, -1, -1};   // 9.64: last block's send levels (sends glide, no steps)
                  float xm[XP_FX0] = {};   // TransMod offsets (audio thread): level / pan / pitch / sends on their 0..1 travel (pan, pitch: whole range = 1)
                };   // disp, gframe, hold: GUI only (hold = peak-hold level, holdT = when)
+inline void ApplyPolarity(float* l, float* r, int n, ChanRun& run, bool inverted) {
+  const float target = inverted ? -1.f : 1.f;
+  if (run.polarity == target) {
+    if (inverted) for (int i = 0; i < n; ++i) { l[i] = -l[i]; r[i] = -r[i]; }
+    return;
+  }
+  for (int i = 0; i < n; ++i) {
+    run.polarity += Clamp(target - run.polarity, -1.f / 32.f, 1.f / 32.f);
+    l[i] *= run.polarity; r[i] *= run.polarity;
+  }
+}
 // everything below the engine channel sums into these (one block piece at a time)
 static const int kMixChunk = 64;   // 9.64: was 256 - the Global Mixer's modulated Level / Pan / sends moved in 256-sample segments
+static_assert(kMixChunk <= FxTriggerHistory::Delay, "FX lookback must cover a full mixer chunk");
 static const int kModBlock = 32;   // 9.61: the most samples between two modulation / live-knob updates
-static const int kMaxEngines = 8;
+static const int kMaxEngines = FxNoiseSource::kEngines;
 struct MixBus {
   float engIn[kMaxEngines][2][kMixChunk];   // each engine's pads (Output = Parent) sum here
   float aux[kAuxes][2][kMixChunk];
   float sub[kSubOuts][2][kMixChunk];
   float master[2][kMixChunk];
+  FxFollowLevels followNow, followPrevious;  // all followers read the previous mixer chunk, independent of channel order
+  FxTriggerHistory triggers;
+  bool duckCapture = false;
+  double fxBeat = -1;
   u32 subUsed = 0;
   int auxPre[kAuxes] = {0, 0, 0, 0};   // the Aux's "Pre" button (sends taken before the fader)
   void clear();
+  void startTriggers(int n);
 };
 // mix one stereo block into a routing target
 void BusAdd(MixBus& b, int out, int off, const float* L, const float* R, int n, float* parentL, float* parentR);
@@ -97,6 +116,7 @@ struct PadParams {
   float level = 0;       // dB, -60..+12
   float pan = 0;         // -1..+1
   int vintage = 0;       // Vintage mode (26 kHz / 12-bit / soft clip)
+  int sampleMono = 0;     // Sum the sample channels during playback
   int reverse = 0;
   int phase = 0;         // phase invert
   // TUNING
@@ -120,6 +140,9 @@ struct PadParams {
   float loopStart = 0.5f; // Loop Start Offset knob (0.5 = at the Loop Start marker)
   float loopEnd = 0.5f;   // Loop End Offset knob (0.5 = at the Loop End marker)
   float lmS = -1, lmE = -1;   // 9.25: the Loop Start / End markers, 0..1 of the file (-1 = the Start / End marker)
+  float sliceFadeMs = 0; // nondestructive fade at the edges of an extracted slice
+  int sliceGroup = 0;    // 0 = ordinary layer; nonzero groups extracted slices within an engine
+  int sliceMode = 0;     // 0 = legacy, 1 = mono, 2 = overlap
   float xfade = 0;        // 0..1: crossfade = half this x the loop length
   float xcurve = 0;       // -1..1
   int loopRel = 0;        // "Loop In Release": keep looping while the note releases
@@ -167,14 +190,19 @@ struct PadParams {
   float padPan = 0;      // -1..1
   float padPitch = 0;    // semitones -12..12
   int padOut = OUT_PARENT;
+  int padInvert = 0;
   float psend[kAuxes] = {0, 0, 0, 0};
 };
+
+// Continuous parameter ranges used by the editor's relative multi-edit mode.
+bool PadFloatRange(size_t offset, float& lo, float& hi);
 
 // the pad-level part of layer 1's settings, kept when a layer's settings are reset
 inline void PadKeepPadFields(PadParams& to, const PadParams& from) {
   to.note = from.note; to.mute = from.mute; to.solo = from.solo; to.layerMode = from.layerMode; to.velsens = from.velsens;
   to.linkLo = from.linkLo; to.linkHi = from.linkHi; to.padLevel = from.padLevel; to.padPan = from.padPan; to.padPitch = from.padPitch;
   to.padOut = from.padOut; memcpy(to.psend, from.psend, sizeof to.psend); to.dlock = from.dlock; to.pcol = from.pcol; to.dtype = from.dtype;
+  to.padInvert = from.padInvert;
   memcpy(to.pfxTarget, from.pfxTarget, sizeof to.pfxTarget);
 }
 
@@ -190,6 +218,7 @@ struct Layer {
 struct Pad {
   static const int kLayers = 8;
   PadParams p;                // pad settings + the sound of layer 1
+  PercPatch percussion;
   Sample* sample = nullptr;   // layer 1, published with AtomicStore
   float flash = 0;            // trigger light for the GUI (set by audio, faded by GUI)
   Str missing;                // file that couldn't be loaded (kept so saving doesn't lose it)
@@ -213,6 +242,8 @@ struct Pad {
   FxChain& layerFx(int l) { return l == 0 ? fx0 : extra[l - 1].fx; }
   ChanRun& layerRun(int l) { return l == 0 ? run0 : extra[l - 1].run; }
   int layerCount() { int n = 0; for (int l = 0; l < kLayers; l++) n += layerSample(l) != nullptr; return n; }
+  bool hasSynth() const { return PercSynthEnabled(AtomicLoad(&percussion.mode)); }
+  bool hasSound() { return hasSynth() || (PercSamplesEnabled(AtomicLoad(&percussion.mode)) && layerCount() != 0); }
   bool linked(int other) const { return other < 32 ? (p.linkLo >> other) & 1 : (p.linkHi >> (other - 32)) & 1; }
 };
 
@@ -223,12 +254,50 @@ float EnvShapeDown(float x, float curve);
 // a loop's tempo guess: bars (1, 2, 4 ...) that put it between 75 and 150 BPM
 double AutoBpm(double seconds, double* bars);
 
+struct PadAmpEnvelope {
+  bool enabled = false, legacy = false, releasing = false, done = false, releaseDriven = false;
+  float attack = 0, hold = 0, decay = 0, sustain = 1, release = 0;
+  float ac = 0, dc = 0, rc = 0, legacyCurve = 0, releaseLevel = 0;
+  int elapsed = 0, releaseStart = 0;
+  float tick(float inverseRate, bool gateOff, bool oneShot) {
+    const float t = elapsed * inverseRate;
+    if (legacy) {
+      ++elapsed;
+      done = t >= attack + hold + decay;
+      return done ? 0.f : PercEnvelope(t, attack, hold, decay, legacyCurve);
+    }
+    float level;
+    if (t < attack) level = EnvShapeUp(t / attack, ac);
+    else if (t < attack + decay) level = sustain + (1 - sustain) * EnvShapeDown((t - attack) / decay, dc);
+    else level = sustain;
+    if (!releasing && (gateOff || (oneShot && t >= attack + decay + hold))) {
+      releasing = true;
+      releaseStart = elapsed;
+      releaseLevel = level;
+    }
+    if (releasing) {
+      const float duration = Max(32 * inverseRate, release);
+      const float x = (elapsed - releaseStart) * inverseRate / duration;
+      done = x >= 1;
+      level = done ? 0.f : releaseLevel * EnvShapeDown(x, rc);
+    }
+    ++elapsed;
+    return level;
+  }
+};
 struct Voice {
-  bool active = false;
+  bool active = false, synthesized = false, layerAudition = false;
+  float sampleSourceL = 1.f, sampleSourceR = 1.f, synthBlend = 1.f;
+  PadAmpEnvelope padAmp;
   int pad = -1;
+  bool melodic = false, melodyChord = false, melodyEdited = false;
+  double melodyEnd = -1;
+  int melodyWait = 0, melodyFadeIn = 0, melodyFadeOut = 0, melodyFadeTotal = 0;
+  double glideFrom = 0, glideStart = 0, glideEnd = 0;
   int key = -1;          // MIDI note that started it (for gated notes)
   int mode = MODE_ONESHOT;
   int choke = CHOKE_NONE;
+  int sliceGroup = 0;
   Sample* s = nullptr;
   double pos = 0, inc = 1;
   double startPos = 0, endPos = 0;
@@ -266,6 +335,7 @@ struct Voice {
   float hitSemis = 0, hitCut = 0, hitRes = 0, hitDrive = 0;
   signed char hitFtype = 0;
   unsigned char liveAlg = 255, liveType = 255;
+  double sliceFadeFrames = 0;
   int fadeIn = 0;        // 9.55: samples of the start fade done (3 = none left)
   float relScale = 1;    // per-step decay lane also scales the release
   bool preview = false;
@@ -292,23 +362,66 @@ struct Voice {
   double pitchIncPrev = -1;
   bool gFirst = false;   // the first grain starts at full level so the attack isn't faded in
   // vintage: 26.04 kHz sample-and-hold, 12-bit
-  bool vintage = false;
+  bool vintage = false, sampleMono = false;
   double vPh = 1;
   float vL = 0, vR = 0;
 };
 
 // messages from the GUI to the audio thread (single producer, single consumer)
-struct EngineMsg { int type, a, b; };
+struct EngineMsg { int type, a, b; MelodyEvent note; };
 enum { MSG_TRIGGER = 1, MSG_STOP_PREVIEW = 2, MSG_PREVIEW = 3, MSG_TRIGGER_LAYER = 4, MSG_RELEASE_GUI = 5, MSG_TRIGGER_PITCH = 6, MSG_PANIC = 7,
-       MSG_PAD_AUDITION = 8 };   // 10.71: a = pad * Pad::kLayers + layer, b = vel (0: only stop it) - the browser's preview through the pad   // PITCH: b = vel + 256 * (semitones + 64)
+       MSG_PAD_AUDITION = 8, MSG_MELODY_AUDITION = 9, MSG_MELODY_KEY = 10, MSG_CHORD_PREVIEW = 11 };   // 10.71: a = pad * Pad::kLayers + layer, b = vel (0: only stop it) - the browser's preview through the pad   // PITCH: b = vel + 256 * (semitones + 64)
 const int KEY_REPEAT = -3;   // 9.27: Pad Repeat hits (recorded like hand-played ones)
+const int KEY_CHORD_PREVIEW = -5;
+const int KEY_MELODY_GUI = -4;  // Piano-roll audition
 const int KEY_GUI = -2;   // voices started by a click: released when the mouse button goes up
 
 struct Engine {
-  static const int kPads = 64;
+  static const int kPads = FxNoiseSource::kPads;
   static const int kVoices = 64;
   Pad pads[kPads];
   Voice voices[kVoices];
+  PercVoice percussionVoices[kVoices];
+  // Most recent sounding synth voice's Fast/Slow envelope for pad FX macros.
+  float asFxEnv[kPads][2] = {};
+  PercGlobalLfo percussionGlfo;
+  double percussionClock = 0;
+  int percussionMonitorPad = -1;
+  struct PercMonitor {
+    int pad = -1;
+    float partial[8] = {}, envelope[3] = {}, velocity = 0, random = 0;
+    // The visualizer keeps the last evaluated parameter values after a voice ends.
+    int vizPad = -1;
+    float vizValue[PS_COUNT] = {}, vizBase[PS_COUNT] = {};
+    void publish(int padIndex, const PercVoice& voice, const PercPatch& patch);
+    float visualValue(int padIndex, int parameter, const PercPatch& patch) const {
+      const float base = patch.get(parameter);
+      if (AtomicLoad(&vizPad) != padIndex || read(vizBase[parameter]) != base) return base;
+      return read(vizValue[parameter]);
+    }
+    static float read(const float& value) {
+      float out;
+      __atomic_load(&value, &out, __ATOMIC_RELAXED);
+      return out;
+    }
+  } percussionMonitor;
+  struct PadWave {
+    static constexpr int kPoints = 256;
+    static constexpr float kWindowMs = 384;
+    struct Point { float low, high; };
+    u32 request = 0;  // GUI selection token, with the pad in the low byte (zero disables capture)
+    u32 revision = 0;
+    void capture(u32 selection, const float* left, const float* right, int frames, double rate);
+    bool changed(u32 selection, u32 seen) const {
+      return AtomicLoad(&published) == selection && AtomicLoad(&revision) != seen;
+    }
+    bool read(u32 selection, Point (&out)[kPoints], u32& seen) const;
+   private:
+    u32 published = 0, count = 0, peaks[kPoints] = {};
+    u32 active = 0, written = 0;
+    int samples = 0, quiet = 0;
+    float low = 0, high = 0;
+  } padWave;
   float combBuf[kVoices][2 * VFilter::kCombMax];   // 9.25: the Comb filter's delay lines, one per voice
   // 9.25: global choke groups cut across engines: another engine's hit sets a bit here, this engine cuts at its next block
   int gChokeIn = 0;
@@ -327,6 +440,7 @@ struct Engine {
   const unsigned char* srcBip = nullptr;   // per source: 1 = bipolar (set by the plug-in)
   float midiMod = 0, midiBend = 0, midiPres = 0;   // its MIDI channel's mod wheel, pitch bend, pressure
   double beatNow = -1;             // transport position (beats), -1 stopped
+  uint64_t duckHits = 0;
   double countBeat = 1;            // 9.97: the last half step of the pre-roll, recording: where it is (<= 0, 0 = the downbeat); else 1
   // played hits (MIDI and pad clicks) for pattern recording: a ring the plug-in reads after each block
   struct RecHit { double beat; int pad, vel; int pitch = -999; };   // 9.24: pitch: Chromatic pads (semitones), -999 none
@@ -384,12 +498,13 @@ struct Engine {
   int learnedNote = -1;  // set by the audio thread when learning finished
   int lastNotePad = -1;
   bool forceFall = false;   // 9.27 Preferences: a Force Layer step on an empty layer falls through to the layer mode
+  u32 melodyToken = 0x40000000u;
   int stolen = 0;           // 9.27: voices stolen (the status display's voice steal light)  // 9.25: the pad a MIDI note played last (Follow MIDI selects it)
 
   // GUI -> audio queue
   EngineMsg q[256];
   int qHead = 0, qTail = 0;
-  bool post(int type, int a, int b);
+  bool post(int type, int a, int b, const MelodyEvent* note = nullptr);
 
   // browser / slicer preview: plays previewSample from previewFrom to previewTo (frames), looping if asked
   Sample* previewSample = nullptr;
@@ -409,6 +524,11 @@ struct Engine {
   void noteOff(int note);
   void triggerPad(int pad, float vel01, int gateSamples = -1, const HitMods* mods = nullptr, int key = -1, int onlyLayer = -1,
                   bool linked = false);
+  void releaseMelody();
+  static constexpr int kKeyboardKey = 640;  // distinct from drum, channel-10 and sequencer keys
+  void releaseKeyboard();
+  void clockMelody(double beat, double samplesPerBeat);
+  void triggerMelody(const SeqHit& hit, double beat, double samplesPerBeat);
   void patternRestart();   // pattern looped: "Round robin reset" pads start again at layer 1
   void allNotesOff();
   void voicesNow();   // 10.75 (the one-shot export): the playing voices' rate, gain, filter as their next block sets them
@@ -416,6 +536,7 @@ struct Engine {
   void render(float* outL, float* outR, int n);   // stand-alone: everything summed at unity (tests)
   void render(MixBus& b, int off, int n);          // into the mixer buses (off + n <= kMixChunk)
   bool chanMuted = false;                           // 9.53: the engine's mixer channel is muted (or another engine soloed)
+  bool globalPadSoloActive = false;                 // at least one pad is soloed anywhere in the plugin
   FxGraveyard fxGy;      // replaced effect DSPs (freed in idle)
   double fxTempo = 120;
   // main thread
@@ -440,7 +561,7 @@ struct Engine {
   float* lb(int pad, int layer, int ch) { return lbuf + ((pad * Pad::kLayers + layer) * 2 + ch) * kMixChunk; }
   float* pb(int pad, int ch) { return pbuf + (pad * 2 + ch) * kMixChunk; }
   void runChannel(float* L, float* R, int n, FxChain& fx, ChanRun& run, float gain, float pan, bool muted, const float* send,
-                  int out, MixBus& b, int off, float* parentL, float* parentR, bool layer);
+                  int out, MixBus& b, int off, float* parentL, float* parentR, bool layer, bool invert = false);
   Voice* allocVoice();
   void startVoice(Voice& v, int pad, int layer, Sample* s, float vel01, int key, const HitMods* mods);
   u32 rng = FreshSeed();   // (10.30: was a fixed number - the Random source / Random layer order were the same in every copy)
@@ -451,6 +572,7 @@ struct Engine {
   float srcValue(const Voice& v, int src);
   float srcValueUni(const Voice& v, int src);
   void modulateVoice(Voice& v);
+  void percTransMod(PercTransModInputs& inputs) const;
   void liveVoice(Voice& v);   // 9.61: follow the layer's knobs
   void applyXRoutes();
   float* xLast[kXRoutes];   // offsets written last block (cleared before the next)

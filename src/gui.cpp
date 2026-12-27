@@ -1,5 +1,8 @@
 #include "gui.h"
+#include "studio_fontdata.h"
 #include "files.h"   // (HeistLog)
+#include "hifi_assets.h"
+#include "studio_material.inc"
 
 static u32 MixRaw(u32 a, u32 b, float t) {
   t = Clamp(t, 0.f, 1.f);
@@ -260,7 +263,112 @@ void Canvas::popClip() {
 static inline bool SnapOn(float sc) { return fabsf(sc - roundf(sc)) > 1e-3f; }
 static inline float SnapW(float t) { return Max(1.f, roundf(t)); }                                       // a stroke: whole pixels
 static inline float SnapC(float v, float w) { return ((int)roundf(w) & 1) ? floorf(v) + 0.5f : roundf(v); }   // its centre line
-void Canvas::fill(Rect r, u32 c) { fillPhys(toPhys(r), c); }
+#include "studio_finish.inc"
+
+void Canvas::studioDial(Rect dest, float value, u32 marker) {
+  const int side = Max(dest.w, dest.h);
+  const int res = side * sc <= 34 ? 32 : side * sc <= 70 ? 64 : 128;
+  sprite(dest, res == 32 ? kStudioDial32 : res == 64 ? kStudioDial64 : kStudioDial128, res, res);
+  const float a = (Clamp(value, 0.f, 1.f) - .5f) * 1.5f * kPi;
+  const float cx = dest.x + dest.w * .483f, cy = dest.y + dest.h * .374f;
+  const float dx = sinf(a) * dest.w * .299f, dy = -cosf(a) * dest.h * .282f;
+  const float stroke = Max(1.6f, dest.w * .065f);
+  line(cx + dx * .16f, cy + dy * .16f, cx + dx * .92f, cy + dy * .92f, stroke + .8f, 0xFFF9EBD0);
+  line(cx + dx * .16f, cy + dy * .16f, cx + dx * .92f, cy + dy * .92f, stroke, marker);
+}
+
+static u32 SynthwaveSurface(int x, int y, int w, int h, u32 base) {
+  const float nx = x / float(Max(1, w)), ny = y / float(Max(1, h));
+  const float horizon = Clamp(1.f - ny, 0.f, 1.f);
+  u32 c = MixColor(base, 0xFF32214E, .15f * horizon);
+  const int hash = (x * 73856093) ^ (y * 19349663);
+  if ((hash & 4095) == 23 || (hash & 2047) == 71) c = MixColor(c, 0xFFB88CFF, .34f);
+  if ((y & 7) == 0) c = MixColor(c, 0xFF080512, .10f);
+  const float edge = Min(Min(nx, 1.f - nx), Min(ny, 1.f - ny));
+  return MixColor(c, 0xFF080512, Clamp((.025f - edge) * 2.4f, 0.f, .06f));
+}
+
+void Canvas::fill(Rect r, u32 c) {
+  if (Col.studio && r.w >= 32 && r.h >= 15 &&
+      (c == Col.topBg || c == Col.bg || c == Col.panel || c == Col.infoBg || c == Col.tabBg ||
+       c == Col.toolbarBg || c == Col.headerBg || c == Col.sectionBg || c == Col.sectionHead ||
+       c == Col.modBg || c == Col.menuBg || c == Col.listBg)) {
+    StudioPanel(*this, r, c);
+    return;
+  }
+  // HiFi panel surfaces share a cool brushed-metal finish. Restrict this to
+  // larger opaque surface fills so text, meters, waveform and grid details stay clean.
+  const bool synthSurface = Col.synthwave && r.w >= 36 && r.h >= 14 &&
+      (c == Col.bg || c == Col.panel || c == Col.panel2 || c == Col.raised || c == Col.raisedHi ||
+       c == Col.menuBg || c == Col.infoBg || c == Col.tabBg || c == Col.toolbarBg || c == Col.headerBg ||
+       c == Col.sectionBg || c == Col.sectionHead || c == Col.navBg || c == Col.listBg || c == Col.rowLabel || c == Col.padBg);
+  if (synthSurface) {
+    Rect q = toPhys(r).intersect(clip);
+    for (int y = q.y; y < q.b(); ++y) {
+      u32* row = px + size_t(y) * w;
+      for (int x = q.x; x < q.r(); ++x) row[x] = SynthwaveSurface(x, y, w, h, c);
+    }
+    return;
+  }
+  const bool hifiSurface = Col.hifi &&
+      (c == Col.bg || c == Col.panel || c == Col.panel2 || c == Col.raised || c == Col.raisedHi ||
+       c == Col.menuBg || c == Col.infoBg || c == Col.tabBg || c == Col.toolbarBg || c == Col.headerBg ||
+       c == Col.sectionBg || c == Col.sectionHead || c == Col.navBg || c == Col.rulerBg || c == Col.gRulerBg ||
+       c == Col.listBg || c == Col.listHover || c == Col.rowLabel || c == Col.rowLabelHover || c == Col.rowLabelSel ||
+       c == Col.padBg || c == Col.padHover);
+  if (hifiSurface && r.w >= 36 && r.h >= 12) { metal(r, c); return; }
+  fillPhys(toPhys(r), c);
+}
+void Canvas::sprite(Rect r, const u32* image, int imageW, int imageH) {
+  if (!image || imageW <= 0 || imageH <= 0 || r.w <= 0 || r.h <= 0) return;
+  const Rect full = toPhys(r), q = full.intersect(clip);
+  if (q.w <= 0 || q.h <= 0) return;
+  for (int y = q.y; y < q.b(); ++y) {
+    const int sy = Clamp(((y - full.y) * imageH) / Max(1, full.h), 0, imageH - 1);
+    u32* dst = px + (size_t)y * w;
+    for (int x = q.x; x < q.r(); ++x) {
+      const u32 s = image[sy * imageW + Clamp(((x - full.x) * imageW) / Max(1, full.w), 0, imageW - 1)];
+      const int a = int(s >> 24);
+      if (!a) continue;
+      const u32 d = dst[x];
+      const int ia = 255 - a;
+      const int sr = (s >> 16) & 255, sg = (s >> 8) & 255, sb = s & 255;
+      const int dr = (d >> 16) & 255, dg = (d >> 8) & 255, db = d & 255;
+      dst[x] = (Clamp(sr + (dr * ia + 127) / 255, 0, 255) << 16) |
+               (Clamp(sg + (dg * ia + 127) / 255, 0, 255) << 8) |
+                Clamp(sb + (db * ia + 127) / 255, 0, 255);
+    }
+  }
+}
+void Canvas::metal(Rect r, u32 c) {
+  if (!Col.hifi || r.w < 8 || r.h < 7) { fill(r, c); return; }
+  if (r.w >= 40 && r.h >= 30) {
+    fill(Rect(r.x + 3, r.b(), r.w - 1, 2), 0x24000000);
+    fill(Rect(r.r(), r.y + 3, 2, r.h - 1), 0x18000000);
+  }
+  const Rect full = toPhys(r), q = full.intersect(clip);
+  if (q.w <= 0 || q.h <= 0) return;
+  // Sample the generated brushed-aluminium artwork as a repeating material.
+  // The broad ramp adds panel curvature while the source texture supplies the grain.
+  u32 shades[181];
+  for (int i = 0; i < 181; ++i) {
+    int d = i - 90;
+    auto ch = [&](int shift) { return Clamp(int((c >> shift) & 255) + d, 0, 255); };
+    shades[i] = (ch(16) << 16) | (ch(8) << 8) | ch(0);
+  }
+  const float inv = 1.f / Max(1, full.h - 1), invScale = 1.f / sc;
+  for (int y = q.y; y < q.b(); ++y) {
+    float t = (y - full.y) * inv;
+    int ramp = (int)(9.f * (1.f - t) - 5.f * t + 5.f * (1.f - fabsf(2.f * t - 1.f)));
+    const int ty = (int)(y * invScale) & 255;
+    u32* dst = px + y * w;
+    for (int x = q.x; x < q.r(); ++x) {
+      const int tx = (int)(x * invScale) & 255;
+      const int grain = (int)((int(kHifiBrushedLuma[ty * 256 + tx]) - 180) * .8f);
+      dst[x] = shades[Clamp(90 + ramp + grain, 0, 180)];
+    }
+  }
+}
 void Canvas::hair(Rect r, u32 c, bool atStart) {
   if (!SnapOn(sc) || (r.w != 1 && r.h != 1)) { fill(r, c); return; }
   Rect q = toPhys(r);
@@ -651,14 +759,23 @@ static unsigned NextCp(const char*& s) {
 }
 
 // the glyph atlas (all UI sizes), unpacked on first use
-static const u8* Atlas() {
-  static u8* a = nullptr;
+const FontInfo& Fnt(int f) { return kFonts[f]; }
+
+static const u8* Atlas(bool studio) {
+  static u8* normal = nullptr;
+  static u8* studioData = nullptr;
+  u8*& a = studio ? studioData : normal;
   if (a) return a;
-  u8* d = (u8*)calloc((size_t)kAtlasW * kAtlasH, 1);
-  size_t o = 0, n = sizeof(kAtlasRLE), cap = (size_t)kAtlasW * kAtlasH;
+  const int w = studio ? StudioType::kAtlasW : kAtlasW;
+  const int h = studio ? StudioType::kAtlasH : kAtlasH;
+  const unsigned char* src = studio ? StudioType::kAtlasRLE : kAtlasRLE;
+  const size_t n = studio ? sizeof(StudioType::kAtlasRLE) : sizeof(kAtlasRLE);
+  const size_t cap = (size_t)w * h;
+  u8* d = (u8*)calloc(cap, 1);
+  size_t o = 0;
   for (size_t i = 0; i < n && o < cap; i++) {
-    if (kAtlasRLE[i] == 0 && i + 1 < n) { o += kAtlasRLE[++i]; continue; }
-    d[o++] = kAtlasRLE[i];
+    if (src[i] == 0 && i + 1 < n) { o += src[++i]; continue; }
+    d[o++] = src[i];
   }
   a = d;
   return a;
@@ -740,12 +857,12 @@ float Canvas::advOf(int font, int gi) const {
   return kFontsS[si][font].g[gi].adv;
 }
 
-float Canvas::text(int font, float x, int y, const char* s, u32 c) {
+float Canvas::text(int font, float x, int y, const char* s, u32 c, float slant, float tracking) {
   const FontInfo& f = kFontsS[si][font];
-  const u8* atlas = Atlas();
+  const u8* atlas = Atlas(false);
   int aw = kAtlasW;
 #ifdef _WIN32
-  const SysSheet* sys = SysFor(si);
+  const SysSheet* sys = Col.studio ? nullptr : SysFor(si);
   if (sys) { atlas = sys->px; aw = sys->w; }
 #endif
   float pen = (x + tx) * sc, x0 = pen;
@@ -753,7 +870,7 @@ float Canvas::text(int font, float x, int y, const char* s, u32 c) {
   const bool dim = gTextDim || c == Col.textFaint;
   c = StyleMap(c);
   if (Col.readGuard && *s) {   // 10.23 (Bricks, Arcade): never unreadable on what is behind it
-    float wd = 0; for (const char* q = s; *q;) wd += advOf(font, GlyphIndex(NextCp(q)));
+    float wd = textWidth(font, s, tracking) * sc;
     int lhp = P((float)lineHeight(font));
     c = GuardInk(*this, Rect((int)pen, py, Max(2, (int)wd), Max(2, lhp)), c, dim);
   }
@@ -767,22 +884,42 @@ float Canvas::text(int font, float x, int y, const char* s, u32 c) {
 #endif
     if (sg.w > 0) {
       int gx = (int)floorf(pen + 0.5f) + sg.ox, gy = py + sg.oy;
-      Rect gr(gx, gy, sg.w, sg.h);
-      Rect cr = gr.intersect(clip);
-      for (int yy = cr.y; yy < cr.b(); yy++) {
-        const u8* src = atlas + (sg.y + yy - gy) * aw + sg.x + (cr.x - gx);
-        for (int xx = cr.x; xx < cr.r(); xx++, src++)
-          if (*src) plotRaw(xx, yy, c, *src);
+      if (slant != 0.f) {
+        for (int yy = Max(gy, clip.y); yy < Min(gy + sg.h, clip.b()); ++yy) {
+          const float offset = (py + f.asc - yy) * slant;
+          const int shift = (int)floorf(offset);
+          const int weight = (int)lroundf((offset - shift) * 256.f);
+          const int left = gx + shift;
+          const u8* src = atlas + (sg.y + yy - gy) * aw + sg.x;
+          for (int xx = Max(left, clip.x); xx < Min(left + sg.w + 1, clip.r()); ++xx) {
+            const int index = xx - left;
+            const int a = index < sg.w ? src[index] : 0;
+            const int b = index > 0 ? src[index - 1] : 0;
+            const int alpha = (a * (256 - weight) + b * weight + 128) >> 8;
+            if (alpha) plotRaw(xx, yy, c, alpha);
+          }
+        }
+      } else {
+        Rect gr(gx, gy, sg.w, sg.h);
+        Rect cr = gr.intersect(clip);
+        for (int yy = cr.y; yy < cr.b(); yy++) {
+          const u8* src = atlas + (sg.y + yy - gy) * aw + sg.x + (cr.x - gx);
+          for (int xx = cr.x; xx < cr.r(); xx++, src++)
+            if (*src) plotRaw(xx, yy, c, *src);
+        }
       }
     }
-    pen += advOf(font, gi);
+    pen += advOf(font, gi) + (*s ? tracking * sc : 0.f);
   }
   return (pen - x0) / sc;
 }
 
-float Canvas::textWidth(int font, const char* s) {
+float Canvas::textWidth(int font, const char* s, float tracking) {
   float w = 0;
-  while (*s) w += advOf(font, GlyphIndex(NextCp(s)));
+  while (*s) {
+    w += advOf(font, GlyphIndex(NextCp(s)));
+    if (*s) w += tracking * sc;
+  }
   return w / sc;
 }
 
@@ -792,7 +929,7 @@ void Canvas::textBox(int font, Rect r, const char* s, u32 c, int align) {
   Rect cr = r;
   cr.h += Fnt(font).desc;
   int lh = lineHeight(font);
-  int y = r.y + (r.h - lh) / 2 + (Fnt(font).desc > 2 ? 1 : 0);
+  int y = r.y + (r.h - lh) / 2 + (!Col.studio && Fnt(font).desc > 2 ? 1 : 0);
   float tw = textWidth(font, s);
   if (tw <= r.w) {
     float x = align == ALIGN_LEFT ? r.x : (align == ALIGN_CENTER ? r.x + (r.w - tw) * 0.5f : r.r() - tw);
@@ -828,6 +965,50 @@ void Canvas::textBox(int font, Rect r, const char* s, u32 c, int align) {
 void DrawIcon(Canvas* cv, int icon, float x, float y, float s, u32 c) {
   float cx = x + s * 0.5f, cy = y + s * 0.5f, u = s / 16.f;
   switch (icon) {
+    case ICON_CROSSHAIR:
+      cv->ring(cx, cy, 3 * u, 1.2f * u, c);
+      cv->line(cx - 6 * u, cy, cx - 2 * u, cy, 1.4f * u, c);
+      cv->line(cx + 2 * u, cy, cx + 6 * u, cy, 1.4f * u, c);
+      cv->line(cx, cy - 6 * u, cx, cy - 2 * u, 1.4f * u, c);
+      cv->line(cx, cy + 2 * u, cx, cy + 6 * u, 1.4f * u, c);
+      break;
+    case ICON_IBEAM:
+      cv->line(cx, cy - 5 * u, cx, cy + 5 * u, 1.6f * u, c);
+      cv->line(cx - 2.5f * u, cy - 5 * u, cx + 2.5f * u, cy - 5 * u, 1.6f * u, c);
+      cv->line(cx - 2.5f * u, cy + 5 * u, cx + 2.5f * u, cy + 5 * u, 1.6f * u, c);
+      break;
+    case ICON_MARQUEE:
+      for (int i = 0; i < 3; ++i) {
+        const float d = (-5.f + i * 4.f) * u;
+        cv->line(cx + d, cy - 5 * u, cx + d + 2 * u, cy - 5 * u, 1.4f * u, c);
+        cv->line(cx + d, cy + 5 * u, cx + d + 2 * u, cy + 5 * u, 1.4f * u, c);
+        cv->line(cx - 5 * u, cy + d, cx - 5 * u, cy + d + 2 * u, 1.4f * u, c);
+        cv->line(cx + 5 * u, cy + d, cx + 5 * u, cy + d + 2 * u, 1.4f * u, c);
+      }
+      break;
+    case ICON_CUT:
+      cv->ring(cx - 3.8f * u, cy + 3.8f * u, 2.1f * u, 1.2f * u, c);
+      cv->ring(cx + 3.8f * u, cy + 3.8f * u, 2.1f * u, 1.2f * u, c);
+      cv->line(cx - 2.5f * u, cy + 2.2f * u, cx + 4.8f * u, cy - 5.8f * u, 1.4f * u, c);
+      cv->line(cx + 2.5f * u, cy + 2.2f * u, cx - 4.8f * u, cy - 5.8f * u, 1.4f * u, c);
+      break;
+    case ICON_COPY:
+      cv->line(cx - 2 * u, cy - 5 * u, cx - 2 * u, cy - 6 * u, 1.3f * u, c);
+      cv->line(cx - 2 * u, cy - 6 * u, cx + 5.5f * u, cy - 6 * u, 1.3f * u, c);
+      cv->line(cx + 5.5f * u, cy - 6 * u, cx + 5.5f * u, cy + 2 * u, 1.3f * u, c);
+      cv->line(cx + 5.5f * u, cy + 2 * u, cx + 4 * u, cy + 2 * u, 1.3f * u, c);
+      cv->rrectStroke(cx - 5.5f * u, cy - 3.5f * u, 8.5f * u, 9.5f * u, 0.6f * u, 1.3f * u, c);
+      break;
+    case ICON_PASTE:
+      cv->rrectStroke(cx - 5 * u, cy - 4.5f * u, 10 * u, 10.5f * u, 0.8f * u, 1.3f * u, c);
+      cv->rrect(cx - 2.5f * u, cy - 6 * u, 5 * u, 3 * u, 0.8f * u, c);
+      cv->line(cx - 2.5f * u, cy + 0.5f * u, cx + 2.5f * u, cy + 0.5f * u, 1.1f * u, c);
+      cv->line(cx - 2.5f * u, cy + 3 * u, cx + 2.5f * u, cy + 3 * u, 1.1f * u, c);
+      break;
+    case ICON_DELETE:
+      cv->line(cx - 4 * u, cy - 4 * u, cx + 4 * u, cy + 4 * u, 1.7f * u, c);
+      cv->line(cx + 4 * u, cy - 4 * u, cx - 4 * u, cy + 4 * u, 1.7f * u, c);
+      break;
     case ICON_UP:   // arrow up-left (parent folder), the same as the classic look's
       cv->line(cx - 4 * u, cy - 4 * u, cx + 4 * u, cy + 4 * u, 1.4f, c);
       cv->line(cx - 4 * u, cy - 4 * u, cx + 2 * u, cy - 4 * u, 1.4f, c);
@@ -1246,7 +1427,7 @@ static void DrawMenuRows(Ui& ui, Canvas* cv, Input* in, Menu& menu, Rect mr, con
   if (Col.hstyle) {   // classic: square panel, dark edge, soft shadow down-right
     for (int k = 4; k >= 1; k--) cv->fill(Rect(mr.x + k, mr.y + k, mr.w, mr.h), WithA(0xFF000000, 18 + 10 * (4 - k)));
     cv->fill(mr, Col.menuBg);
-    cv->frame(mr, StyleFixed(0xFF4D4D4D, 0xFF676E72));   // (9.75: a darker edge, as designed)
+    cv->frame(mr, Col.synthwave ? Col.menuEdge : StyleFixed(0xFF4D4D4D, 0xFF676E72));   // (9.75: a darker edge, as designed)
     if (Col.decor == DECOR_ARCADE) ArcadePop(*cv, mr);
     if (Col.decor == DECOR_BRICKS) BricksPop(*cv, mr);
     if (Col.decor == DECOR_HEAT) HeatPop(*cv, mr);
@@ -1257,7 +1438,7 @@ static void DrawMenuRows(Ui& ui, Canvas* cv, Input* in, Menu& menu, Rect mr, con
   }
   if (level >= 0 && level < 3 && menu.scrollMax[level] > 0) {   // 9.79: a scrolled level: the wheel moves it; a bar at its right
     if (mr.contains(in->mx, in->my) && in->wheel != 0) {
-      menu.scrollL[level] = Clamp(menu.scrollL[level] - (in->wheel > 0 ? 3 : -3), 0, menu.scrollMax[level]);
+      menu.scrollL[level] = Clamp(menu.scrollL[level] - (in->scrollY() > 0 ? 3 : -3), 0, menu.scrollMax[level]);
       in->wheel = 0;
       if (level == 0) menu.sub = menu.sub2 = -1;
       else if (level == 1) menu.sub2 = -1;
@@ -1273,7 +1454,7 @@ static void DrawMenuRows(Ui& ui, Canvas* cv, Input* in, Menu& menu, Rect mr, con
       continue;
     }
     if (!strcmp(t, "=")) {   // a tall separator (the classic pad bank menu)
-      cv->hline(mr.x + 6, mr.r() - 4, y + 10, Col.hstyle ? 0xFF262626 : Col.menuEdge);
+      cv->hline(mr.x + 6, mr.r() - 4, y + 10, Col.synthwave ? Col.menuEdge : Col.hstyle ? 0xFF262626 : Col.menuEdge);
       y += 20;
       continue;
     }
@@ -1360,14 +1541,14 @@ static void DrawMenuRows(Ui& ui, Canvas* cv, Input* in, Menu& menu, Rect mr, con
     if (Col.hstyle) {
       if (h || open) cv->fill(Rect(ir.x, ir.y, ir.w, ir.h), Col.accent);
     } else if (h || open) cv->rrect(ir, 3, Col.accent);
-    u32 tc = Col.hstyle ? (disabled ? StyleFixed(0xFF737373, 0xFF767879) : Col.accentText) : ((h || open) ? Col.accentText : (disabled ? Col.textFaint : Col.text));
+    u32 tc = Col.studio ? (disabled ? Col.textFaint : h || open ? Col.accentText : Col.caption) : Col.synthwave ? (disabled ? Col.textFaint : h || open ? Col.accentText : Col.text) : Col.hstyle ? (disabled ? StyleFixed(0xFF737373, 0xFF767879) : Col.accentText) : ((h || open) ? Col.accentText : (disabled ? Col.textFaint : Col.text));
     if (Col.decorDark) tc = (h || open) && !disabled ? Col.accentText : disabled ? Col.textFaint : Col.text;   // (10.21, Bricks Dark: light names on the slate menu, dark on the lit row)
     int tx = Col.hstyle ? (noTicks ? 4 : 25) : 9;
     if (icon >= 0 && gMenuIcon) { gMenuIcon(cv, icon, Rect(ir.x + 3, ir.y + 2, 30, ir.h - 4), tc); tx = 37; }   // (9.74: as designed)
     if (k == menu.checked || ticked) {   // the current choice: a tick
       float cx = ir.x + 9.f, cy = ir.y + ih * 0.5f;
       float tw = Col.hstyle ? 3.f : 2.f;
-      u32 kc = Col.hstyle && !disabled && Col.decor != DECOR_HEAT && !Col.decorDark ? 0xFF000000 : tc;   // (10.21: Bricks Dark - the tick in the row's own ink)
+      u32 kc = (Col.synthwave || Col.studio) ? tc : Col.hstyle && !disabled && Col.decor != DECOR_HEAT && !Col.decorDark ? 0xFF000000 : tc;   // (10.21: Bricks Dark - the tick in the row's own ink)
       cv->line(cx, cy, cx + 3, cy + 3, tw, kc);
       cv->line(cx + 3, cy + 3, cx + 9, cy - 4, tw, kc);
     }
@@ -1389,7 +1570,7 @@ static void DrawMenuRows(Ui& ui, Canvas* cv, Input* in, Menu& menu, Rect mr, con
       // (9.75, as designed: 11 x 12, grey - black on the row pointed at or open)
       float tx2 = (float)mr.r() - 2.5f, cy = ir.y + 10.f;
       cv->tri(tx2 - 10.5f, cy - 6.f, tx2 - 10.5f, cy + 6.f, tx2, cy,
-              disabled ? (Col.decor ? StyleFixed(0xFF737373, 0xFF767879) : StyleFixed(0xFF858687, 0xFFAAAFB2))   // (9.98: a greyed row's
+              (Col.synthwave || Col.studio) ? tc : disabled ? (Col.decor ? StyleFixed(0xFF737373, 0xFF767879) : StyleFixed(0xFF858687, 0xFFAAAFB2))   // (9.98: a greyed row's
                        : (h || open) ? (Col.decorDark ? Col.accentText : 0xFF000000) : Col.decorDark ? Col.textDim : StyleFixed(0xFF4D4D4E, 0xFF676E72));   //  arrow lighter than its text, as designed; Bricks Dark: light on the slate)
     } else if (sub) {
       float cx = (float)ir.r() - 10, cy = ir.y + ih * 0.5f;
@@ -1648,12 +1829,50 @@ void Ui::openMenu(u32 owner, int x, int y, const char* const* items, int n, int 
   in->released[0] = false;   // the release of the opening click must not pick an item
 }
 
+static void HifiButtonFace(Canvas& cv, Rect r, u32 face, bool on, bool hot, bool pressed) {
+  if (r.w < 7 || r.h < 6) return;
+  const int radius = Min(3, Min(r.w, r.h) / 4);
+  // Keep the shadow inside the control bounds so compact phase buttons do not
+  // get clipped by the row below them.
+  cv.rrect(Rect(r.x + 1, r.y + 1, Max(1, r.w - 2), Max(1, r.h - 2)), (float)radius, 0x35000000);
+  cv.rrect(r, (float)radius, Col.knobTrack);
+  Rect top = r.inset(1);
+  if (pressed && top.h > 2) top.y++;
+  if (top.w > 2 && top.h > 2) cv.metal(top, on ? MixColor(face, Col.accent, .20f) : face);
+  cv.rrectStroke(r, (float)radius, 1.f, hot ? Col.lineHi : MixColor(Col.line, Col.knobTrack, .45f));
+  if (r.w > 14 && r.h > 8) {
+    cv.hline(r.x + 3, r.r() - 3, r.y + 1, MixColor(face, 0xFFFFFFFF, hot ? .50f : .28f));
+    cv.hline(r.x + 3, r.r() - 3, r.b() - 1, MixColor(face, Col.knobTrack, .62f));
+  }
+  if (on) {
+    float cx = r.w >= 34 ? r.x + 6.f : r.r() - 4.f;
+    float cy = r.h >= 17 ? r.y + r.h * .5f : r.y + 3.5f;
+    cv.circle(cx + .5f, cy + 1.f, r.w >= 34 ? 3.2f : 2.2f, 0x55000000);
+    cv.circle(cx, cy, r.w >= 34 ? 2.7f : 1.8f, hot ? Col.accentHi : Col.accent);
+    cv.circle(cx - .45f, cy - .55f, .8f, 0xFFFFE6B7);
+  }
+}
+
 bool Ui::button(u32 id, Rect r, const char* label, bool on, int font) {
   bool h = mouseIn(r);
   if (h) hot = id;
   bool fire = false;
   if (h && in->pressed[0]) { active = id; fire = true; }
   if (active == id && in->released[0]) active = 0;
+  if (Col.studio) {
+    cv->studioKey(r, on ? Col.accent : h ? Col.raisedHi : Col.raised, active == id && in->down[0]);
+    cv->textBox(font,r,label,on ? Col.onAccent : Col.btnInk,ALIGN_CENTER);
+    return fire;
+  }
+  if (Col.hifi) {
+    bool down = active == id && in->down[0];
+    u32 face = on ? MixColor(Col.raised, Col.accent, .30f) : (h ? Col.raisedHi : Col.raised);
+    HifiButtonFace(*cv, r, face, on, h, down);
+    Rect tx = r;
+    if (r.w >= 34 && r.h >= 17) { tx.x += 8; tx.w -= 8; }
+    cv->textBox(font, tx, label, on ? Col.inkDark : (h ? Col.inkDark : Col.btnInk), ALIGN_CENTER);
+    return fire;
+  }
   u32 bg = on ? Col.accent : (h ? Col.raisedHi : Col.raised);
   cv->rrect(r, 4, bg);
   cv->textBox(font, r, label, on ? Col.accentText : (h ? Col.text : Col.textDim), ALIGN_CENTER);
@@ -1664,6 +1883,20 @@ bool Ui::iconButton(u32 id, Rect r, int icon, bool on, const char*) {
   bool h = mouseIn(r);
   if (h) hot = id;
   bool fire = h && in->pressed[0];
+  if (Col.studio) {
+    cv->studioKey(r, on ? Col.accent : h ? Col.raisedHi : Col.raised, h && in->down[0]);
+    float s = Max(1,Min(r.w,r.h)-4);
+    DrawIcon(cv,icon,r.x+(r.w-s)*.5f,r.y+(r.h-s)*.5f,s,on ? Col.onAccent : Col.btnInk);
+    return fire;
+  }
+  if (Col.hifi) {
+    HifiButtonFace(*cv, r, on ? MixColor(Col.raised, Col.accent, .30f) : (h ? Col.raisedHi : Col.raised),
+                   on, h, active == id && in->down[0]);
+    int s = Min(r.w, r.h) - (r.w > r.h ? 7 : 3);
+    DrawIcon(cv, icon, r.x + (r.w - s) * .5f, r.y + (r.h - s) * .5f, (float)s,
+             on ? Col.inkDark : (h ? Col.inkDark : Col.btnInk));
+    return fire;
+  }
   if (on) cv->rrect(r, 4, Col.accent);
   else if (h) cv->rrect(r, 4, Col.raisedHi);
   int s = Min(r.w, r.h);
@@ -1673,6 +1906,26 @@ bool Ui::iconButton(u32 id, Rect r, int icon, bool on, const char*) {
 
 bool Ui::segmented(u32 id, Rect r, const char* const* labels, int n, int* sel, int font) {
   bool changed = false;
+  if (Col.hifi) {
+    cv->rrect(Rect(r.x + 1, r.y + 2, r.w, r.h), 3.f, 0x35000000);
+    cv->rrect(r, 3.f, Col.knobTrack);
+    cv->metal(r.inset(1), Col.raised);
+    float cw = (float)r.w / n;
+    for (int i = 0; i < n; i++) {
+      Rect c(r.x + (int)(i * cw), r.y, (int)((i + 1) * cw) - (int)(i * cw), r.h);
+      bool h = mouseIn(c);
+      if (h) hot = id + i;
+      if (h && in->pressed[0] && *sel != i) { *sel = i; changed = true; }
+      if (*sel == i || h) {
+        Rect face = c.inset(1);
+        HifiButtonFace(*cv, face, *sel == i ? MixColor(Col.raised, Col.accent, .22f) : Col.raisedHi,
+                       *sel == i, h, active == id + i && in->down[0]);
+      }
+      cv->textBox(font, c, labels[i], *sel == i ? Col.inkDark : (h ? Col.inkDark : Col.btnInk), ALIGN_CENTER);
+      if (i > 0) cv->vline(c.x, c.y + 3, c.b() - 3, MixColor(Col.knobTrack, Col.raised, .35f));
+    }
+    return changed;
+  }
   cv->rrect(r, 4, Col.raised);
   float cw = (float)r.w / n;
   for (int i = 0; i < n; i++) {
@@ -1680,7 +1933,8 @@ bool Ui::segmented(u32 id, Rect r, const char* const* labels, int n, int* sel, i
     bool h = mouseIn(c);
     if (h) hot = id + i;
     if (h && in->pressed[0] && *sel != i) { *sel = i; changed = true; }
-    if (*sel == i) cv->rrect(c.inset(1), 3, Col.accent);
+    if (Col.studio) cv->studioKey(c, *sel == i ? Col.accent : h ? Col.raisedHi : Col.raised, h && in->down[0]);
+    else if (*sel == i) cv->rrect(c.inset(1), 3, Col.accent);
     else if (h) cv->rrect(c.inset(1), 3, Col.raisedHi);
     cv->textBox(font, c, labels[i], *sel == i ? Col.accentText : (h ? Col.text : Col.textDim), ALIGN_CENTER);
   }
@@ -1830,6 +2084,97 @@ void KnobLook(Canvas& cv, float cx, float cy, int size, float n, float from, boo
   if (gKnobQuiet) hot = act = moved = false, hv = 0.f;
   if (gKnobArc) moved = true;
   hv = roundf(Clamp(hv, 0.f, 1.f) * 8.f) / 8.f;
+  if (Col.hifi) {
+    const float r = size * .5f, a0 = -.75f * kPi, a1 = .75f * kPi;
+    const float a = a0 + (a1 - a0) * n, start = a0 + (a1 - a0) * from;
+    const float cap = Max(1.f, r - (size >= 24 ? 5.f : 2.f));
+    const int spriteSize = Max(8, size + 8);
+    cv.sprite(Rect((int)lroundf(cx) - spriteSize / 2, (int)lroundf(cy) - spriteSize / 2,
+                   spriteSize, spriteSize), kHifiKnobPx, 128, 128);
+    if (size >= 22) {
+      for (int i = 0; i <= 10; ++i) {
+        const float q = a0 + (a1 - a0) * i / 10.f;
+        const float outer = r - 1.6f, inner = outer - (i % 2 == 0 ? 2.4f : 1.2f);
+        cv.line(cx + sinf(q) * inner, cy - cosf(q) * inner,
+                cx + sinf(q) * outer, cy - cosf(q) * outer, 1.f,
+                i / 10.f <= n ? Col.accent : Col.lineHi);
+      }
+    }
+    if (!gKnobQuiet) cv.arc(cx, cy, r - 2.8f, 2.f, Min(start, a), Max(start, a), act ? Col.accentHi : Col.knobValue);
+    const float dx = sinf(a), dy = -cosf(a);
+    const float px = cosf(a), py = sinf(a), x0 = cx + dx * cap * .18f, y0 = cy + dy * cap * .18f;
+    // Extend the black value wedge almost to the metal face edge.
+    const float x1 = cx + dx * cap * .98f, y1 = cy + dy * cap * .98f;
+    const float w0 = .6f, w1 = size >= 24 ? 1.8f : 1.3f;
+    const float ax = x0 + px * w0, ay = y0 + py * w0, bx = x0 - px * w0, by = y0 - py * w0;
+    const float cx1 = x1 + px * w1, cy1 = y1 + py * w1, dx1 = x1 - px * w1, dy1 = y1 - py * w1;
+    cv.tri(ax, ay, bx, by, cx1, cy1, 0xFF111111);
+    cv.tri(cx1, cy1, bx, by, dx1, dy1, 0xFF111111);
+    return;
+  }
+  if (Col.studio) {
+    // The marker rotates on the cap. The photographed light stays fixed.
+    const float r = size*.5f, angle = (n-.5f)*1.5f*kPi, start = (from-.5f)*1.5f*kPi;
+    const int side = Max(10, (int)lroundf(size*1.10f));
+    const int res = side*cv.sc <= 34 ? 32 : side*cv.sc <= 70 ? 64 : 128;
+    const Rect dest((int)lroundf(cx-side*.483f), (int)lroundf(cy-side*.463f), side, side);
+    cv.sprite(dest, res == 32 ? kStudioDial32 : res == 64 ? kStudioDial64 : kStudioDial128, res, res);
+    if (!gKnobQuiet) {
+      cv.arc(cx,cy,r-.5f,1.1f,-.75f*kPi,.75f*kPi,0x90443F39);
+      cv.arc(cx,cy,r-.5f,act ? 2.4f : 1.65f,Min(start,angle),Max(start,angle),act ? Col.recBtn : Col.knobValue);
+    }
+    const float x = dest.x + side*.483f, y = dest.y + side*.374f;
+    const float dx = sinf(angle)*side*.299f, dy = -cosf(angle)*side*.282f;
+    const float stroke = Max(1.6f, size*.065f);
+    cv.line(x+dx*.16f,y+dy*.16f,x+dx*.92f,y+dy*.92f,stroke+.8f,0xFFF9EBD0);
+    cv.line(x+dx*.16f,y+dy*.16f,x+dx*.92f,y+dy*.92f,stroke,act || hv>.1f ? 0xFF245972 : 0xFFAE3926);
+    return;
+  }
+  if (Col.spectrum || Col.synthwave) {
+    const float r = size * .5f, a0 = -.75f * kPi, a1 = .75f * kPi;
+    const float angle = a0 + (a1 - a0) * n, start = a0 + (a1 - a0) * from;
+    const float body = r - (size >= 24 ? 5.f : 2.f);
+    const u32 dark = Col.synthwave ? Col.lineHi : Col.spectrum ? 0xFFB6C7D8 : MixColor(Col.accent, 0xFF21151A, .40f);
+    if (size >= 24) {
+      for (int i = 0; i <= 16; ++i) {
+        float a = a0 + (a1 - a0) * i / 16.f;
+        float inner = r - (i % 4 == 0 ? 2.8f : 1.8f);
+        cv.line(cx + sinf(a) * inner, cy - cosf(a) * inner,
+                cx + sinf(a) * r, cy - cosf(a) * r, .9f, Col.lineHi);
+      }
+    }
+    cv.circle(cx + .6f, cy + 1.f, body + .5f, MixColor(Col.panel, dark, .38f));
+    cv.circle(cx, cy, body, dark);
+    for (int i = 0; i < 7; ++i) {
+      float rr = body - 1.f - i * Max(.15f, body / 11.f);
+      if (rr > 0) cv.circle(cx - i * .06f, cy - i * .10f, rr,
+          MixColor(Col.knobBodyHi, Col.knobBody, .18f + i * .085f + hv * .04f));
+    }
+    if (!gKnobQuiet) {
+      cv.arc(cx, cy, r - (size >= 24 ? 3.8f : .8f), 1.8f,
+             Min(start, angle), Max(start, angle), act ? Col.accentHi : Col.accent);
+    }
+    float dx = sinf(angle), dy = -cosf(angle);
+    cv.line(cx + dx * body * .27f, cy + dy * body * .27f,
+            cx + dx * body * .82f, cy + dy * body * .82f, size >= 24 ? 2.f : 1.3f, Col.synthwave ? (act ? Col.accent : Col.knobValue) : dark);
+    return;
+  }
+  if (Col.flatControls) {
+    const float r = size * 0.5f, body = r - (size >= 24 ? 3.f : 1.f);
+    const float angle = (n - 0.5f) * 1.5f * kPi;
+    const u32 face = gKnobQuiet ? MixColor(Col.knobBody, Col.lineHi, 0.5f)
+                                : MixColor(Col.knobBody, Col.knobBodyHi, hv);
+    cv.circle(cx, cy, body, face);
+    if (size >= 24) cv.ring(cx, cy, r - 1.f, 1.f, Col.lineHi);
+    if (!gKnobQuiet) {
+      float start = (from - 0.5f) * 1.5f * kPi;
+      if (act || moved || hv > 0.f)
+        cv.arc(cx, cy, r - 1.f, 2.f, Min(start, angle), Max(start, angle), Col.accent);
+    }
+    const float dx = sinf(angle), dy = -cosf(angle);
+    cv.line(cx + dx * body * 0.2f, cy + dy * body * 0.2f, cx + dx * (body - 1), cy + dy * (body - 1), 1.8f, Col.inkLight);
+    return;
+  }
   if (Col.decor == DECOR_ARCADE) { ArcadeKnob(cv, cx, cy, size, n, from, hv, act, moved || act || hv > 0.f || Col.knobArcAlways, gKnobQuiet); return; }
   if (Col.decor == DECOR_HEAT) { HeatKnob(cv, cx, cy, size, n, from, hv, true, gKnobQuiet); return; }
   if (Col.decor == DECOR_BRICKS) { BricksKnob(cv, cx, cy, size, n, from, hv, act, moved || act || hv > 0.f || (Col.knobArcAlways && !gKnobQuiet), (gKnobDark ? 1 : 0) | (gKnobMix ? 2 : 0) | (gKnobQuiet ? 4 : 0)); return; }
@@ -1931,6 +2276,15 @@ void KnobLook(Canvas& cv, float cx, float cy, int size, float n, float from, boo
 // (from the start, or the centre of a bipolar knob), a blue-grey halo, a hollow ring at the value, a black dot where the
 // modulation reaches (the halo lit between) and a small dark mark at the start of the travel
 void ModKnobLook(Canvas& cv, float cx, float cy, int size, float n, float from, float target, float hot) {
+  if (Col.studio) {
+    KnobLook(cv,cx,cy,size,n,from,hot>0,false,false);
+    if (target >= 0.f && fabsf(target-n) > .002f) {
+      const float a = (n-.5f)*1.5f*kPi, b = (target-.5f)*1.5f*kPi, r = size*.5f+1;
+      cv.arc(cx,cy,r,2.4f,Min(a,b),Max(a,b),Col.accent);
+      cv.circle(cx+sinf(b)*r,cy-cosf(b)*r,1.8f,Col.inkDark);
+    }
+    return;
+  }
   if (Col.decor == DECOR_HEAT) { HeatModKnob(cv, cx, cy, size, n, target, hot); return; }
   if (Col.decor) {   // 9.91: the playful skins keep their own knob here, with the depth as a second arc on its ring
     if (Col.decor == DECOR_BRICKS) {   // Bricks, a source armed: every knob it can move wears a ring of small studs (a socket) round its
@@ -2152,6 +2506,28 @@ bool Ui::hslider(u32 id, Rect r, float* v, float mn, float mx, float def, void (
   }
   if (h && in->wheel != 0) *v = Clamp(*v + in->wheel * (mx - mn) * 0.02f, mn, mx);
   float f = (*v - mn) / (mx - mn);
+  if (Col.hifi) {
+    cv->rrect(Rect(r.x + 1, r.y + 2, r.w, r.h), 2.f, 0x35000000);
+    cv->rrect(r, 2.f, Col.knobTrack);
+    Rect face = r.inset(1);
+    cv->metal(face, h || active == id ? Col.raisedHi : Col.raised);
+    const int trackY = r.b() - 4, trackL = r.x + 5, trackR = r.r() - 5;
+    cv->rrect(Rect(trackL, trackY - 1, Max(1, trackR - trackL), 3), 1.5f, Col.meterBg);
+    cv->fill(Rect(trackL, trackY, Max(0, (int)lroundf((trackR - trackL) * f)), 1), Col.accent);
+    for (int tick = 0; tick <= 8; ++tick) {
+      const int x = trackL + (trackR - trackL) * tick / 8;
+      cv->vline(x, trackY - (tick % 2 == 0 ? 3 : 2), trackY - 1, Col.lineHi);
+    }
+    const int x = trackL + (int)lroundf((trackR - trackL) * f);
+    Rect thumb(x - 5, r.y + 2, 10, Max(5, r.h - 7));
+    cv->rrect(Rect(thumb.x + 1, thumb.y + 1, thumb.w, thumb.h), 1.5f, 0x35000000);
+    cv->rrect(thumb, 1.5f, Col.knobTrack);
+    cv->metal(thumb.inset(1), Col.knobBodyHi);
+    cv->vline(x, thumb.y + 2, thumb.b() - 2, Col.knobValue);
+    char buf[32]; fmt(*v, buf);
+    cv->textBox(FONT_SMALL, Rect(r.x + 2, r.y, r.w - 4, r.h - 4), buf, Col.inkDark, ALIGN_CENTER);
+    return *v != old;
+  }
   cv->rrect(r, 4, h || active == id ? Col.raisedHi : Col.raised);
   if (f > 0) cv->rrect((float)r.x, (float)r.y, Max(6.f, r.w * f), (float)r.h, 4, active == id ? Col.sliderFillActive : Col.sliderFill);
   char buf[32];

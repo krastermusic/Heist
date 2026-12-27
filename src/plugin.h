@@ -7,10 +7,48 @@
 #include "song.h"
 #include "sampler.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+// Only control threads take this mutex. Recursion supports nested preset operations.
+struct StateWriterMutex {
+#ifdef _WIN32
+  CRITICAL_SECTION mutex;
+  StateWriterMutex() { InitializeCriticalSection(&mutex); }
+  ~StateWriterMutex() { DeleteCriticalSection(&mutex); }
+  void lock() { EnterCriticalSection(&mutex); }
+  void unlock() { LeaveCriticalSection(&mutex); }
+#else
+  pthread_mutex_t mutex;
+  StateWriterMutex() {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+  }
+  ~StateWriterMutex() { pthread_mutex_destroy(&mutex); }
+  void lock() { pthread_mutex_lock(&mutex); }
+  void unlock() { pthread_mutex_unlock(&mutex); }
+#endif
+};
+
 #define PLUG_NAME "Heist"
 #define PLUG_VENDOR "Heist"
 #define HEIST_VER_MAJOR 11
 #define HEIST_VER_MINOR 28
+#define HEIST_MAC_BUILD 135
+#define HEIST_STRINGIFY_DETAIL(x) #x
+#define HEIST_STRINGIFY(x) HEIST_STRINGIFY_DETAIL(x)
+#define HEIST_BASE_VERSION HEIST_STRINGIFY(HEIST_VER_MAJOR) "." HEIST_STRINGIFY(HEIST_VER_MINOR)
+#ifdef __APPLE__
+#define HEIST_DISPLAY_VERSION HEIST_BASE_VERSION "." HEIST_STRINGIFY(HEIST_MAC_BUILD)
+#else
+#define HEIST_DISPLAY_VERSION HEIST_BASE_VERSION
+#endif
 #define PLUG_VERSION (HEIST_VER_MAJOR * 1000 + (HEIST_VER_MINOR < 10 ? HEIST_VER_MINOR * 100 : 900 + HEIST_VER_MINOR))   // 9.1 -> 9100, 9.10 -> 9910
 #define PLUG_ID 0x52775068     // kept from the first builds so saved DAW projects still open
 
@@ -52,12 +90,28 @@ struct Plugin {
   HostIf* hif = nullptr;                // 10.27: the host, whichever the format
   static const int kEngines = kEngineCount;
   Engine engs[kEngines];     // the classic 8 engines (kits); each has its own pads, patterns and sequencer
+  ProjectChordSlot chordSlots[kProjectChordSlots];
   Sequencer seqs[kEngines];
   int cur = 0;               // engine shown in the editor
   Engine* ce = &engs[0];     // engine / sequencer that save, load and pad loading work on
   Sequencer* cs = &seqs[0];
+  // Resolve fixed-slot links with a bounded walk, including untrusted saved states.
+  int resolvePattern(int engine, int pattern) const {
+    int id = Clamp(engine, 0, kEngines - 1) * Sequencer::kPatterns + Clamp(pattern, 0, Sequencer::kPatterns - 1);
+    const int first = id;
+    for (int n = 0; n < kEngines * Sequencer::kPatterns; ++n) {
+      int link = AtomicLoad(&seqs[id / Sequencer::kPatterns].pats[id % Sequencer::kPatterns].link);
+      if (!link) return id;
+      if (link < 1 || link > kEngines * Sequencer::kPatterns) return first;
+      id = link - 1;
+    }
+    return first;
+  }
   Engine& E() { return engs[cur]; }
   Sequencer& S() { return seqs[cur]; }
+  void selectEngine(int e);
+  void setKeyboardPitch(int engine, int pitch);
+  void setKeyboardArp(int engine, const KeyboardArp& settings);
   void setContext(int e) { e = Clamp(e, 0, kEngines - 1); ce = &engs[e]; cs = &seqs[e]; }
   char engName[kEngines][32] = {};   // "" = "Engine N"
   char macroName[4][24] = {};        // "" = "Macro N"
@@ -69,6 +123,7 @@ struct Plugin {
   unsigned char srcBip[64] = {};     // modulation sources set to bipolar (the strip's right-click "Unipolar" off): value 0..1 -> -1..1
   const char* engineName(int e, char* buf) const;
   Mixer mix;                 // Global Mixer (engine channels, Aux 1-4, Master)
+  int globalPadSoloScope = 0; // 0 = solo within each engine, 1 = solo pads across the plugin
   MixBus* bus = nullptr;
   // transport (shared by every engine)
   bool internalPlay = false;
@@ -103,6 +158,13 @@ struct Plugin {
   double songBeat = -1;      // playhead in beats (-1 stopped), for the GUI
   // recording (the classic transport): Record, Retro record, Quantize incoming MIDI, Metronome
   bool recOn = false, recQuant = false, metronome = false;
+  int recDivision = 4;
+  static constexpr int kRecordGrids = 9;
+  static constexpr int recordTicks[kRecordGrids] = {960, 640, 480, 320, 240, 160, 120, 80, 60};
+  double quantizeInput(double beats, double ratio) const {
+    const double grid = recordTicks[Clamp(recDivision, 0, kRecordGrids - 1)] / (double)kMelodyPPQ / ratio;
+    return recQuant ? round(beats / grid) * grid : beats;
+  }
   bool autoCC = true;
   // 9.24: graphs recorded in real time: a graph (engine, track, type) learns a MIDI CC; while recording, the
   // controller's moves are written into the graph at the steps being played
@@ -142,6 +204,10 @@ struct Plugin {
   const Sample* clickS = nullptr;
   double clickPos = 1e9;
   bool counting = false, lastInternal = false;   // the pre-roll (count-in)
+  double hostRecordReady = -1;
+  double hostCountRemaining = -1;
+  bool wasRecording = false;
+  bool captureReady = false;
   int hostPlayOff = 0;          // 9.97 (as designed): Play switched off while the DAW plays - Heist's patterns stop, the DAW runs on
   bool countedIn = false;       // 9.97: Heist's own transport has just counted in (no Wait for MIDI input after a pre-roll)
   int panicFx = 0;              // 9.97: Panic: every effect's tail is cleared too (the audio thread takes it)
@@ -174,7 +240,8 @@ struct Plugin {
          MAPT_GVAL = MAPT_BTN_END, MAPT_GVAL_END = MAPT_GVAL + (1 << 24),
          // 9.79 (as designed): an engine's own settings - MAPT_ESET + engine * 128 + ESET_*, 64 + track = that track's
          // length in the engine's current pattern; set by the plug-in itself (the editor may be closed), Focus-able
-         MAPT_ESET = MAPT_GVAL_END, MAPT_ESET_END = MAPT_ESET + kEngines * 128 };
+         MAPT_ESET = MAPT_GVAL_END, MAPT_ESET_END = MAPT_ESET + kEngines * 128,
+         MAPT_PERC = MAPT_ESET_END, MAPT_PERC_END = MAPT_PERC + kEngines * Engine::kPads * 128 };
   enum { ESET_STEPS, ESET_RES, ESET_TMNUM, ESET_TMDEN, ESET_SWING, ESET_PADMODE, ESET_COUNT, ESET_TRACKLEN = 64 };
   // type: MAPTYPE_*; mn / mx: the part of the control's travel the controller covers (0..1)
   // lo / hi / curve / law: a knob's range (its value = lo + (hi - lo) * x ^ curve; law 1 = a fader in dB)
@@ -189,7 +256,14 @@ struct Plugin {
     bool high = false, latch = false;   // (running) the button state for Latching / Gated
     float gv = 0;          // (running) 9.79: the value last sent to a GUI setting (what Send CC / the host read back)
   };
-  static bool ValidMapTarget(int t) { return (t >= 0 && t < MAPT_COUNT) || (t >= MAPT_PARAM && t < MAPT_ESET_END && !(t >= MAPT_FXOLD && t < MAPT_FXOLD_END)); }   // (9.53: learned buttons too; 9.79: GUI values, engine settings)
+  enum { PERC_SAMPLE_SWITCH = 125, PERC_SYNTH_SWITCH, PERC_LEGACY_MODE };
+  static_assert(int(PS_COUNT) <= int(PERC_SAMPLE_SWITCH));
+  static bool PercTarget(int t) {
+    return t >= MAPT_PERC && t < MAPT_PERC_END &&
+           ((t - MAPT_PERC) % 128 < PS_COUNT || (t - MAPT_PERC) % 128 >= PERC_SAMPLE_SWITCH);
+  }
+  static int PercTargetId(int engine, int pad, int param) { return MAPT_PERC + (engine * Engine::kPads + pad) * 128 + param; }
+  static bool ValidMapTarget(int t) { return PercTarget(t) || (t >= 0 && t < MAPT_COUNT) || (t >= MAPT_PARAM && t < MAPT_ESET_END && !(t >= MAPT_FXOLD && t < MAPT_FXOLD_END)); }   // (9.53: learned buttons too; 9.79: GUI values, engine settings)
   static bool PtrTarget(int t) { return t >= MAPT_PARAM && t < MAPT_FX_END; }
   // the target for a knob: v points into a pad's layer settings, an effect slot, a Global Mixer channel or a modulator
   // (engine e is looked at first); -1 if it isn't a mappable value
@@ -251,12 +325,59 @@ struct Plugin {
   int liveOffKey[kEngines][128], liveOffDelay[kEngines][128], liveOffGate[kEngines][128];
   static const int kLiveTok0 = 1024;   // (above the MIDI notes and the channel-10 keys, 512 + note)
   int liveTok = kLiveTok0;           // the next such key
+  // Raw incoming MIDI keys, published by the audio thread for the piano roll.
+  u8 inputNotes[kEngines][128] = {};
   int liveResetReq = 0;              // a load (another thread): the audio thread clears the held CCs and queued hits at its next block
   void liveRelease(int e, int n, long long when);
   void liveClear();                  // (audio thread)
+  u8 keyboardAliasEngine[2][128] = {};  // engine + 1 for held keyboard notes on channels 9 and 16
+  u8 selectedInputOwner[16][128] = {};  // engine + 1 at note-on, so note-offs survive engine changes
+  int midiSelectedEngine = 1;           // 0: channel assigned, 1: notes from any channel play the selected engine
+  struct KeyboardArpRun {
+    u8 held[128] = {};
+    u32 order[128] = {}, orderCounter = 0;
+    int bassPitch = -1;
+    int subdivision = 0, divisions = 1;
+    double stepDuration = 0, lastChordAt = -1;
+    struct PatternTone {
+      double end = 0;
+      SeqHit hit = {};
+      MelodyEvent edits = {};
+    } pattern[128];
+    int step = 0;
+    double next = -1;
+  } keyboardArpRun[kEngines];
+  bool keyboardWasActive[kEngines] = {};
+  bool arpPowerChanged[kEngines] = {};
+  struct PitchedTake {
+    int engine = 0, pattern = -1, source = 0, root = 60;
+    int state = 0;
+    double beat = 0, ticksPerBeat = kMelodyPPQ, position = 0;
+    int quantizeTicks = 0;
+    MelodyEvent event = {};
+  };
+  PitchedTake heldTakes[kEngines][128];
+  static constexpr int kPitchedTakes = 1024;
+  PitchedTake pitchedTakes[kPitchedTakes];
+  int pitchedWrite = 0, pitchedRead = 0;
+  u32 recordedId = 0;
+  int stagedTakePosition[kEngines][Sequencer::kPatterns] = {};
+  int inputKeyboardRoot(int engine) const;
+  int inputKeyboardPad(int engine) const;
+  static bool appendPitchedTake(Melody& lane, const PitchedTake& take);
+  void finishPitchedTake(PitchedTake& take, double beat);
+  void recordPitchedInput(int engine, int note, int velocity, double beat, bool recording);
+  bool drainPitchedTakes();
+  int keyboardChordPitches(int engine, int note, int (&pitches)[kMelodyTones + 1]) const;
+  void triggerKeyboard(int engine, int root, int pitch, int velocity, int key, int gate = -1);
   bool liveNote(int e, int note, int vel, long long at, double spb);
   int lastMapHit = -1;       // audio thread -> GUI: the mapping a controller just moved
-  struct OutNote { int left; unsigned char ch, note; };
+  struct OutNote {
+    int left;
+    unsigned char ch, note;
+    bool melodic = false, mono = false;
+    double endBeat = 0;
+  };
   OutNote outNotes[256];
   int nOutNotes = 0;
   int mapSent[kMaps];        // last CC value sent per mapping (-1 none)
@@ -315,6 +436,8 @@ struct Plugin {
   Str lastFolder;            // browser location (saved with the project)
   int selPad = 0;            // selected pad (GUI)
   int bank = 0;              // visible bank of 16 pads (GUI)
+  struct PadView { int bank = 0, pad = 0; };
+  PadView enginePadView[kEngines];
   int padMode = 0;           // pad bank mode (GUI): 0 Normal, 1 Chromatic, 2 Velocity, 3 Engine M+S, 4 Sampler, 5 x0x
   // 9.27: Erase mode (the eraser on, or G#6 held on channels 1-9) clears the held pads' events as the playhead
   // passes them; Rpt (the Repeat button, or F#6 held) repeats held pads, and the repeats are recorded
@@ -324,7 +447,7 @@ struct Plugin {
   Str status;                // last message for the GUI status line
   double statusTime = 0;
 
-  void init();
+  void init(bool createEditor = true);
   void setParam(int i, float v);
   void applyParams();
   // every effect chain (layers, pads, engines, auxes, master) - for saving, rate changes and freeing
@@ -350,7 +473,7 @@ struct Plugin {
   int renderShot(const ShotReq& rq, Vec<float>& L, Vec<float>& R, int* rate, float* peak = nullptr);   // (normalized and cropped; -3 stopped)   // 1 heard, 0 silent, -1 the host is busy, -2 no memory
   // (the export's clean start and its way back - renderOffline, renderShot)
   struct OfflineKeep {
-    int current[8]; bool power[8], held[8], active[8]; double origin[8]; u32 salt[8], dice[8];
+    int current[8]; bool power[8], held[8], active[8]; double origin[8], percClock[8]; u32 salt[8], dice[8];
     int sceneActive = -1, scenePending = -1; double sceneAt = -1, sceneWait = -1; bool sceneUp = false;   // 10.75
     double saltBeat, start; bool song, loopSong, rec, metro;
     ModBank mods;   // 10.75: the TransMod slots' running state (an export starts them fresh; the play after goes on as it was)
@@ -369,6 +492,7 @@ struct Plugin {
   float parkPar[PARAM_TOTAL] = {};
   u8 parkOn[PARAM_TOTAL] = {};
   int parked = 0;
+  void queueHostParam(int id, float v);
   void hostParam(int id, float v);   // the host's audio thread: setParam now, or parked while an export renders
   int dirtyReq = 0;                 // 10.45: Heist's own change (an edit, its undo / redo, a load from its browser): the host
   int hostLoadSerial = -1;          //   is told on its main thread; a load the host made itself (stateSerial) is not told back
@@ -378,17 +502,29 @@ struct Plugin {
   void* loadProgressCtx = nullptr;
   int progDone = 0, progTotal = 0;
   void progStep() { if (loadProgress && progTotal > 0) loadProgress(loadProgressCtx, (float)++progDone / progTotal); }
-  int loadPause = 0;                // 10.45: ... and while a preset / kit / state loads (a count: loads inside loads)
-  struct AudioPause {               // 10.45: held for a load - the audio thread never plays a half-loaded kit
+  int loadPause = 0;
+  // Bit 0 admits one render reader. Bit 1 closes admission for a state writer.
+  // The writer closes admission atomically before waiting for the current reader.
+  int renderGate = 0;
+  StateWriterMutex stateWriter;
+  void beginAudioPause();
+  void endAudioPause();
+  bool beginRender();
+  void endRender();
+  struct AudioPause {
     Plugin* p;
-    explicit AudioPause(Plugin* q) : p(q) {
-      if (__atomic_add_fetch(&p->loadPause, 1, __ATOMIC_SEQ_CST) == 1) {   // (the outermost waits for a block in flight)
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);   // (pairs with hostProcess's fence, as the export's)
-        double t0 = NowSeconds();
-        while (AtomicLoad(&p->inProcess) && NowSeconds() - t0 < 0.4) SleepMs(1);
-      }
-    }
-    ~AudioPause() { __atomic_sub_fetch(&p->loadPause, 1, __ATOMIC_SEQ_CST); }
+    explicit AudioPause(Plugin* q) : p(q) { p->beginAudioPause(); }
+    ~AudioPause() { p->endAudioPause(); }
+    AudioPause(const AudioPause&) = delete;
+    AudioPause& operator=(const AudioPause&) = delete;
+  };
+  struct RenderAccess {
+    Plugin* p;
+    bool acquired;
+    explicit RenderAccess(Plugin* q) : p(q), acquired(q->beginRender()) {}
+    ~RenderAccess() { if (acquired) p->endRender(); }
+    RenderAccess(const RenderAccess&) = delete;
+    RenderAccess& operator=(const RenderAccess&) = delete;
   };
   void pausedMidi();                // 10.45: a block played as silence while a load runs keeps its note-offs for the next
   bool offlineClock = false;
@@ -409,6 +545,7 @@ struct Plugin {
   // File > Open / Save others: one pad, one pattern, an engine's patterns, the MIDI mappings
   enum { PART_PAD = 4, PART_PATTERN = 5, PART_PATBANK = 6, PART_MAPS = 7 };
   Str savePart(int kind, int e, int idx);
+  Str saveInstrument(int e, int pad);
   bool loadPart(int kind, int e, int idx, const char* text);
   // Save Pattern As MIDI / Open Pattern From MIDI (standard MIDI files, the pads' notes)
   void patternToMidi(int e, int pat, Vec<u8>& out);
@@ -427,7 +564,7 @@ struct Plugin {
   void endEdit(int i) { if (hif) hif->endEdit(i); }
   void automate(int i, float v) { setParam(i, v); if (hif) hif->automate(i, v); }
   // 10.27: shared by every format
-  void hostProcess(float** in, float** out, int nOuts, int n);    // a block, or silence while an export renders
+  void hostProcess(float** in, float** out, int nOuts, int n, bool renderHeld = false);    // a block, or silence while an export renders
   void midiIn(int delta, u8 st, u8 d1, u8 d2);                   // one incoming MIDI message (call sortMidiIn after a block's)
   void sortMidiIn();
   void paramName(int idx, char* out, int max);
@@ -446,6 +583,30 @@ struct Plugin {
   static const int kMaxHits = 2048;
   SeqHit hits[kEngines][kMaxHits];   // sequencer hits of the current block, per engine
   int nhits[kEngines];
+  // The editor and state loader publish bounded copies. Audio never waits on
+  // the editor and uses the last available snapshot if a publish is in flight.
+  struct StepPreview { int engine = -1, pattern = -1, pad = -1; u8 velocity[Pattern::kMaxSteps] = {}; };
+  StepPreview stepPreviewStaged, stepPreviewAudio;
+  int stepPreviewExchange = 0, stepPreviewPending = 0;
+  void publishStepPreview(int engine, int pattern, int pad, const u8* velocity);
+  void receiveStepPreview();
+  int melodyExchange = 0, melodyPublished = 0;
+  bool melodyPending[kEngines][Sequencer::kPatterns] = {};
+  Melody melodyStaged[kEngines][Sequencer::kPatterns] = {};
+  Melody melodyAudio[kEngines][Sequencer::kPatterns] = {};
+  int melodyPlayPattern[kEngines] = {-1,-1,-1,-1,-1,-1,-1,-1};
+  double melodyPlayOrigin[kEngines] = {};
+  bool hasMelodyAudio = false;
+  int previewRhythmEngine = -1, previewRhythmPattern = -1, previewRhythmKind = 0;
+  u32 previewRhythmChord = 0;
+  bool previewRhythmInherit = false;
+  MelodyRhythm previewRhythm;
+  // Editor-owned temporary chord lane, published through the same bounded
+  // exchange as normal melody edits. The audio thread only reads snapshots.
+  int previewChordEngine = -1, previewChordPattern = -1;
+  Melody previewChordMelody = {};
+  void publishMelodies();
+  void receiveMelodies();
   // 9.30: the Sampler. The input is copied first (hosts may hand the same buffers in and out)
   SamplerRec smp;
   static const int kSmpMax = 16384;

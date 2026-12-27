@@ -12,22 +12,31 @@ struct WaveCache {
   float mn[2048], mx[2048];
 };
 
-struct SlMark { int pos; bool locked; signed char type = -1; };   // 10.33 type: the slice starting here, set by hand (-1: as heard)
-struct SlicerState {
-  bool open = false;
-  Str path;
-  Sample* s = nullptr;
+struct SlMark { int pos; bool locked; signed char type = -1; int timingAnchor = -1; int editId = -1; };   // timingAnchor stays fixed when the slice boundary moves
+struct SlicerLayout {
   int a = 0, b = 0;                 // start / end markers (frames)
   Vec<SlMark> marks;                // slice points after the start, ascending
-  SliceCache flux;                  // 10.38: the detector's analysis of this sample (Sensitivity drags and markers reuse it)
+  bool zeroCrossing = false;         // snap slice boundaries to nearby zero crossings
   bool transient = true;            // off = Divide
   float sens = 0.75f;
+  double smoothingMs = 0;
+  int playbackMode = 1;              // 1 = mono, 2 = overlap
   int divisions = 16;
   bool autoTempo = true;
   double bpm = 120, bars = 1, beats = 0;
   bool useLayers = false;
-  bool classify = false;            // 10.33 (the classic slicer's Classify): kicks to pads 1-4, snares 5-8, hihats 9-12, percussion 13-16
-  signed char type0 = -1;           // 10.33: the first slice's type set by hand (-1: as heard)
+  bool classify = false;
+  signed char type0 = -1;           // the first slice's type set by hand (-1: as heard)
+};
+struct SlicerState : SlicerLayout {
+  bool open = false;
+  bool manualExtract = false;       // Reslice waits for an explicit Audio / Pattern extraction
+  Str path;
+  Sample* s = nullptr;
+  SlicerLayout original;
+  SlicerLayout applied;             // boundaries last sent to pads during a manual Reslice
+  int nextEditId = 0;                // session-local identities for dragged slice points
+  SliceCache flux;                  // the detector's analysis, shared by subsequent edits
   Vec<signed char> heard;           // 10.33: each slice's type as heard (0 kick, 1 snare, 2 hihat, 3 percussion, 10.67: 4 melodic)
   Vec<int> heardA, heardB;          //        and the slice it was heard for (a slice not changed isn't heard again)
   u32 heardKey = 0;                 //        for these slices
@@ -41,7 +50,8 @@ struct SlicerState {
   bool loopPreview = false;
   double viewA = 0, viewB = 1;
   int dragMark = -1, dragSlice = -1;
-  bool patDirty = false, changed = false;
+  double regionDragOffset = 0;       // preserve the grab point when dragging a region label
+  bool patDirty = false, audioDirty = false, changed = false;
   Str snapshot;                     // project before slicing (Cancel restores it)
   Str savedPath0, savedEngine[8], savedKit[8];   // 10.17: File > Save's files then (Cancel puts them back with the project)
   int session = -1;                 // 10.17: the project the snapshot is (a save of another one doesn't change those)
@@ -75,11 +85,12 @@ enum { TEXT_NONE = 0, TEXT_ENTER, TEXT_ESC, TEXT_CHANGED };
 // a modulation destination as the editor sees it: a layer setting (routes on the layer) or a mixer channel / effect setting
 struct ModT {
   PadParams* pp = nullptr;
+  PercPatch* percussion = nullptr;
   int dst = -1;                                // MD_* (with pp)
   int kind = XK_NONE, a = 0, b = 0, par = 0;   // XK_* / XP_* (routes on the engine eng)
   int eng = -1;
   float range = 1;                             // value units a depth of 100 % moves
-  bool ok() const { return pp ? dst >= 0 : kind != XK_NONE; }
+  bool ok() const { return pp || percussion ? dst >= 0 : kind != XK_NONE; }
 };
 
 static const int kUtilMin = 272, kUtilMax = 600;   // the classic browser column: 272 - 600 px wide, or closed (the design: 250 - Heist's extra pad bank buttons need the 22 px)
@@ -92,13 +103,21 @@ struct App {
   static const int BW = 1400, BH = 851;   // 9.18: the layout as designed (the default size); bigger windows stretch it
   static const int MINW = 1160, MINH = 665;   // 10.41: the smallest window, as designed (measured): the grid and browser shorter, the right side cut off
   int W = BW, H = BH;                      // the window now (logical pixels)
+  // On macOS, smaller sizes use the native view's coordinate scaling. The
+  // canvas and font atlas remain at their 100% layout size.
+  static int DisplaySize(int size, int pct) {
+#ifdef __APPLE__
+    if (pct < 100) return (int)floorf(size * Max(50, pct) / 100.f + 0.5f);
+#endif
+    return size;
+  }
   // the window's size in pixels (the saved logical size times the UI scaling)
   static void SavedSize(int* w, int* h) {
     Settings s;
     s.load();
     float sc = kUiScales[ScaleIndex(Clamp(s.uiPct, 100, 300))];   // (11.10: rounded as the canvas rounds - the host's frame fits it exactly)
-    *w = (int)floorf(Max((int)MINW, s.winW) * sc + 0.5f);
-    *h = (int)floorf(Max((int)MINH, s.winH) * sc + 0.5f);
+    *w = DisplaySize((int)floorf(Max((int)MINW, s.winW) * sc + 0.5f), s.uiPct);
+    *h = DisplaySize((int)floorf(Max((int)MINH, s.winH) * sc + 0.5f), s.uiPct);
   }
   static int ScaleIndex(int pct) { int si = 0; for (int i = 0; i < UI_SCALES; i++) if (kUiScales[i] * 100 <= pct + 0.5f) si = i; return si; }
   Plugin* p;
@@ -197,6 +216,8 @@ struct App {
   int favMetaIndex(const char* path) const;
   void setFavMeta(const char* path, const char* name, int colour);
   Str favName(const char* path) const;
+  int navPlaceIndex(const char* path) const;
+  void setNavPlace(const char* path, bool add);
   int favColour(const char* path) const;
   bool sliceAllowed(const char* filePath) const;
   void deleteSliceInfo(const char* filePath);
@@ -213,6 +234,7 @@ struct App {
   void sideMenuResult();
   void viewMenu(int x, int y);
   void viewMenuResult();
+  void drawBrowserDateHeading(Rect heading, int column, u32 ink);
   void browserOptions(int x, int y);
   int padHolds(int pad, int layer, const char* path);   // 10.71: the layer of the pad this file is on (Preview through the pad), -1 none
   void togglePreviewPad();
@@ -220,7 +242,7 @@ struct App {
   void previewToggle();
   void browserRemote();       // Previous / Next / Enter from a MIDI controller or host parameter
   int treeScrollX = 0, listScrollX = 0, treeScrollY = 0;
-  bool treeShut[8] = {};   // the browser tree's closed sections (Content, Places, Drives, Favourites, ...)
+  bool treeShut[10] = {};   // the browser tree's closed sections
   // 9.17 Library views (folder = kLibAll or one pack): the flat list follows the index, a type filter, a cached search
   int libVer = -1;         // the index version the list was built from
   int libType = -1;        // show only this type (-1 all)
@@ -233,6 +255,8 @@ struct App {
   void libMenus();
   Str TypeWhy(const DirEntry& en);
   void soundMenu(int entry, int x, int y);
+  void drawBrowserLoadMode(int y);
+  void importBrowserMelody(const char* path);
   void sortBySimilar(int entry);
   int menuEntry = -1;      // the sound the right-click menu is about
   int menuEntryX = 0, menuEntryY = 0;   // 10.81: where that right-click was (a follow-up menu opens there, by the folder)
@@ -248,6 +272,7 @@ struct App {
   int padDiceType(int pad, int* src = nullptr);   // ST_* (src: TS_USER set by hand, TS_NAME / TS_SOUND from the Library or the name)
   int diceScopeRoot();
   bool soundOf(Sample* s, float* f);              // its measurements (sound.h)                            // the pack the dice takes from (-1 all): the one open in the browser
+  void buildLibraryKit();
   int dice(bool onlySel);                         // pads changed
   void diceBack();
   void diceButtons(int x, int xBack, int xSim);
@@ -256,14 +281,40 @@ struct App {
   //   Varied / Mixed, what a click changes (patterns, sounds, swing), where the sounds come from; each track's Ptn / Snd
   //   locks (the track's own lock and its pad's lock) keep what they lock
   bool genOpen = false;
+  int melodyUtility = 0, rhythmPage = 0, rhythmSource = 0;
+  int bassTarget = -1, bassOctaves = 1, bassPad = 0, bassPattern = 0;
+  int phraseTarget = 0, phrasePattern = 0, phraseFrom = 1, phraseTo = 1;
+  bool bassLowest = false, bassSustained = false;
   Rect genBtn;                 // the button, in window coordinates (the panel hangs from it)
   Rect genGear;                // the pattern toolbar's gear (when the button is in its menu)
   bool genPress = false;       // a mouse press started on the panel (it keeps the mouse till it's let go)
   u32 genRng = 0;
   int genRecent[8] = {-1, -1, -1, -1, -1, -1, -1, -1}, genRecentPos = 0;   // the last patterns used (not again so soon)
+  int ideasX[2] = {-1, -1}, ideasY[2] = {-1, -1};
+  bool ideasMoving = false;
+  int ideasDX = 0, ideasDY = 0;
   Rect genRect() const;
+  void moveIdeasWindow();
+  int rhythmPreviewEngine = -1, rhythmPreviewPattern = -1, rhythmPreviewKind = 0, rhythmPreviewSerial = -1;
+  int rhythmDrag = -1, rhythmDragX = 0, rhythmSelected = 0;
+  int rhythmDragLane = 0, rhythmCompactLane = 0;
+  bool rhythmWasHit = false, rhythmDragged = false;
+  int rhythmPageIndex = 0, rhythmSourceEngine = 0, rhythmSourcePattern = 0, rhythmSourcePad = 0;
+  MelodyRhythm rhythmBefore;
+  void cancelRhythmPreview();
+  bool chordRhythmPanel = false, chordRhythmInherit = false;
+  u32 rhythmPreviewChord = 0;
+  int chordRhythmAnchorX = 0;
+  Rect chordRhythmRect() const;
+  void drawChordRhythmPanel();
+  void beginRhythmPreview(int kind, u32 chord = 0);
+  void drawRhythmEditor(Rect r);
   void generateButton(int x, int y, int w, int h);
   void drawGenerate();
+  void drawMelodicGenerate();
+  void drawMelodyUtility();
+  Rect voicingRect() const;
+  void drawVoicingPanel();
   int generate();              // tracks changed
   int genPickSound(int pad, int role, int genre, u32 srcHash, int root, Vec<u32>& taken, Vec<Str>& folders, Vec<int>& folderN);
   void genRow(int pad);         // 10.60: a track row's dice
@@ -273,7 +324,10 @@ struct App {
   double genRowFlashT = 0;
   void buildVis(bool libView);       // the index changed: rebuild the open Library list, keeping the selection
   void folderMenu(const char* path, int x, int y);   // right-click on a folder: Add to Library ...
+  void showFolderMenu(int x, int y);
+  void libraryRootMenu(int root, int x, int y);
   Str menuFolder;          // the folder that menu is about
+  bool menuFolderTree = false;
   int libMenuRoot = -1;    // the pack the Library right-click menu is about (-1 all)
   Str previewPath;
   Str pendingOpen;
@@ -297,6 +351,108 @@ struct App {
   void padPaste(int pad, bool withPattern);
   void padClear(int pad);
   void padClone(int pad, int how);
+  struct MelodicSpreadSettings {
+    int engine = -1, source = -1, serial = -1;
+    int sampleNote = 0, key = 0, scale = 0, firstBank = 0, lastBank = 3;
+    bool replace = false;
+  } melodicSpread;
+  struct MelodicSpreadPlan {
+    bool fill[Engine::kPads] = {};
+    int offset[Engine::kPads] = {};
+    int count = 0, occupied = 0, replaced = 0, locked = 0, outOfRange = 0, rootShift = 0;
+    bool lockedRoot = false, rootOutOfRange = false;
+  };
+  void openMelodicSpread(int pad);
+  MelodicSpreadPlan planMelodicSpread();
+  bool applyMelodicSpread(const MelodicSpreadPlan& plan);
+  void drawMelodicSpread();
+  struct UnisonVoice { int octave = 0, semi = 0, fine = 0, pan = 0; bool on = false; };
+  struct UnisonLayer {
+    PadParams params;
+    Sample* sample = nullptr;
+    Str missing, fxText[FxChain::kSlots];
+    char name[32] = {};
+    float fxMod[FxChain::kSlots][kFxParams + 1] = {};
+    int fxModOn[FxChain::kSlots] = {};
+    float fxMix = 1;
+    int fxPower = 1;
+    short fxPreset = -1;
+    float markers[4] = {-2, -2, -2, -2};
+  };
+  struct UnisonState {
+    int engine = -1, pad = -1, source = -1, serial = -1;
+    int count = 1, preset = 0;
+    float spread = 1, detune = 1, level = 0;
+    bool autoGain = true, symmetric = true, preview = false;
+    unsigned seed = 1;
+    UnisonVoice voice[Pad::kLayers];
+    UnisonLayer original[Pad::kLayers];
+    TextEdit name;
+    Vec<DirEntry> files;
+  } unison;
+  void openUnison(int pad, int layer);
+  void drawUnison();
+  void unisonPreset(int index);
+  void unisonRandom(bool pan, bool fine);
+  void unisonWrite(bool restore);
+  void closeUnison(bool apply);
+  void saveUnisonPreset();
+  void drawSoundHeader(Rect header);
+  bool padChromatic(int pad = -1) const;
+  bool canTogglePadChromatic(int pad) const;
+  void togglePadChromatic();
+  void quickFxButton(Rect r, int target);
+  void drawQuickFxPanel(Rect r);
+  int quickFx = 0, quickFxScroll = 0;
+  void drawSoundPower(Rect button, bool synth, bool mixer = false);
+  void drawPercussion(Rect box);
+  void drawAftershockFace(Rect face, PercPatch& patch, int padIndex, bool locked);
+  void drawSynthPresets(Rect button, PercPatch& patch, bool locked);
+  bool loadSynthBrowserPreset(PercPatch& patch, int factory, const char* userPath);
+  void stepSynthPreset(PercPatch& patch, int direction);
+  struct SynthBrowserPosition {
+    int serial = -1, factory = -1;
+    Str userPath;
+  } synthBrowser[Plugin::kEngines][Engine::kPads];
+  void saveSynthPreset(const char* name);
+  static constexpr int kNameSynthPreset = 3902;
+  static constexpr int kNameChordIdeas = 3903;
+  static constexpr int kNameProjectChord = 3904;
+  int chordSlotRename = -1;
+  bool bassFromIdeas = false;
+  int bassIdeaEnd = 0;
+  Melody bassIdeaSource = {};
+  ChordIdeasPreset chordIdeasClipboard, chordIdeasDraft;
+  bool chordIdeasClipboardValid = false;
+  Vec<Str> chordIdeasPresetPaths;
+  Vec<int> chordIdeasPresetActions;
+  void saveChordIdeasPreset(const char* name);
+  void drawChordIdeasPresets(Rect r);
+  Str synthPresetDraft;
+  Vec<Str> synthPresetPaths;
+  Vec<int> synthPresetActions;
+  void openAftershockBrowser(const char* action);
+  bool openTremorFile(const char* path);
+  bool drawPercDepth(u32 id, Rect hit, PercPatch& patch, int parameter, const char* name, bool enabled);
+  void drawSoundMix(Rect box, bool mixer = false);
+  void drawPadWave(Rect box);
+  int waveEngine = -1;
+  u32 waveSelection = 0, waveSeen = 0;
+  bool waveVisible = false;
+  Engine::PadWave::Point wavePeaks[Engine::PadWave::kPoints] = {};
+  enum { SOUND_SAMPLES, SOUND_SYNTH, SOUND_MIX };
+  int soundTab = SOUND_SAMPLES;
+  u8 percLastMode[Plugin::kEngines][Engine::kPads][3] = {};
+  int percPage = 0, percSource = -1, percPartial = 0;
+  int percPartialLane = 1, percPaintX = -1, percPaintY = 0;
+  int percFaceScrollX = 0, percFaceScrollY = 0, percDetail = -1;
+  bool percPitchSnap[Plugin::kEngines][Engine::kPads] = {};
+  int percVizParam = PS_SHAPE, percVizEngine = -1, percVizPad = -1;
+  struct PercGraphDrag {
+    u32 id = 0;
+    int x = 0, y = 0;
+    float value = 0, span = 0;
+  } percGraphDrag;
   bool saveLayerSample(int pad, int l);
   void padMenu(int pad, int x, int y);
   void padMenuResult();
@@ -331,6 +487,8 @@ struct App {
   bool engMuteAny(int e) const;
   bool engSoloAny(int e) const;
   float engLvl[8] = {};             // 9.29: the Engine Select buttons as level meters (0..1, falling)
+  float engPeak[8] = {};
+  double engPeakUntil[8] = {};
   int mixSeenPad = -1;
   bool pageFull = false, pageExtOn = false;
   int pageExtDelta = 0;
@@ -350,6 +508,7 @@ struct App {
   int curLayer() const { return selLayer[p->selPad & 63]; }
   int layerAt(int x, int y);   // layer row of the pad editor under the mouse, -1 if none
   bool havePatClip = false;
+  int patClipView = 0;
   Pattern patClip;
   // step selection and moving (Shift-click / box; drag moves, Alt-drag copies)
   u8 stepSel[64][Pattern::kMaxSteps] = {};
@@ -357,6 +516,7 @@ struct App {
   Pattern moveSnap;
   int moveRow0 = 0, moveStep0 = 0, moveDRow = 0;
   bool boxAdd = false;      // 9.24: CTRL + SHIFT box adds to the selection
+  bool patternSelectMode = false, patternRangeMode = false, patternBoxClearOnClick = false;
   // 9.24: the paint stroke (then up / down for velocity, ALT fades, right-clicks cycle the Insert patterns),
   // long events, the step clipboard, the event and graph menus
   int addButton = 0, delButton = 1;
@@ -371,6 +531,7 @@ struct App {
   u8 paintOrig[Pattern::kMaxSteps] = {}, paintNew[Pattern::kMaxSteps] = {};
   int selAxis = 0;          // dragging the selection: 0 not yet, 1 its values, 2 a move
   int longRow = 0, longStep = 0;
+  double resizeEnd = 0, resizePress = 0; // original event end and pointer position in steps
   int tlStart = 0; double tlPress = 0;   // 9.77: a track length drag: the length and the step under the mouse at the press
   double gridWheelT = -1;               // 9.77: when the wheel last scrolled the grid (a scroll carries on over a knob)
   int menuPad = 0, menuStep = 0, menuLane = 0;
@@ -386,6 +547,7 @@ struct App {
   int colXf(double s, int L) const;
   double stepAtXf(int x, int L) const;
   void duplicateSteps(Pattern& P, int cur);
+  void doublePattern(Pattern& pattern);
   struct Variation {
     // Each slot keeps its original time and indexes the hit playing there.
     struct Hit { int pad, force, velocity, step, shift, source, priorForce, priorShift; };
@@ -394,10 +556,29 @@ struct App {
   } variations[Plugin::kEngines][Sequencer::kPatterns];
   bool keepBeats = false, allowRepeats = false;
   u32 shuffleSeed = 0;
-  void shufflePattern(bool original);
+  bool shufflePattern(bool original);
+  void mutesToPattern(bool inverse = false);
+  void copyAndRevert();
+  void openPatternTool(int tool);
+  void drawPatternTool();
+  int linkSourceEngine = 0, linkSourcePattern = 0, linkDestEngine = 1, linkDestPattern = 0;
+  void openPatternLink(int pattern);
+  void drawPatternLink();
+  void drawLinkedPattern();
+  void patternLinkAction(int action, int pattern);
+  void updateCirclePreview();
+  int toolEngine = 0, toolPad = 0, toolSlotA = 0, toolSlotB = 1, toolMode = 0, toolThreshold = 64;
+  int circleFills = 4, circleDistribution = 0, circleRotate = 0, circleSeed = 1;
+  int circleEngine = -1, circlePattern = -1, circlePad = 0;
+  bool circleLive = true, circleManual = false, circlePainting = false;
+  int circleLast = -1;
+  bool circlePaintValue = true;
+  u8 circleSteps[Pattern::kMaxSteps] = {};
+  void copyTrackToEngine(int engine, int pad);
+
   void eventMenu(int pad, int step, int x, int y, bool fromName = false);
   void eventMenuResult();
-  enum StepAction { CutSteps = 1, CopySteps, PasteSteps, DuplicateSteps, SelectSteps = 18, DeselectSteps };
+  enum StepAction { CutSteps = 1, CopySteps, PasteSteps, DuplicateSteps, SelectSteps = 18, DeselectSteps, InvertSteps };
   void editSteps(int act, int pad, int step);
   int hoverPad = -1, hoverStep = 0;
   bool patternShortcut(int ch, bool shift, bool repeat);
@@ -443,13 +624,21 @@ struct App {
   int sceneSelSeen = -1, sceneSerialSeen = -1;   // 9.85: the selection the view last followed
   bool sceneArrowLit[2] = {false, false};        // 9.85 (as designed): the arrows light / go out each time they play
   bool padErase = false;   // the classic "Pads Erase Mode": clicking a pad clears it
+  bool relativeMultiEdit = false;
   bool applyAllPads = false, applyAllLayers = false;   // header "Pad" / "Layer": edits go to every pad / layer
   bool showAmpEnv = true, showFreeEnv = true;          // waveform A / F
+  bool showLoopCrossfade = false;
+  int soundEnvelopeView = 0;
+  bool snapZeroCrossing = false;
+  float snapWavePosition(const Sample* sample, float position, float lo, float hi) const;
+  bool drawLoopCrossfade(Rect wave, PadParams& params, const Sample& sample);
   enum { EN_ATTACK, EN_ACURVE, EN_DECAY, EN_DCURVE, EN_SUSTAIN, EN_HOLD, EN_RELEASE, EN_RCURVE };
   int envHover = -1, envDrag = -1;                       // waveform envelope node: lane * 16 + EN_*
   static constexpr u32 idEnvDrag = 0x456E7644u;
   double viewA = 0, viewB = 1;        // waveform view (0..1 of the file)
   int autoZoom = 0, waveSerial = -1;
+  bool waveFollowPending = false;  // explicit pad selection, never playback
+  void syncWavePad(Sample* sample, const PadParams& params);
   bool rulerBeats = false;   // 9.25: the waveform ruler in bars and beats
   bool zoomNow = false;
   double envExt = 1, viewMaxPrev = 1;   // 9.68: the whole view reaches the end of a long envelope (as designed)
@@ -475,7 +664,7 @@ struct App {
   double lastDraw = 0;
   bool firstFrame = true;
   int rightTab = 0;                   // 0 pattern, 1 layer mixer, 2 pad mixer, 3 global mixer
-  int mixView[4] = {0, 0, 0, 0};      // per page: 0 Mix, 1 Sends, 2 Effects
+  int mixView[4] = {0, 0, 0, 0};      // per page: 0 Mix, 1 Sends, 2 Effects, 3 Sources (Layer Mixer)
   int mixScroll[4] = {0, 0, 0, 0};    // horizontal scroll (pixels)
   int fxScroll[4] = {0, 0, 0, 0};     // 11.16: the effects slots' own horizontal scroll (pixels)
   int gfxChan = 0;
@@ -685,12 +874,12 @@ struct App {
   bool extPlayKey = false;       // Space with extended keyboard controls: the Play button
   double allUpSince = 0;              // 9.42: since when no mouse button is down (a lost release must not leave a drag)
   // 9.27: modal panels (Tools menu): Preferences, Find missing files, Export as audio
-  enum { PANEL_NONE, PANEL_PREFS, PANEL_MISSING, PANEL_EXPORT, PANEL_ABOUT };   // (9.87: Help > About)
+  enum { PANEL_NONE, PANEL_PREFS, PANEL_MISSING, PANEL_EXPORT, PANEL_ABOUT, PANEL_MELODIC_SPREAD, PANEL_UNISON, PANEL_SPLIT, PANEL_COPY_TRACK, PANEL_CIRCLE, PANEL_LINK };   // (9.87: Help > About)
   int panel = PANEL_NONE;
   // 9.87 (as designed): Preferences: Cancel puts back what the panel had when it opened; UI scaling asks to keep it
   struct PrefsKeep {
     bool rightClickMenu, swapAddDelete, forceFallThrough, autoCC, quantizeLoops, auxPreDefault, resetLayerOnLoad, activeSensing,
-        restoreOutputs, hidePtr, keyControls, extKeys, yVelPads, showTips;
+        restoreOutputs, hidePtr, reverseScroll, keyControls, extKeys, yVelPads, showTips;
     int midiOctave, undoStages, shading, uiPct, theme, modRemove, browserText;
     Str metronome, docsPath;
   } prefsKeep;
@@ -919,7 +1108,22 @@ struct App {
   // undo / redo (the classic transport): the current pattern and the pad settings of an engine, taken when an edit ends
   static const int kUndoDepth = 128;   // (room; Preferences > Number of undo stages sets how many are kept)
   // (9.9: also the pads' sounds, the engine's swing / pattern power and TransMod slots, the scenes and the song)
+  struct UndoEngineReset {
+    struct Chain {
+      int pad, layer, power, preset;
+      float mix;
+      Str slots[FxChain::kSlots];
+    };
+    Vec<Chain> fx;
+    int out, tmNum, tmDen, swingTpl, editorView;
+    float swing[16];
+    char swingName[40];
+    u8 trackColors[Pattern::kRows];
+  };
+  UndoEngineReset* captureEngineReset(int engine);
+  void restoreEngineReset(int engine, const UndoEngineReset& state);
   struct UndoState {
+    UndoEngineReset* engineReset = nullptr;
     int eng = -1, pat = -1;
     Pattern* P = nullptr;
     PadParams* pp = nullptr;
@@ -930,6 +1134,8 @@ struct App {
     Vec<SongClip>* clips = nullptr;
     Pattern* all = nullptr;          // 9.27: every pattern of the engine (kept for loads: engine / kit / pattern bank ...)
     bool power = true, swingOn = false;
+    int keyboardPitch = 0, editorView = 0;
+    KeyboardArp keyboardArp;
     float swingDepth = 0;
     char what[64] = "";
     // 10.16: what pad / engine loads now change too - the engine's routes, Global Mixer channel, name and kit name, and
@@ -939,6 +1145,7 @@ struct App {
     int chMute = 0, chSolo = 0;
     char engName[32] = "", kitLabel[64] = "";
     float (*missMk)[4] = nullptr;    // [pad * 8 + layer][4]
+    PercPatch* percussion = nullptr;
     char (*padName)[32] = nullptr;   // 10.17: [64] pad names and [64 * 8] layer names (a load's step brings them back)
     char (*layName)[32] = nullptr;
     bool load = false;               // a load's step: the routes, channel and names come back too (an edit's don't touch them)
@@ -993,9 +1200,78 @@ struct App {
     ~ShiftY() { a.cv.ty -= dy; a.in.my += dy; a.ui.oy -= dy; }
   };
   void drawPatternToolbar();
+  void drawPatternEditButtons(int x, int y);
+  void drawPatternSelectButton(Rect r);
+  void patternEditAction(int action);
+  void copyPatternNext();
+  int patternEditPad = -1, patternEditStep = 0, patternEditTick = 0;
+  // Editor-only paste positions, shared by the three views of each pattern.
+  int pasteLocators[Plugin::kEngines][Sequencer::kPatterns] = {};
+  int patternPasteTick() const;
+  void setPatternPasteTick(int tick);
+  void drawPasteLocator(int x, int y, int h);
   void drawPatKeys(int x0, int y0);
   void drawGrid();
+  int melodyView = 0, melodyOctave = 65, melodySnap = 4, melodyPage = 0, melodyZoom = 1;
+  int melodyPitchZoom = 0;
+  int melodyInspector = 0, melodyChordParam = 0;
+  u32 modulationDragId = 0;
+  bool importMelodicInstrument(const char* path, int layer);
+  bool melodyGenerator = false, melodyFocus = false;
+  bool melodyDragEdit = false;
+  bool melodyGraphVisible = false;
+  bool melodyGraphPaint = false;
+  int browseEngine = -1, browseSerial = -1;
+  bool engineVisited[Plugin::kEngines] = {}, engineMelodicBrowse[Plugin::kEngines] = {};
+  float ideaLengthWheel[2] = {};
+  int melodyPreviewPitch = -1, melodyPreviewEngine = -1;
+  int melodyGraphIndex = -1;
+  int melodyGraphPaintX = 0, melodyGraphPaintY = 0;
+  int melodyDragTarget = LANE_VEL, melodyEditLane = LANE_VEL;
+  float melodyEditDelta = 0;
+  int melodyEngine = -1, melodyPattern = -1, melodySerial = -1;
+  u32 melodySelected[kMelodyEvents] = {};
+  int melodySelectionCount = 0, melodyDrag = 0, melodyDragX = 0, melodyDragY = 0, melodyAnchorPitch = 60;
+  Melody melodyDragBase = {};
+  MelodyEvent melodyClipboard[kMelodyEvents] = {};
+  int melodyClipboardCount = 0;
+  int melodyClipboardView = 0;
+  MelodyRhythm melodyClipboardChordRhythm = {};
+  int melodyClipboardKey = 0, melodyClipboardScale = 0;
+  int melodyClipboardEngine = -1, melodyClipboardPattern = -1;
+  void captureChordClipboardContext(const Melody& lane);
+  bool melodyArpPanel = false, melodyVoicingPanel = false, transportWasRunning = false;
+  int arpAnchorX = 0;
+  int arpPage = 0;
+  Rect arpPanelRect() const;
+  void drawArpPanel();
+  int voicingAnchorX = 0;
+  int chordIdeaSelected = -1, chordIdeaDrag = -1;
+  int chordIdeaAuditionEngine = -1;
+  bool chordIdeaResize = false, chordIdeaAudition = false, chordIdeaSync = false, chordIdeaVoicingOpen = false;
+  int chordIdeaDragX = 0, chordIdeaDragLength = 0, chordIdeaAuditionIndex = -1;
+  float chordIdeaScroll = 0;
+  bool chordIdeaEnsureVisible = false;
+  double chordIdeaAuditionStart = 0;
+  int chordIdeaAuditionSerial = 0;
+  Melody chordIdeaPreview = {};
+  u32 chordIdeaPreviewHash = 0;
+  bool chordIdeaPreviewValid = false;
+  const ChordIdeas* chordIdeaVoicingSource = nullptr;
+  MelodyVoicing chordIdeaLastVoicing;
+  bool melodyIdeasAdvanced = false;
+  void stopChordIdeaAudition();
+  void pasteMelody(Pattern& pattern, int at);
+  u32 melodyVoicingSelection = 0;
+  MelodyVoicing melodyVoicing;
+  TextEdit melodyCustomIntervals;
+  TextEdit chordIdeaIntervals;
+  bool melodySelectedId(u32 id) const;
+  void melodyToggleSelection(u32 id);
+  void drawMelody();
   void drawFooter();
+  void drawPadSolo(int x, int y, PadParams& pp);
+  void drawPadPhase(int x, int y, PadParams& pp);
   void drawPadEditor();
   void drawWave(Rect r);
   void drawSections();
@@ -1027,9 +1303,10 @@ struct App {
   };
   void stripMSLearn(const Strip& st, Rect m, Rect s, const int* mute = nullptr, const int* solo = nullptr);   // 9.53
   void drawMixer();
+  void scrollMixer(int& scroll, int range, float distance);
   void drawStrip(int x, const Strip& st, int view);
   ModT stripT(const Strip& st, int par, float range);   // a channel setting as a modulation destination (aux / master: none)
-  void drawFxView(const Strip& st);
+  void drawFxView(const Strip& st, const Rect* quick = nullptr);
   bool fader(u32 id, Rect track, float* db, float k, float minDb, bool enabled, const char* why);
   void faderMod(u32 id, const ModT& ft, Rect tr, float db, float k, float minDb, int hy, bool modMode);
   void chanMeter(Rect r, ChanRun& run);
@@ -1067,17 +1344,23 @@ struct App {
   u32 numEditId = 0;   // 9.30: the number box being typed into
   TextEdit numEdit;
   bool numMoved = false;
-  void openSlicer(const char* path);
+  void openSlicer(const char* path, bool manualExtract = false);
+  void resliceButton(Rect r);
+  void revertSliceLayout();
+  bool slicerAutoLoad() const { return settings.autoLoad && !sl.manualExtract; }
+  Vec<Str> resliceSources;
   void closeSlicer(bool done);
   void slicerTempo();
   void slicerDetect();
+  int slicerSnapFrame(int frame, int lo, int hi) const;
   void slicerSlice(int k, int* a, int* b) const;
   int slicerType(int k);
   void slicerSame();
   float slicerLevel(int a, int b);
   Str slicerFullNote();
   int slicerPlan(int* pad, int* layer, bool* audio, int* layersOn);
-  void slicerExtract(bool audio, bool pattern);
+  void slicerExtract(bool audio, bool pattern, bool rebuild = false);
+  void slicerSyncReslice();
 
   void drawSlicer();
   bool numBox(u32 id, Rect r, double* v, double step, double mn, double mx, const char* fmt, int font = FONT_SMALL);

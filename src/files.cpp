@@ -1,8 +1,10 @@
+#include "skins.h"
 #include <stdarg.h>
 #include <time.h>
 #include "files.h"
 #include "synthkit.h"
 #include "rex.h"
+#include "batteryimport.h"
 #include <ctype.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -10,6 +12,11 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <fcntl.h>
+#include <linux/stat.h>
+#include <sys/syscall.h>
+#endif
 #endif
 static bool RecentPreset(const char* path);
 
@@ -49,7 +56,7 @@ int HeistFileKind(const char* name) {
   if (!strcmp(e, "heistpreset") || !strcmp(e, "phpreset")) return 1;
   if (!strcmp(e, "heistengine") || !strcmp(e, "phengine")) return 2;
   if (!strcmp(e, "heistkit") || !strcmp(e, "phkit")) return 3;
-  if (!strcmp(e, "heistpad")) return 4;
+  if (!strcmp(e, "heistpad") || !strcmp(e, "heistinstrument")) return 4;
   if (!strcmp(e, "heistpattern")) return 5;
   if (!strcmp(e, "heistpatterns")) return 6;
   if (!strcmp(e, "heistmap")) return 7;
@@ -58,6 +65,7 @@ int HeistFileKind(const char* name) {
 
 // 10.8: imported files by their type, as HeistFileKind's (1 preset .. 7 mappings); 0 other (read by xmlimport.cpp)
 int ForeignFileKind(const char* name) {
+  if (IsBatteryKit(name)) return 3;
   const char* dot = strrchr(name, '.');
   if (!dot) return 0;
   char e[16] = {0};
@@ -87,8 +95,19 @@ bool IsMidiFile(const char* name) {
   for (int i = 0; i < 6 && dot[i + 1]; i++) e[i] = Lower(dot[i + 1]);
   return !strcmp(e, "mid") || !strcmp(e, "midi");
 }
+int TremorFileKind(const char* name) {
+  const char* dot = name ? strrchr(name, '.') : nullptr;
+  if (!dot) return 0;
+  // Match the entire final extension, ignoring case.
+  static const char* const extensions[] = {".tremordrum", ".tremorkit", ".tremor"};
+  for (int i = 0; i < 3; ++i)
+    if (!strcasecmp(dot, extensions[i])) return i + 1;
+  return 0;
+}
+
 int EntryKind(const DirEntry& e) {
   if (e.dir) return FK_FOLDER;
+  if (int kind = TremorFileKind(e.name.c())) return kind == 2 ? FK_KIT : FK_PRESET;
   if (IsMidiFile(e.name.c())) return FK_MIDI;
   if (IsSynthKitFile(e.name.c())) return FK_KIT;   // 9.34: a synth drum kit (sounds + patterns)
   switch (HeistFileKind(e.name.c())) {
@@ -224,6 +243,22 @@ static wchar_t* ToWide(const char* s) {
   return w;
 }
 
+static long long FileDate(FILETIME time) {
+  const unsigned long long ticks = (unsigned long long)time.dwHighDateTime << 32 | time.dwLowDateTime;
+  return ticks ? (long long)(ticks / 10) - 11644473600000000LL : 0;
+}
+
+void ReadEntryDates(DirEntry& entry) {
+  entry.datesRead = true;
+  WIN32_FILE_ATTRIBUTE_DATA data;
+  wchar_t* path = ToWide(entry.path.c());
+  const bool found = GetFileAttributesExW(path, GetFileExInfoStandard, &data);
+  free(path);
+  if (!found) return;
+  entry.modified = FileDate(data.ftLastWriteTime);
+  entry.created = FileDate(data.ftCreationTime);
+}
+
 static bool HasExt(const char* name, const char* ext) {
   size_t n = strlen(name), e = strlen(ext);
   if (n <= e) return false;
@@ -243,11 +278,14 @@ bool ListFolder(const char* path, Vec<DirEntry>& out, const char* onlyExt) {
     Str name = FromWide(fd.cFileName);
     if (name.c()[0] == '.') continue;
     bool dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    if (onlyExt ? (dir || !HasExt(name.c(), onlyExt)) : (!dir && !IsAudioFile(name.c()) && !HeistFileKind(name.c()) && !IsMidiFile(name.c()) && !IsSynthKitFile(name.c()))) continue;
+    if (onlyExt ? (dir || !HasExt(name.c(), onlyExt)) : (!dir && !IsAudioFile(name.c()) && !HeistFileKind(name.c()) && !IsMidiFile(name.c()) && !IsSynthKitFile(name.c()) && !TremorFileKind(name.c()))) continue;
     DirEntry& e = out.add();
     e.name = name;
     e.path = JoinPath(path, name.c());
     e.dir = dir;
+    e.modified = FileDate(fd.ftLastWriteTime);
+    e.created = FileDate(fd.ftCreationTime);
+    e.datesRead = true;
     if (!dir) e.size = (long long)fd.nFileSizeHigh << 32 | fd.nFileSizeLow;
   } while (FindNextFileW(h, &fd));
   FindClose(h);
@@ -386,6 +424,27 @@ Str ConfigPath() {
   return JoinPath(dir.c(), "Heist.cfg");
 }
 #else
+static void SetEntryDates(DirEntry& entry, const struct stat& st) {
+#ifdef __APPLE__
+  entry.modified = (long long)st.st_mtimespec.tv_sec * 1000000 + st.st_mtimespec.tv_nsec / 1000;
+  entry.created = (long long)st.st_birthtimespec.tv_sec * 1000000 + st.st_birthtimespec.tv_nsec / 1000;
+  entry.datesRead = true;
+#else
+  entry.modified = (long long)st.st_mtim.tv_sec * 1000000 + st.st_mtim.tv_nsec / 1000;
+#endif
+}
+
+void ReadEntryDates(DirEntry& entry) {
+  struct stat st;
+  if (stat(entry.path.c(), &st) == 0) SetEntryDates(entry, st);
+#if defined(__linux__) && defined(SYS_statx) && defined(STATX_BTIME)
+  struct statx info = {};
+  if (syscall(SYS_statx, AT_FDCWD, entry.path.c(), 0, STATX_BTIME, &info) == 0 && (info.stx_mask & STATX_BTIME))
+    entry.created = (long long)info.stx_btime.tv_sec * 1000000 + info.stx_btime.tv_nsec / 1000;
+#endif
+  entry.datesRead = true;
+}
+
 static bool HasExt(const char* name, const char* ext) {
   size_t n = strlen(name), e = strlen(ext);
   if (n <= e) return false;
@@ -402,11 +461,12 @@ bool ListFolder(const char* path, Vec<DirEntry>& out, const char* onlyExt) {
     struct stat st;
     if (stat(full.c(), &st) != 0) continue;
     bool dir = S_ISDIR(st.st_mode);
-    if (onlyExt ? (dir || !HasExt(de->d_name, onlyExt)) : (!dir && !IsAudioFile(de->d_name) && !HeistFileKind(de->d_name) && !IsMidiFile(de->d_name) && !IsSynthKitFile(de->d_name))) continue;
+    if (onlyExt ? (dir || !HasExt(de->d_name, onlyExt)) : (!dir && !IsAudioFile(de->d_name) && !HeistFileKind(de->d_name) && !IsMidiFile(de->d_name) && !IsSynthKitFile(de->d_name) && !TremorFileKind(de->d_name))) continue;
     DirEntry& e = out.add();
     e.name = de->d_name;
     e.path = full;
     e.dir = dir;
+    SetEntryDates(e, st);
     if (!dir) e.size = (long long)st.st_size;
   }
   closedir(d);
@@ -476,8 +536,13 @@ void ListPlaces(Vec<DirEntry>& out, const Vec<Str>& favs) {
     }
   }
   DirEntry& r = out.add();
+#ifdef __APPLE__
+  r.name = "Volumes";
+  r.path = "/Volumes";
+#else
   r.name = "Computer  /";
   r.path = "/";
+#endif
   r.dir = true;
   r.icon = 1;
 }
@@ -524,10 +589,6 @@ Str ConfigPath() {
 }
 #endif
 
-// 9.39: the skins' names as Heist.cfg keeps them
-static const int kSkinCount = 6;
-static const char* const kSkinNames[kSkinCount] = {"HEIST", "HEIST Dark", "Bricks", "Arcade", "Heat", "Midnight"};   // (10.43: Blue Matrix renamed Midnight; 9.92: a removed skin's name in a settings file leaves the default - 11.26: HEIST Dark)
-
 void Settings::load() {
   Str p = ConfigPath();
   Vec<u8> buf;
@@ -538,6 +599,7 @@ void Settings::load() {
   }
   buf.push(0);
   favourites.clear();
+  navPlaces.clear();
   favSounds.clear();
   recent.clear();
   swingTpls.clear();
@@ -550,17 +612,28 @@ void Settings::load() {
     Str l;
     l.set(line, len);
     if (!strncmp(l.c(), "fav ", 4)) favourites.push(Str(l.c() + 4));
+    else if (!strncmp(l.c(), "navplace ", 9)) navPlaces.push(Str(l.c() + 9));
     else if (!strncmp(l.c(), "favsound ", 9)) favSounds.push(Str(l.c() + 9));
     else if (!strncmp(l.c(), "recent ", 7)) { if (recent.n < kRecent && RecentPreset(l.c() + 7)) recent.push(Str(l.c() + 7)); }
     else if (!strncmp(l.c(), "last ", 5)) lastFolder = l.c() + 5;
+    else if (!strncmp(l.c(), "tremorflat ", 11)) tremorFlat = atoi(l.c() + 11) != 0;
+    else if (!strncmp(l.c(), "tremorfolder ", 13)) tremorFolder = l.c() + 13;
+    else if (!strncmp(l.c(), "tremorroot ", 11) && l.len > 13) {
+      tremorTrees.push(l.c()[11] == '1' ? 1 : 0); tremorFolders.push(Str(l.c() + 13));
+    }
+    else if (!strncmp(l.c(), "tremorpatterns ", 15)) tremorPatterns = atoi(l.c() + 15) != 0;
+    else if (!strncmp(l.c(), "tremorfx ", 9)) tremorFx = atoi(l.c() + 9) != 0;
+    // The old default kept master FX. Start the new import preference in
+    // match mode once, then retain any explicit choice made in the UI.
+    else if (!strncmp(l.c(), "tremormastermatch ", 18)) tremorMasterFx = atoi(l.c() + 18) != 0;
     else if (!strncmp(l.c(), "autopreview ", 12)) autoPreview = atoi(l.c() + 12) != 0;
     else if (!strncmp(l.c(), "padstrack ", 10)) padsTrack = atoi(l.c() + 10) != 0;
     else if (!strncmp(l.c(), "skinname ", 9)) {   // 9.39: the skin by its name (the numbers moved when Frostline and Ivory went)
-      for (int k = 0; k < kSkinCount; k++)
-        if (!strcmp(l.c() + 9, kSkinNames[k])) theme = k;
-      if (!strcmp(l.c() + 9, "Arcade Dark")) theme = 3;   // (10.24: Arcade Dark is now the one Arcade - kSkinNames[3], THEME_ARCADE)
-      if (!strcmp(l.c() + 9, "Bricks Dark")) theme = 2;   // (10.25: one Bricks - kSkinNames[2], THEME_BRICKS)
-      if (!strcmp(l.c() + 9, "Blue Matrix")) theme = 5;   // (10.43: renamed Midnight - kSkinNames[5], THEME_BLUE_MATRIX)
+      for (int k = 0; k < THEME_COUNT; k++)
+        if (!strcmp(l.c() + 9, kThemeNames[k])) theme = k;
+      if (!strcmp(l.c() + 9, "Arcade Dark")) theme = 3;   // (10.24: Arcade Dark is now the one Arcade - kThemeNames[3], THEME_ARCADE)
+      if (!strcmp(l.c() + 9, "Bricks Dark")) theme = 2;   // (10.25: one Bricks - kThemeNames[2], THEME_BRICKS)
+      if (!strcmp(l.c() + 9, "Blue Matrix")) theme = 5;   // (10.43: renamed Midnight - kThemeNames[5], THEME_BLUE_MATRIX)
       haveSkin = haveName = true;
     } else if (!strncmp(l.c(), "skin ", 5) && !haveName) {   // before 9.39: the number in the old list
       static const int oldToNew[10] = {0, 1, 1, 1, 1, 1, 1, 1, 1, 1};   // (9.92: every skin since removed: HEIST Dark)
@@ -573,6 +646,7 @@ void Settings::load() {
     else if (!strncmp(l.c(), "padsplit ", 9)) padSplit = atoi(l.c() + 9);
     else if (!strncmp(l.c(), "uiscale ", 8)) uiScale = Clamp(atoi(l.c() + 8), 0, 4);   // 100 .. 200 % (larger sizes are for full screen only)
     else if (!strncmp(l.c(), "aload ", 6)) autoLoad = atoi(l.c() + 6) != 0;
+    else if (!strncmp(l.c(), "melodicbrowse ", 14)) melodicBrowse = atoi(l.c() + 14) != 0;
     else if (!strncmp(l.c(), "previewpad ", 11)) previewPad = atoi(l.c() + 11) != 0;
     else if (!strncmp(l.c(), "winsize ", 8)) sscanf(l.c() + 8, "%d %d", &winW, &winH);
     else if (!strncmp(l.c(), "playhost ", 9)) playHost = atoi(l.c() + 9) != 0;
@@ -595,7 +669,11 @@ void Settings::load() {
         else if (!strcmp(k, "sensing")) activeSensing = iv != 0;
         else if (!strcmp(k, "restoreouts")) restoreOutputs = iv != 0;
         else if (!strcmp(k, "hideptr")) hidePtr = iv != 0;
+        else if (!strcmp(k, "librarytree")) keepLibraryFolders = iv != 0;
+        else if (!strcmp(k, "reversescroll") || !strcmp(k, "reversemixscroll")) reverseScroll = iv != 0;
         else if (!strcmp(k, "tips")) showTips = iv != 0;
+        else if (!strcmp(k, "patternsplit")) patternSplit = Clamp(iv, -90, 800);
+        else if (!strcmp(k, "patternmax")) patternMax = iv != 0;
         else if (!strcmp(k, "brtext")) browserText = iv < 0 ? 0 : iv > 2 ? 2 : iv;
         else if (!strcmp(k, "keyctl")) keyControls = iv != 0;
         else if (!strcmp(k, "extkeys")) extKeys = iv != 0;
@@ -616,11 +694,17 @@ void Settings::load() {
         else if (!strcmp(k, "sendnote")) sendNote = iv != 0;
         else if (!strcmp(k, "sendcc")) sendCC = iv != 0;
         else if (!strcmp(k, "lockmaps")) lockMaps = iv != 0;
-        else if (!strcmp(k, "uipct")) uiPct = iv == 110 || iv == 120 || iv == 135 || (iv >= 100 && iv <= 300 && iv % 25 == 0 && iv != 275) ? iv : 100;   // 11.10: the design's steps (older 50 / 75 / 275 %: 100 %)
+        else if (!strcmp(k, "uipct")) {
+          bool small = false;
+#ifdef __APPLE__
+          small = iv == 50 || iv == 60 || iv == 70 || iv == 75 || iv == 80 || iv == 90;
+#endif
+          uiPct = small || iv == 110 || iv == 120 || iv == 135 || (iv >= 100 && iv <= 300 && iv % 25 == 0 && iv != 275) ? iv : 100;
+        }
         else if (!strcmp(k, "defpreset")) defaultPreset = v;
         else if (!strcmp(k, "viewmask")) viewMask = iv;
         else if (!strcmp(k, "cols")) { int a = 0, b = 0; sscanf(v, "%d %d", &a, &b); colType = a != 0; colSize = b != 0; }
-        else if (!strcmp(k, "sort")) { int a = 0, b = 0; sscanf(v, "%d %d", &a, &b); sortBy = Clamp(a, 0, 2); sortDesc = b != 0; }
+        else if (!strcmp(k, "sort")) { int a = 0, b = 0; sscanf(v, "%d %d", &a, &b); sortBy = Clamp(a, (int)SORT_NAME, (int)SORT_CREATED); sortDesc = b != 0; }
         else if (!strcmp(k, "searchopt")) { int a = 0, b = 0; sscanf(v, "%d %d", &a, &b); searchSub = a != 0; searchFav = b != 0; }
         else if (!strcmp(k, "rsearch")) { if (recentSearches.n < 10) recentSearches.push(Str(v)); }
         else if (!strcmp(k, "ssearch")) savedSearches.push(Str(v));
@@ -682,6 +766,10 @@ void Settings::load() {
     line = eol + 1;
   }
   gDocsPath = docsPath;
+  if (!tremorFolder.empty() && !tremorFolders.n) {
+    tremorFolders.push(tremorFolder); tremorTrees.push(1);
+  }
+
 }
 
 void Settings::save() {
@@ -689,13 +777,18 @@ void Settings::save() {
   if (p.empty()) return;
   Str s("# Heist settings\n");
   for (int i = 0; i < favourites.n; i++) s += Str::fmt("fav %s\n", favourites[i].c()).c();
+  for (int i = 0; i < navPlaces.n; i++) s += Str::fmt("navplace %s\n", navPlaces[i].c()).c();
   for (int i = 0; i < favSounds.n; i++) s += Str::fmt("favsound %s\n", favSounds[i].c()).c();
   if (!lastFolder.empty()) s += Str::fmt("last %s\n", lastFolder.c()).c();
+  for (int i = 0; i < tremorFolders.n; ++i) s += Str::fmt("tremorroot %d %s\n", i < tremorTrees.n ? int(tremorTrees[i]) : 1, tremorFolders[i].c()).c();
+  s += Str::fmt("tremorflat %d\n", tremorFlat).c();
+  s += Str::fmt("tremorpatterns %d\ntremorfx %d\ntremormastermatch %d\n", tremorPatterns, tremorFx, tremorMasterFx).c();
   for (int i = 0; i < recent.n; i++) s += Str::fmt("recent %s\n", recent[i].c()).c();
   s += Str::fmt("autopreview %d\npadstrack %d\n", autoPreview ? 1 : 0, padsTrack ? 1 : 0).c();
-  s += Str::fmt("skinname %s\nuiscale %d\ntreew %d\npadsplit %d\nutilw %d\n", kSkinNames[Clamp(theme, 0, kSkinCount - 1)], uiScale, treeW,
+  s += Str::fmt("skinname %s\nuiscale %d\ntreew %d\npadsplit %d\nutilw %d\n", kThemeNames[Clamp(theme, 0, THEME_COUNT - 1)], uiScale, treeW,
                 padSplit, utilW).c();
   s += Str::fmt("aload %d\nslicemode %d\n", autoLoad ? 1 : 0, sliceMode ? 1 : 0).c();
+  s += Str::fmt("melodicbrowse %d\n", melodicBrowse).c();
   s += Str::fmt("previewpad %d\n", previewPad ? 1 : 0).c();
   s += Str::fmt("dicesim %.3f\n", diceSimilar).c();
   s += Str::fmt("gen %d %d %d %d\n", genMode, genPat ? 1 : 0, genSnd ? 1 : 0, genSwing ? 1 : 0).c();
@@ -716,6 +809,8 @@ void Settings::save() {
   s += Str::fmt("pref uipct %d\npref defpreset %s\n", uiPct, defaultPreset.c()).c();
   s += Str::fmt("pref hideptr %d\npref keyctl %d\npref extkeys %d\npref yvel %d\n", hidePtr ? 1 : 0, keyControls ? 1 : 0, extKeys ? 1 : 0, yVelPads ? 1 : 0).c();
   s += Str::fmt("pref tips %d\npref brtext %d\n", showTips ? 1 : 0, browserText).c();
+  s += Str::fmt("pref reversescroll %d\npref librarytree %d\n", reverseScroll ? 1 : 0, keepLibraryFolders ? 1 : 0).c();
+  s += Str::fmt("pref patternsplit %d\npref patternmax %d\n", patternSplit, patternMax).c();
   s += Str::fmt("pref sampler3 %d %d %d %d %.3f %d %.3f %.3f %d %d %d %.3f\npref slbeats %d\n", smpSource, smpChan, smpTrig, smpAssign, smpGain,
                 smpMonitor ? 1 : 0, smpStart, smpStop, smpLenSecs ? 1 : 0, smpBars, smpBeats, smpSecs, slBeats ? 1 : 0).c();
   s += Str::fmt("pref export3 %d %d %d %d %.3f %d %d\n", exSource, exFiles, exSingle, exNorm, exTail, exLoop ? 1 : 0, exCrop ? 1 : 0).c();

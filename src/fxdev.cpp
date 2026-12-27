@@ -670,7 +670,7 @@ struct FxWidthDsp : FxDsp {
 // steps: 73 % at once + 27 % over 8.8 ms, then 91, 187 and 369 ms; Auto lets 64 % go at once and holds the rest (20 s).
 // Limit: as designed it changes almost nothing (no clipping even 30 dB over 0 dBFS; at most 0.1 dB more reduction on 2:1
 // near 0 dBFS in), so the button is kept for presets but does not change the sound.
-struct FxBusComp : FxDsp {
+struct FxBusComp : FxSidechainComp {
   CompCore cc;
   int key[3] = {-1, -1, -1};
   FxBusComp(double s) { sr = s; cc.sr = s; }
@@ -691,7 +691,9 @@ struct FxBusComp : FxDsp {
     cc.thr = -47.86f + 50.11f * k + kSt[rk][0];
     float mk = DbG(p[4]), maxGr = 0;
     for (int i = 0; i < n; i++) {
-      float g = cc.gain(L[i], R[i]) * mk;
+      float dl = L[i], dr = R[i];
+      detector(dl, dr, i, p);
+      float g = cc.gain(dl, dr) * mk;
       L[i] *= g;
       R[i] *= g;
       maxGr = Max(maxGr, cc.grDb());
@@ -705,7 +707,7 @@ struct FxBusComp : FxDsp {
 // knee, the gain reduction smoothed in dB. SC In only drives the detector (the signal itself passes at its own level);
 // Ratio knob k = 1 + 5.61 k : 1; Attack 0..1 = 77 us .. 62 ms and Release 0..1 = 13.8 ms .. 20 s (both log-spaced: the
 // top of Release all but holds).
-struct FxVcaComp : FxDsp {
+struct FxVcaComp : FxSidechainComp {
   CompCore cc;
   float key[3] = {-1, -1, -1};
   FxVcaComp(double s) { sr = s; cc.sr = s; }
@@ -722,7 +724,9 @@ struct FxVcaComp : FxDsp {
     cc.thr = p[1] + 0.0507f;
     float in = DbG(p[0]), out = DbG(p[5]), maxGr = 0;
     for (int i = 0; i < n; i++) {
-      float g = cc.gain(L[i] * in, R[i] * in) * out;
+      float dl = L[i], dr = R[i];
+      detector(dl, dr, i, p);
+      float g = cc.gain(dl * in, dr * in) * out;
       L[i] *= g;
       R[i] *= g;
       maxGr = Max(maxGr, cc.grDb());
@@ -730,6 +734,41 @@ struct FxVcaComp : FxDsp {
     gr = maxGr;
   }
   void reset() override { cc.clear(); }
+};
+
+// Stereo linked transient shaping. A fast peak follower catches the start of
+// a hit while a slower follower tracks its body. The relative difference
+// separates the attack from the sustained portion at different input levels.
+struct FxTransient : FxDsp {
+  float fast = 0, body = 0, gainDb = 0;
+  float peakFall, bodyRise, bodyFall, gainSmooth;
+  FxTransient(double rate) {
+    sr = rate;
+    const double s = Max(rate, 8000.0);
+    peakFall = (float)exp(-1.0 / (0.008 * s));
+    bodyRise = (float)(1.0 - exp(-1.0 / (0.018 * s)));
+    bodyFall = (float)(1.0 - exp(-1.0 / (0.075 * s)));
+    gainSmooth = (float)(1.0 - exp(-1.0 / (0.00035 * s)));
+  }
+  void process(float* L, float* R, int n, const float* p, double) override {
+    const float attack = Clamp(p[0], -18.f, 18.f);
+    const float sustain = Clamp(p[1], -18.f, 18.f);
+    for (int i = 0; i < n; ++i) {
+      float x = Max(fabsf(L[i]), fabsf(R[i]));
+      if (!(x < 1e6f)) x = 0;
+      fast = x > fast ? x : fast * peakFall;
+      body += (fast - body) * (fast > body ? bodyRise : bodyFall);
+      if (fast < 1e-12f) fast = 0;
+      if (body < 1e-12f) body = 0;
+      const float transient = Clamp((fast - body) / (fast + body + 1e-5f), 0.f, 1.f);
+      const float target = attack * transient + sustain * (1.f - transient);
+      gainDb += (target - gainDb) * gainSmooth;
+      const float gain = expf(gainDb * 0.11512925465f);
+      L[i] *= gain;
+      R[i] *= gain;
+    }
+  }
+  void reset() override { fast = body = gainDb = 0; }
 };
 
 // 10.96 (as designed, measured on single and repeated bursts, -30 .. 0 dBFS, gaps 50 ms .. 1.4 s): two detectors on |x|.
@@ -2433,6 +2472,12 @@ struct FxInverse : FxDsp {
   void reset() override { line.clear(); for (int c = 0; c < 2; c++) for (int a = 0; a < 4; a++) ap[c][a].clear(); hp[0] = hp[1] = lp[0] = lp[1] = 0; for (int k = 0; k < K; k++) tsC[k][0] = tsC[k][1] = -1; }
 };
 
+#include "fxsteelplate.inc"
+#include "fxgalaxy.inc"
+#include "fxspace.inc"
+#include "fxlofi.inc"
+#include "fxdupe.inc"
+
 FxDsp* FxCreateDev(int type, double sr) {
   switch (type) {
     case FX_SHAPEDIST: return new FxShapeDist(sr);
@@ -2446,6 +2491,7 @@ FxDsp* FxCreateDev(int type, double sr) {
     case FX_VCACOMP: return new FxVcaComp(sr);
     case FX_ENVSHAPER: return new FxEnvShaper(sr);
     case FX_DRUMDYN: return new FxDrumDyn(sr);
+    case FX_TRANSIENT: return new FxTransient(sr);
     case FX_DJEQ: return new FxDjEq(sr);
     case FX_HILO: return new FxHiLo(sr);
     case FX_VARIEQ: return new FxVariEq(sr);
@@ -2464,6 +2510,14 @@ FxDsp* FxCreateDev(int type, double sr) {
     case FX_BLOOM: return new FxBloom(sr);
     case FX_HALL: return new FxHallV(sr);
     case FX_PLATE: return new FxPlateV(sr);
+    case FX_STEELPLATE: return new FxSteelPlate(sr);
+    case FX_GALAXY: return new FxGalaxy(sr);
+    case FX_SPACE_PLATE: return new FxSpace(sr, FxSpace::Plate);
+    case FX_SPACE_HALL: return new FxSpace(sr, FxSpace::Hall);
+    case FX_SPACE_AMBIENT: return new FxSpace(sr, FxSpace::Ambient);
+    case FX_LOFI: return new FxLofi(sr);
+    case FX_NOISE: return new FxNoise(sr);
+    case FX_HISPEEDDUPE: return new FxDupe(sr);
     case FX_ROOM: return new FxRoomV(sr);
     case FX_REVERB: return new FxReverbV(sr);
     case FX_INVERSE: return new FxInverse(sr);

@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p build/wobj
-SRCS="base wav rex engine filter fx fxdev sampler mod mixer seq song slice plugin drumsynth synthkit kitimport xmlimport gui themes decor_bricks decor_arcade decor_heat files library sound soundid genre app editor_win clap_entry vst3_entry"
+SRCS="base wav rex engine filter fx fxdev sampler mod mixer seq melody song slice plugin drumsynth percussion synthkit kitimport xmlimport gui themes decor_bricks decor_arcade decor_heat files library sound soundid genre app editor_win clap_entry vst3_entry"
 pids=()
 for s in $SRCS; do
   o=build/wobj/$s.o

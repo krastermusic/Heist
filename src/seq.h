@@ -2,6 +2,8 @@
 // per-step velocity plus graphs (Pan, Repeats, Shift, Pitch, Filter, Playback and Amp envelope values).
 #pragma once
 #include "base.h"
+#include "melody.h"
+#include "percussion.h"
 
 // step lengths; the first six keep their old numbers (saved projects), the classic full list is in kResMenu
 enum { RES_8, RES_16, RES_32, RES_8T, RES_16T, RES_32T, RES_1, RES_1T, RES_2, RES_2T, RES_4, RES_4T, RES_64, RES_64T, RES_COUNT };
@@ -9,27 +11,6 @@ double StepBeats(int res);           // length of one step in quarter notes
 extern const char* const kResNames[RES_COUNT];
 extern const int kResMenu[RES_COUNT];   // the classic Length menu order: 1, 1T, 1/2, 1/2T ... 1/64T
 
-// graphs (the classic graph types; per step per track)
-enum {
-  LANE_NONE, LANE_VEL, LANE_PAN, LANE_REPEAT, LANE_SHIFT, LANE_REVERSE, LANE_OCTAVE, LANE_COARSE, LANE_FINE,
-  LANE_CUTOFF, LANE_RESO, LANE_FTYPE, LANE_DRIVE,
-  LANE_START, LANE_FORCE, LANE_PROB, LANE_LOOPS, LANE_LOOPE,
-  LANE_AATK, LANE_ADEC, LANE_ASUS, LANE_AHOLD, LANE_AREL, LANE_AAC, LANE_ADC, LANE_ARC,
-  LANE_SEND1, LANE_SEND2, LANE_SEND3, LANE_SEND4,                                             // Sends... (pad sends 1-4)
-  LANE_FATK, LANE_FDEC, LANE_FSUS, LANE_FHOLD, LANE_FREL, LANE_FAC, LANE_FDC, LANE_FRC,       // Free Envelope...
-  // 9.29: Pad FX 1-6, one graph per device parameter (12 knobs + Mix); kept apart from gx (only the used ones are stored)
-  LANE_PFX1,
-  LANE_COUNT = LANE_PFX1 + 6 * 13
-};
-static const int kPfxParams = 13;   // the device's knobs (kFxParams) + Mix
-static inline int LanePfx(int slot, int param) { return LANE_PFX1 + slot * kPfxParams + param; }
-static inline bool IsPfxLane(int lane) { return lane >= LANE_PFX1 && lane < LANE_COUNT; }
-static inline int PfxLaneSlot(int lane) { return (lane - LANE_PFX1) / kPfxParams; }
-static inline int PfxLaneParam(int lane) { return (lane - LANE_PFX1) % kPfxParams; }
-enum { LK_INT, LK_PAN, LK_SPCT, LK_PCT, LK_SEMI, LK_OCT, LK_CENT, LK_REP, LK_SHIFT, LK_REV, LK_FTYPE, LK_FORCE };
-struct LaneInfo { const char* name; const char* key; int mn, mx, def; bool bipolar; int kind; };
-extern const LaneInfo kLanes[LANE_COUNT];
-void FormatLane(int lane, int v, char* out);   // "127", "L30", "+12 st", "-0.50 step", "Reverse" ...
 // 9.21: graphs as MIDI CCs (Send CC and dragged-out .mid files): the CC number of a graph (-1 none) and its value 0..127
 int LaneCC(int lane);
 int LaneToCC(int lane, int v);
@@ -41,6 +22,7 @@ extern const double kTempoModRatio[kTempoMods];
 
 struct Pattern {
   static const int kRows = 64, kMaxSteps = 128;   // (10.15: 128 steps, as designed - was 64)
+  int link = 0;  // 0 = local, otherwise 1 + engine * 24 + pattern (fixed slot reference)
   int length = 16;                   // steps, 1..128
   int res = RES_16;
   bool gated = false;                // plays only while its key / MIDI note is held
@@ -50,14 +32,15 @@ struct Pattern {
   char name[32] = {0};               // "" = "Pattern N"
   u32 muteLo = 0, muteHi = 0, soloLo = 0, soloHi = 0;   // track step mute / solo (not audio)
   u8 vel[kRows][kMaxSteps];          // [track][step], 0 = no hit
-  // graph values (LANE_VEL unused here; Pad FX graphs: pfxg). 10.45: kept XOR the lane's default, so all-zero memory is a
+  // graph values (LANE_VEL unused here; FX and synth graphs: stepGraphs). 10.45: kept XOR the lane's default, so all-zero memory is a
   // pattern at its defaults - a new pattern needs no writing (and no memory until it is used); read / write with gv / gs
   signed char gx[LANE_PFX1][kRows][kMaxSteps];
   signed char variance[kRows][LANE_COUNT];       // random +- per playback, % of the range
-  struct PfxGraph { u8 row, lane; signed char v[kMaxSteps]; };   // lane: 1 + (lane - LANE_PFX1), 0 = a free entry
-  static const int kPfxGraphs = 96;
-  PfxGraph pfxg[kPfxGraphs];                     // 9.29: the Pad FX graphs that have data
+  struct StepGraph { u8 row, lane; signed char v[kMaxSteps]; }; // lane: 1 + (lane - LANE_PFX1), 0 = free
+  static const int kPfxGraphs = 96, kSynthGraphs = 128;
+  StepGraph stepGraphs[kPfxGraphs + kSynthGraphs];  // separate capacity for FX and synth graphs
   u8 trackLen[kRows];                // 9.24: a track's own length in steps (polymeter), 0 = the pattern's length
+  Melody melody = {};                // sampled notes and chords alongside the drum grid
   u16 dur[kRows][kMaxSteps];         // 9.24: Gated / Looping pads: an event's length in 1/16 steps, 0 = one step
   bool locked = false;               // 9.24: Lock pattern (nothing in it can be changed)
   u32 lockLo = 0, lockHi = 0;        // 9.24: locked tracks
@@ -79,7 +62,9 @@ struct Pattern {
   }
   bool trackLocked(int r) const { return locked || (r < 32 ? (lockLo >> r) & 1 : (lockHi >> (r - 32)) & 1); }
   void clear();
+  void clearDrumSteps();
   void clearRow(int r);
+  void removeMutedTracks();  // Bake track mutes into a copied pattern.
   void copyRowFrom(const Pattern& o, int r);   // 9.31: a locked track kept through a load
   int get(int lane, int r, int s) const;
   void set(int lane, int r, int s, int v);
@@ -88,9 +73,11 @@ struct Pattern {
   bool empty() const;
   bool rowEmpty(int row) const;
   bool laneDefault(int lane, int r) const;
-  // 9.29: Pad FX graphs
-  signed char* pfxRow(int lane, int r, bool make);
-  const signed char* pfxRow(int lane, int r) const;
+  // Sparse graphs for Pad FX and synth per-step offsets.
+  signed char* sparseRow(int lane, int r, bool make);
+  const signed char* sparseRow(int lane, int r) const;
+  void clearSparseRow(int r);
+  void synthValues(int r, int s, signed char (&out)[PS_COUNT], u32 rng) const;
   void clearPfx(int r, int slot);   // a pad effect removed or replaced: its graphs go (slot -1: all)
   void remixClaim(int pad, int s);   // 9.98: Remix - a new hit at step s takes the step from the other tracks
   void pfxValues(int r, int s, float out[6][kPfxParams], u32 rng) const;   // -1..1 (with Variance)
@@ -100,6 +87,11 @@ struct Pattern {
 };
 
 struct HitMods {
+  bool melodic = false, melodyChord = false;
+  float repeatRamp = 0;
+  int pitchedNote = -1;
+  float melodyPitchOffset = 0;
+  const MelodyEvent* melodyEdits = nullptr;
   float pitch = 0;     // semitones (octave + coarse + fine)
   float pan = 0;       // -1..1 added
   float decay = 1;     // (old) scale of decay / release
@@ -117,9 +109,11 @@ struct HitMods {
   u32 pfxRng = 0;
   bool seq = false;                          // a sequencer hit (sets the pad's send / effect offsets)
   bool fromStep = false;                     // 10.61: played by a pattern's step (not a note from the host)
+  float synthPitch() const { return melodic && pitchedNote >= 0 ? pitchedNote - 60.f + melodyPitchOffset : pitch; }
 };
 
 void FillHitMods(const Pattern& P, int pad, int s, u32& rng, HitMods& m);   // a step's graphs -> its hit (10.38)
+void FillMelodyEdits(const MelodyEvent& note, HitMods& mods);
 
 struct SeqHit {
   int offset;      // sample within the block
@@ -128,7 +122,25 @@ struct SeqHit {
   HitMods mods;
   short step = -1;          // 9.21: the pattern step it comes from (graph CCs for the MIDI out)
   signed char pat = -1;     // and its pattern
+  int melodicPitch = -1;        // absolute MIDI pitch, or -1 for a drum hit
+  bool melodicCut = false;
+  u8 melodicMono = 0;
+  u16 glideMs = 0;
+  double melodicEnd = 0;
   bool rep = false;         // 9.27: a Pad Repeat hit (recorded like a played one)
+};
+
+enum { ARP_ENV_FOLLOW, ARP_ENV_SHORT, ARP_ENV_LEGATO, ARP_ENV_COUNT };
+struct ArpShape {
+  u8 envelope = ARP_ENV_FOLLOW, swing = 0, length = 16, reset = 1;
+  u8 velocityVariation = 0, accentAmount = 20;
+  // Low two bits encode 1–4 ratchets; bit 2 marks an accent.
+  u8 steps[32] = {};
+};
+struct KeyboardArp {
+  MelodyArp settings = {ARP_UP};
+  bool enabled = false;
+  ArpShape shape;
 };
 
 struct Sequencer {
@@ -138,6 +150,9 @@ struct Sequencer {
   static const int kPatterns = 24;
   static const int kPatternNoteLow = 12;   // classic: MIDI notes 12..35 (C-1..B0) pick patterns 1..24
   Pattern pats[kPatterns];
+  int editorView = 0;      // 0 step, 1 melody, 2 chord
+  int keyboardPitch = 0;   // root + 1 when enabled, its negative when disabled, 0 before import
+  KeyboardArp keyboardArp;
   int current = 0;           // pattern being edited and played (GUI and pattern notes change it)
   bool internalPlay = false; // play button (used while the host is stopped)
   bool power = true;         // the engine's "Pattern Power" (off: the sequencer plays nothing)
@@ -161,6 +176,7 @@ struct Sequencer {
   // published for the GUI
   int playStep = -1;         // step under the playhead, -1 when stopped
   int playPattern = -1;
+  int playMelodyTick = 0;      // sub-step playhead at the melodic editor resolution
   double playAbs = -1;       // 9.24: steps since the pattern's origin (polymeter tracks find their own step from it)
   double tempo = 120;
   bool hostRunning = false;
@@ -172,7 +188,11 @@ struct Sequencer {
   bool exStart = false;
 
   // Hits of the current pattern whose time falls in [beat0, beat0 + n / spb) (spb = samples per beat).
-  int collect(double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut);
+  int collect(double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut, int previewPad = -1, const u8* preview = nullptr, const Pattern* linked = nullptr);
+  int collectMelody(const Melody& lane, double beat0, int n, double spb, int offsetBase, SeqHit* out, int maxOut,
+                    int view = 0, bool legacyArp = true, bool resume = false, const Pattern* linked = nullptr) const;
+  void melodyTiming(const Pattern& pattern, const MelodyEvent& note, int tick, int length,
+                    double& on, double& off, int previewTicks = 0) const;
   void updatePlayhead(double beat);
   double stepBeats() const;  // with the tempo modifier
   double patternBeats(int pat) const;   // length of a pattern in beats
