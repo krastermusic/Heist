@@ -1,3 +1,9 @@
+Unreleased (macOS)
+- Add Paste Replace to the pattern clipboard toolbar while keeping Paste as merge.
+- Add an I-beam range-selection mode that selects every event across the dragged time range, including rows outside the visible scroll area.
+- Move an existing selection by dragging any selected note in Select mode.
+- Keep the rubber-band and I-beam mode controls beside Pattern, with selection commands in the Step toolbar.
+
 11.28.135
 - Add Noise Machine with Lo-Fi tape hiss, vinyl crackle and hum textures.
 - Add additive noise and noise-driven amplitude modulation modes, including AM-only output.
