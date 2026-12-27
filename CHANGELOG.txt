@@ -2,6 +2,7 @@ Unreleased (macOS)
 - Add Paste Replace to the pattern clipboard toolbar while keeping Paste as merge.
 - Add an I-beam range-selection mode that selects every event across the dragged time range, including rows outside the visible scroll area.
 - Keep range-mode gestures separate from track-length editing; clicks in that mode select only and never add notes.
+- Return to note-entry mode when switching between Step, Melody and Chord.
 - Move an existing selection by dragging any selected note in Select mode.
 - Keep the rubber-band and I-beam mode controls beside Pattern, with selection commands in the Step toolbar.
 

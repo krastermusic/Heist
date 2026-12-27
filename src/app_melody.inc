@@ -360,6 +360,7 @@ void App::drawMelody() {
       const int tw = i == 1 ? 60 : 48;
       if (btn(HashId("melody.view", i), Rect(tx, PATTERN_CONTROLS_Y, tw, 18), views[i], i == 0, true, nullptr, FONT_CAP)) {
         sq.editorView = melodyView = i;
+        patternSelectMode = patternRangeMode = false;
         melodyDrag = melodySelectionCount = 0;
         melodyFocus = i != 0;
         firstFrame = true;
@@ -454,6 +455,7 @@ void App::drawMelody() {
     if (melodyUtility && (i == 0 || (melodyUtility == 2 && i != 2) ||
                           (melodyUtility == 3 && i != phraseFrom))) { melodyUtility = 0; genOpen = false; }
     sq.editorView = melodyView = i;
+    patternSelectMode = patternRangeMode = false;
     // Chord mode starts in its explicit single-key input mode. Keep the
     // setting once the user has changed it, rather than silently forcing it
     // back on every frame.
