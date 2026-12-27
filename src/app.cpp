@@ -9754,32 +9754,18 @@ void App::drawPatternEditButtons(int x, int y) {
   }
 }
 
-void App::drawPatternSelectButton(Rect r) {
-  if (btn(HashId("pattern.selectMode"), r, "Select", patternSelectMode, true,
-          "Selection mode: click notes or drag a box to add them to the selection", FONT_CAP)) {
-    patternSelectMode = !patternSelectMode;
-    if (patternSelectMode) patternRangeMode = false;
+void App::drawPatternSelectionTools(Rect marquee, Rect range) {
+  const bool marqueeOn = patternTool == PatternTool::Marquee;
+  if (iconBtn(HashId("pattern.selectMode"), marquee, marqueeOn ? ICON_CROSSHAIR : ICON_MARQUEE,
+              marqueeOn, true, marqueeOn ? "Return to note entry" : "Rubber-band selection: click notes or drag a box")) {
+    patternTool = marqueeOn ? PatternTool::Notes : PatternTool::Marquee;
+    in.pressed[0] = false;
   }
-  Rect menu(r.r() + 2, r.y, 13, r.h);
-  bool hot = ui.mouseIn(menu);
-  cv.tri(menu.x + 3.f, menu.y + 6.f, menu.x + 10.f, menu.y + 6.f, menu.x + 6.5f, menu.y + 10.f, hot ? Col.accent : Col.text);
-  static const u32 id = HashId("pattern.selectMenu");
-  static const char* const items[] = {"Select all", "Deselect all", "Invert selection"};
-  if (hot && in.pressed[0]) { ui.openMenu(id, menu.x, menu.b(), items, 3); in.pressed[0] = false; }
-  int pick = ui.menuResult(id);
-  if (pick >= 0) {
-    if (p->S().editorView) {
-      auto& lane = p->S().pats[Clamp(p->S().current, 0, Sequencer::kPatterns - 1)].melody;
-      if (pick != 2) melodySelectionCount = 0;
-      for (int i = 0; i < lane.count; ++i) {
-        bool match = p->S().editorView == 2 ? lane.events[i].tones != 0 : lane.events[i].tones == 0;
-        if (!match) continue;
-        if (pick == 0) { if (!melodySelectedId(lane.events[i].id)) melodyToggleSelection(lane.events[i].id); }
-        else if (pick == 1) melodySelectionCount = 0;
-        else if (melodySelectedId(lane.events[i].id)) melodyToggleSelection(lane.events[i].id);
-        else melodyToggleSelection(lane.events[i].id);
-      }
-    } else patternEditAction(pick == 0 ? SelectSteps : pick == 1 ? DeselectSteps : InvertSteps);
+  const bool rangeOn = patternTool == PatternTool::Range;
+  if (iconBtn(HashId("pattern.rangeMode"), range, ICON_IBEAM, rangeOn, true,
+              rangeOn ? "Return to note entry" : "Range selection: drag across time to select notes in every row")) {
+    patternTool = rangeOn ? PatternTool::Notes : PatternTool::Range;
+    in.pressed[0] = false;
   }
 }
 
@@ -13009,7 +12995,7 @@ void App::drawLane(Rect lane, int pad, int type, int L, bool nowCol, int playSte
     // 9.99 (as designed, checked live): the menu opens only with the preference on (right-click; ALT + right-click
     //   then resets the step); with it off, right-click resets the step and ALT + right-click does nothing
     if (settings.rightClickMenu && !in.alt) graphMenu(pad, type, hover, in.mx, in.my);   // 9.24: the graph context menu
-    else if (canEdit && (settings.rightClickMenu || !in.alt)) {
+    else if (patternTool != PatternTool::Range && canEdit && (settings.rightClickMenu || !in.alt)) {
       P.set(type, pad, hover, li.def);
       if (type == LANE_VEL && P.vel[pad][hover]) lastVel = P.vel[pad][hover];   // (11.25: a reset sets it too)
       // 10.4 (as designed, side by side): held and dragged, the right button resets every step it passes (it reset
@@ -13033,7 +13019,7 @@ void App::drawLane(Rect lane, int pad, int type, int L, bool nowCol, int playSte
       tipNow = true;
     }
   }
-  if (stepDraw == 0 && drag == DRAG_NONE && ui.mouseIn(live) && in.pressed[0]) {
+  if (patternTool != PatternTool::Range && stepDraw == 0 && drag == DRAG_NONE && ui.mouseIn(live) && in.pressed[0]) {
     if (!canEdit) p->setStatus(P.locked ? "The pattern is locked" : Str::fmt("Track %d is locked", pad + 1).c());
     else {
       stepDraw = 3;
@@ -13600,18 +13586,9 @@ void App::drawGrid() {
 
   // frame: ruler, the column right of the grid
   cv.fill(Rect(RX, HEAD_Y, RR - RX, GRID_Y - HEAD_Y), Col.gRulerBg);
-  Rect selectTool(RX + 5, HEAD_Y + 1, 17, 15);
-  if (iconBtn(HashId("pattern.selectMode"), selectTool, patternSelectMode ? ICON_CROSSHAIR : ICON_MARQUEE,
-              patternSelectMode, true, "Rubber-band selection: click notes or drag a box")) {
-    patternSelectMode = !patternSelectMode;
-    if (patternSelectMode) patternRangeMode = false;
-  }
-  Rect rangeTool(RX + 25, HEAD_Y + 1, 17, 15);
-  if (iconBtn(HashId("pattern.rangeMode"), rangeTool, ICON_IBEAM, patternRangeMode, true,
-              "Range selection: drag anywhere across the timeline grid to select all notes in those columns")) {
-    patternRangeMode = !patternRangeMode;
-    if (patternRangeMode) patternSelectMode = false;
-  }
+  drawPatternSelectionTools(Rect(RX + 5, HEAD_Y + 1, 17, 15), Rect(RX + 25, HEAD_Y + 1, 17, 15));
+  const bool marqueeMode = patternTool == PatternTool::Marquee;
+  const bool rangeMode = patternTool == PatternTool::Range;
   cv.text(FONT_CAP, SX - 8 - cv.textWidth(FONT_CAP, "Pattern"), HEAD_Y + 3, "Pattern", Col.gRulerText);
   cv.fill(Rect(SX + SW - 1, HEAD_Y, RR - (SX + SW - 1), NAV_Y - HEAD_Y), Col.navBg);
   cv.pushClip(Rect(SX - 1, HEAD_Y, SW + 1, GRID_Y - HEAD_Y));
@@ -13620,15 +13597,26 @@ void App::drawGrid() {
     cv.fill(Rect(x0 - 1, HEAD_Y + 2, 1, GRID_Y - HEAD_Y - 2), Col.rulerLine);
     cv.text(FONT_TAB, (float)x0 + 1, HEAD_Y + 2, Str::fmt("%d", s2 + 1).c(), nowCol && sq.playStep / 4 == s2 / 4 ? Col.accent : Col.gRulerText);
   }
-  if (!ui.menu.open && !ui.active && ui.mouseIn(Rect(SX, HEAD_Y, Max(0, gridR - SX), gb - HEAD_Y)) && in.pressed[0]) {
-    if (patternRangeMode) {
-      pressX = in.mx; pressY = in.my; memcpy(moveSel, stepSel, sizeof(moveSel)); stepDraw = 11;
-    } else if (in.my < GRID_Y) setPatternPasteTick((int)lround(stepAtX(in.mx, L) * StepBeats(P.res) * kMelodyPPQ));
-    in.pressed[0] = false;
+  const Rect timeline(SX, HEAD_Y, Max(0, gridR - SX), (rangeMode ? gb : GRID_Y) - HEAD_Y);
+  if (!ui.menu.open && !ui.active && stepDraw == 0 && drag == DRAG_NONE && ui.mouseIn(timeline)) {
+    if (rangeMode) {
+      cursor = CURSOR_IBEAM;
+      hint = "Drag across time to select notes in all tracks";
+    } else hint = "Click to set paste position";
+    if (in.pressed[0]) {
+      if (rangeMode) {
+        pressX = in.mx;
+        pressY = in.my;
+        memcpy(moveSel, stepSel, sizeof(moveSel));
+        stepDraw = STEP_RANGE_SELECT;
+      } else {
+        setPatternPasteTick((int)lround(stepAtX(in.mx, L) * StepBeats(P.res) * kMelodyPPQ));
+      }
+      in.pressed[0] = false;
+    }
   }
   const int pasteX = colXf(patternPasteTick() / (StepBeats(P.res) * kMelodyPPQ), L);
   drawPasteLocator(pasteX, HEAD_Y, GRID_Y - HEAD_Y);
-  if (ui.mouseIn(Rect(SX, HEAD_Y, Max(0, gridR - SX), GRID_Y - HEAD_Y))) hint = "Click to set paste position";
   cv.popClip();
 
   {   // 9.74: the graph type picked from a lane's "+" is added as another lane of that track
@@ -13914,7 +13902,7 @@ void App::drawGrid() {
     // 9.77: the track's end can be dragged by its arrow (as well as by the end of its last step)
     const int tlx = colX(Min(tl, L), L);
     const bool tlArrow = !single && Col.hstyle;
-    bool tlh = visible && stepDraw == 0 && drag == DRAG_NONE && in.my >= Max(y, GRID_Y) && in.my < Min(y + RH, gb) &&
+    bool tlh = patternTool == PatternTool::Notes && visible && stepDraw == 0 && !ui.active && drag == DRAG_NONE && in.my >= Max(y, GRID_Y) && in.my < Min(y + RH, gb) &&
                in.mx >= tlx - 2 && in.mx <= tlx + (tlArrow ? 8 : 3) && tlx >= SX && tlx <= SX + SW && !ui.menu.open;
     if (tlh && OnEvent(P, pad, Max(0, Min(tl, L) - 1), L) >= 0 && P.dur[pad][OnEvent(P, pad, Max(0, Min(tl, L) - 1), L)]) tlh = false;
     // Single view: the little arrows at the right edge pick whose graph is shown
@@ -13924,7 +13912,7 @@ void App::drawGrid() {
       static const int mw[8] = {2, 3, 4, 5, 5, 4, 3, 2};   // the classic little arrow, pixel for pixel
       // 9.80 (as designed): the same small arrow with Single off; dark (the page's frame colour), lit under the mouse and
       //   while dragged; 7 px right of the column's end, 2 px under the row's top
-      bool lit = mkh || (!single && (tlh || (stepDraw == 9 && longRow == pad)));
+      bool lit = mkh || (!single && (tlh || (stepDraw == STEP_TRACK_LENGTH && longRow == pad)));
       float lv = ui.glide(HashId("tl.arrow", pad), lit ? 1.f : 0.f, Anim::Hover);
       const u32 dk = Col.decor == DECOR_BRICKS ? Col.inkLight : StyleFixed(0xFF1A1A1A, 0xFF282E2D);   // (10.25, Bricks: light on the mid baseplate)
       u32 mc = lv >= 1.f ? Col.accent : lv <= 0.f ? dk : MixColor(dk, Col.accent, lv);
@@ -14021,7 +14009,7 @@ void App::drawGrid() {
         hint.has = true;
         if (in.pressed[0] && !in.shift && !in.alt) {
           if (P.trackLocked(pad)) p->setStatus(Str::fmt("Track %d is locked", pad + 1).c());
-          else { stepDraw = 9; longRow = pad; tlStart = tl; tlPress = stepAtXf(in.mx, L); }   // (9.77: the drag moves the end by the steps the mouse moves)
+          else { stepDraw = STEP_TRACK_LENGTH; longRow = pad; tlStart = tl; tlPress = stepAtXf(in.mx, L); }
           in.pressed[0] = false;
         }
       }
@@ -14032,7 +14020,7 @@ void App::drawGrid() {
     // already refer to the following (possibly empty) step.
     int resizeEvent = -1;
     if (PadIsLong(e, pad) && stepDraw == 0 && drag == DRAG_NONE &&
-        !patternSelectMode && !in.shift && !ui.active &&
+        patternTool == PatternTool::Notes && !in.shift && !ui.active &&
         cells.h > 0 && !P.trackLocked(pad) && !ui.menu.open &&
         ui.mouseIn(Rect(SX, cells.y, SW, cells.h))) {
       int nearest = 6;
@@ -14047,7 +14035,7 @@ void App::drawGrid() {
     // a pencil with a plus; not over the graph lanes
     if (!tlh && stepDraw == 0 && ui.active == 0 && cells.h > 0 && drag == DRAG_NONE && !ui.menu.open &&
         ui.mouseIn(Rect(SX - 1, cells.y, SW + 1, cells.h))) {
-      cursor = patternSelectMode ? CURSOR_CROSS : CURSOR_GRIDPEN;
+      cursor = rangeMode ? CURSOR_IBEAM : marqueeMode ? CURSOR_CROSS : CURSOR_GRIDPEN;
       hoverPad = pad;
       hoverStep = mouseStep;
     }
@@ -14082,8 +14070,8 @@ void App::drawGrid() {
         int on = OnEvent(P, pad, mouseStep, L);
         if (on >= 0 && !stepSel[pad][on]) { clearSel(); stepSel[pad][on] = 1; }
       }
-      else if (in.pressed[0] && patternSelectMode) {
-        if (hit && stepSel[pad][mouseStep]) {
+      else if (in.pressed[0] && marqueeMode) {
+        if (hit && stepSel[pad][mouseStep] && !in.shift && !in.ctrl && !P.trackLocked(pad)) {
           // In select mode, dragging an already selected event moves the selection.
           stepDraw = 6; selAxis = 0; selAcc = 0; sdLastY = in.my;
           moveSnap = P; memcpy(moveSel, stepSel, sizeof(moveSel));
@@ -14106,6 +14094,8 @@ void App::drawGrid() {
         if (hit && !in.ctrl) moveSel[pad][mouseStep] = 1;
         boxAdd = in.ctrl;
         stepDraw = 4;
+      } else if (patternTool != PatternTool::Notes) {
+        // Selection tools leave direct note entry and erasing to the pencil.
       } else if (P.trackLocked(pad)) {
         p->setStatus(P.locked ? "The pattern is locked" : Str::fmt("Track %d is locked", pad + 1).c());
       } else if (in.pressed[delBtn]) {   // delete: the selection when the step is in it, else the step (and on along the row)
@@ -14295,8 +14285,8 @@ void App::drawGrid() {
   }
   // strokes
   // 9.88 (as designed): the pencil stays while steps are drawn, erased or dragged (3 is a graph lane being drawn: not)
-  if (stepDraw >= 1 && stepDraw <= 7 && stepDraw != 3) cursor = patternSelectMode && stepDraw == 4 ? CURSOR_CROSS : CURSOR_GRIDPEN;
-  if (stepDraw == 11) cursor = CURSOR_CROSS;
+  if (stepDraw >= 1 && stepDraw <= 7 && stepDraw != 3) cursor = marqueeMode && stepDraw == 4 ? CURSOR_CROSS : CURSOR_GRIDPEN;
+  if (stepDraw == STEP_RANGE_SELECT) cursor = CURSOR_IBEAM;
   if (stepDraw == 1) {   // a stroke: sideways adds events on the row (never removes), up / down moves their Drag Edits graph
     if (!in.down[addButton]) stepDraw = 0;
     else {
@@ -14378,12 +14368,8 @@ void App::drawGrid() {
       drawLast = mouseStep;
     }
   } else if (stepDraw == 4) {   // box selection (from an empty step or from an event, which is in it); CTRL adds
-    if (!in.down[0]) {
-      if (patternBoxClearOnClick && abs(in.mx - pressX) + abs(in.my - pressY) <= 3) clearSel();
-      patternBoxClearOnClick = false;
-      stepDraw = 0;
-    }
-    else if (abs(in.mx - pressX) + abs(in.my - pressY) > 3) {
+    const bool dragged = abs(in.mx - pressX) + abs(in.my - pressY) > 3;
+    if (dragged) {
       memcpy(stepSel, moveSel, sizeof(stepSel));
       Rect box(Min(pressX, in.mx), Min(pressY, in.my), abs(in.mx - pressX) + 1, abs(in.my - pressY) + 1);
       for (int r = 0; r < gridRows(); r++) {
@@ -14396,24 +14382,35 @@ void App::drawGrid() {
           if (P.vel[pad][s2]) stepSel[pad][s2] = 1;
         }
       }
-      if (Col.decor == DECOR_HEAT) { cv.fill(box, 0x18F2EFEB); cv.frame(box, 0xFFF2EFEB); } else   // (Heat: a bone-white box - red was lost among the events)
-      cv.frame(box, Col.accent);
+      if (in.down[0]) {
+        if (Col.decor == DECOR_HEAT) { cv.fill(box, 0x18F2EFEB); cv.frame(box, 0xFFF2EFEB); }
+        else cv.frame(box, Col.accent);
+      }
     }
-  } else if (stepDraw == 11) {   // vertical timeline range selection across all tracks
     if (!in.down[0]) {
-      if (abs(in.mx - pressX) <= 2) setPatternPasteTick((int)lround(stepAtX(pressX, L) * StepBeats(P.res) * kMelodyPPQ));
+      if (patternBoxClearOnClick && !dragged) clearSel();
+      patternBoxClearOnClick = false;
       stepDraw = 0;
-    } else if (abs(in.mx - pressX) + abs(in.my - pressY) > 2) {
+    }
+  } else if (stepDraw == STEP_RANGE_SELECT) {
+    const bool dragged = abs(in.mx - pressX) > 2;
+    if (!in.down[0] && !dragged && pressY < GRID_Y) {
+      setPatternPasteTick((int)lround(stepAtX(pressX, L) * StepBeats(P.res) * kMelodyPPQ));
+    } else if (dragged || !in.down[0]) {
       memcpy(stepSel, moveSel, sizeof(stepSel));
-      int a = Clamp(stepAtX(Min(pressX, in.mx), L), 0, L - 1);
-      int b = Clamp(stepAtX(Max(pressX, in.mx), L), 0, L - 1);
+      const int endX = dragged ? in.mx : pressX;
+      const int a = stepAtX(Min(pressX, endX), L);
+      const int b = stepAtX(Max(pressX, endX), L);
       for (int targetPad = 0; targetPad < Pattern::kRows; ++targetPad)
         for (int ss = a; ss <= b; ++ss)
           if (P.vel[targetPad][ss]) stepSel[targetPad][ss] = 1;
-      const Rect rangeBand(colX(a, L), HEAD_Y, Max(1, colX(b + 1, L) - colX(a, L)), gb - HEAD_Y);
-      cv.fill(Rect(rangeBand.x, GRID_Y, rangeBand.w, gb - GRID_Y), WithA(Col.accent, 0x20));
-      cv.frame(rangeBand, Col.accent);
+      if (in.down[0]) {
+        const Rect rangeBand = Rect(colX(a, L), HEAD_Y, colX(b + 1, L) - colX(a, L), gb - HEAD_Y).intersect(timeline);
+        cv.fill(rangeBand, WithA(Col.accent, 0x20));
+        cv.frame(rangeBand, Col.accent);
+      }
     }
+    if (!in.down[0]) stepDraw = 0;
   } else if (stepDraw == 5) {   // a hit dragged up / down: the Drag Edits graph
     if (!in.down[0]) stepDraw = 0;
     else {
@@ -14476,7 +14473,7 @@ void App::drawGrid() {
       mouseTip();   // (9.77: by the mouse - it was under whatever was hit-tested last)
     }
   }
-  if (stepDraw == 9) {   // a track's length
+  if (stepDraw == STEP_TRACK_LENGTH) {
     if (!in.down[0]) stepDraw = 0;
     else {
       int n = Clamp(tlStart + (int)lround(stepAtXf(in.mx, L) - tlPress), 1, Pattern::kMaxSteps);
@@ -20504,6 +20501,7 @@ void App::drawFxView(const Strip& st, const Rect* quick) {
       const int pad = source >= Source::Pad ? (source - Source::Pad) % Source::kPads : selectedPad;
       const char* const modes[] = {"Free", "Input", "Main Output", "Engine", "Pad"};
       const int y = SY + 163;
+      bool changed = false;
       cv.textBox(FONT_SMALL, Rect(x + 54, y, 65, 20), "AM Follows", Col.caption);
       const Rect modesBox(x + 124, y, 99, 20);
       const int picked = dropdown(sid + 30, modesBox, modes[mode], modes, 5);
@@ -20511,6 +20509,7 @@ void App::drawFxView(const Strip& st, const Rect* quick) {
       if (picked >= 0 && picked != mode) {
         settings.source = picked == 4 ? Source::pad(engine, Clamp(pad, 0, Source::kPads - 1))
                         : picked == 3 ? Source::engine(engine) : picked;
+        changed = true;
       }
       if (settings.source >= Source::Engine) {
         char names[Source::kPads][16];
@@ -20520,17 +20519,24 @@ void App::drawFxView(const Strip& st, const Rect* quick) {
           items[i] = names[i];
         }
         const int e = dropdown(sid + 31, Rect(x + 230, y, 88, 20), items[engine], items, Source::kEngines);
-        if (e >= 0) settings.source = source >= Source::Pad ? Source::pad(e, pad) : Source::engine(e);
+        if (e >= 0) { settings.source = settings.source >= Source::Pad ? Source::pad(e, pad) : Source::engine(e); changed = true; }
         if (settings.source >= Source::Pad) {
           for (int i = 0; i < Source::kPads; ++i) {
             snprintf(names[i], sizeof(names[i]), "Pad %d", i + 1);
             items[i] = names[i];
           }
           const int pd = dropdown(sid + 32, Rect(x + 325, y, 74, 20), items[pad], items, Source::kPads);
-          if (pd >= 0) settings.source = Source::pad(engine, pd);
+          if (pd >= 0) { settings.source = Source::pad(engine, pd); changed = true; }
         }
       }
-      if (picked >= 0) sl.lofi.publish(settings);
+      if (btn(sid + 33, Rect(x + 410, y, 105, 20), "Pre Mute", settings.preMute != 0)) {
+        settings.preMute = !settings.preMute;
+        changed = true;
+      }
+      if (ui.mouseIn(Rect(x + 410, y, 105, 20))) hint = settings.preMute
+          ? "Noise follows the selected pad or engine before its fader and mute"
+          : "Noise follows the selected pad or engine after its fader and mute";
+      if (changed) sl.lofi.publish(settings);
     } else if (sl.type == FX_LOFI) {
       using Source = FxNoiseSource;
       auto settings = sl.lofi.read();
@@ -20625,6 +20631,13 @@ void App::drawFxView(const Strip& st, const Rect* quick) {
           if (pd >= 0) { settings.source = Source::pad(engine, pd); changed = true; }
         }
       }
+      if (btn(sid + 33, Rect(x + 410, y, 105, 20), "Pre Mute", settings.preMute != 0)) {
+        settings.preMute = !settings.preMute;
+        changed = true;
+      }
+      if (ui.mouseIn(Rect(x + 410, y, 105, 20))) hint = settings.preMute
+          ? "Noise follows the selected pad or engine before its fader and mute"
+          : "Noise follows the selected pad or engine after its fader and mute";
       if (changed) sl.lofi.publish(settings);
     }
     // displays

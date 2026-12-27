@@ -360,7 +360,7 @@ void App::drawMelody() {
       const int tw = i == 1 ? 60 : 48;
       if (btn(HashId("melody.view", i), Rect(tx, PATTERN_CONTROLS_Y, tw, 18), views[i], i == 0, true, nullptr, FONT_CAP)) {
         sq.editorView = melodyView = i;
-        patternSelectMode = patternRangeMode = false;
+        patternTool = PatternTool::Notes;
         melodyDrag = melodySelectionCount = 0;
         melodyFocus = i != 0;
         firstFrame = true;
@@ -455,7 +455,7 @@ void App::drawMelody() {
     if (melodyUtility && (i == 0 || (melodyUtility == 2 && i != 2) ||
                           (melodyUtility == 3 && i != phraseFrom))) { melodyUtility = 0; genOpen = false; }
     sq.editorView = melodyView = i;
-    patternSelectMode = patternRangeMode = false;
+    patternTool = PatternTool::Notes;
     // Chord mode starts in its explicit single-key input mode. Keep the
     // setting once the user has changed it, rather than silently forcing it
     // back on every frame.
@@ -1002,12 +1002,6 @@ void App::drawMelody() {
   if (ui.mouseIn(roll) && in.pressed[0]) patternEditTick = Clamp((int)lround(tick(in.mx)), 0, end - 1);
   auto snapped = [&](double t) { return (int)lround(t / (in.alt ? 1 : snap)) * (in.alt ? 1 : snap); };
   auto pitchAt = [&](int py) { return pitches[Clamp((py - roll.y) / row, 0, rows - 1)]; };
-  if (patternRangeMode && !ui.menu.open && ui.mouseIn(roll) && in.pressed[0]) {
-    melodySelectionCount = 0;
-    melodyDrag = 5; melodyDragX = in.mx; melodyDragY = in.my;
-    melodyDragBase = lane;
-    in.pressed[0] = false;
-  }
   auto audition = [&](const MelodyEvent& e) {
     if (p->songBeat >= 0) return;
     const bool chord = e.tones && !lane.mono;
@@ -1037,17 +1031,20 @@ void App::drawMelody() {
     return r < rows ? Rect(left, roll.y + r * row + 1, Max(4, right - left), row - 2) : Rect(0,0,0,0);
   };
   cv.fill(Rect(keys.x, roll.y - 13, RR - keys.x, 13), Col.gRulerBg);
-  Rect selectTool(RX + 5, roll.y - 13, 17, 13);
-  if (iconBtn(HashId("pattern.selectMode"), selectTool, patternSelectMode ? ICON_CROSSHAIR : ICON_MARQUEE,
-              patternSelectMode, true, "Rubber-band selection: drag to select notes")) {
-    patternSelectMode = !patternSelectMode;
-    if (patternSelectMode) patternRangeMode = false;
-  }
-  Rect rangeTool(RX + 25, roll.y - 13, 17, 13);
-  if (iconBtn(HashId("pattern.rangeMode"), rangeTool, ICON_IBEAM, patternRangeMode, true,
-              "Range selection: drag across time to select notes at every pitch")) {
-    patternRangeMode = !patternRangeMode;
-    if (patternRangeMode) patternSelectMode = false;
+  const Rect pasteRuler(roll.x, roll.y - 13, roll.w, 13);
+  drawPatternSelectionTools(Rect(RX + 5, pasteRuler.y, 17, 13), Rect(RX + 25, pasteRuler.y, 17, 13));
+  const bool marqueeMode = patternTool == PatternTool::Marquee;
+  const bool rangeMode = patternTool == PatternTool::Range;
+  if (rangeMode && !ui.menu.open && !ui.active && (ui.mouseIn(roll) || ui.mouseIn(pasteRuler))) {
+    cursor = CURSOR_IBEAM;
+    hint = "Drag across time to select notes at every pitch";
+    if (!melodyDrag && in.pressed[0]) {
+      melodyDrag = 5;
+      melodyDragX = in.mx;
+      melodyDragY = in.my;
+      melodyFocus = true;
+      in.pressed[0] = false;
+    }
   }
   cv.fill(roll, Col.laneEmpty);
   cv.pushClip(Rect(keys.x, roll.y, roll.r() - keys.x, roll.h));
@@ -1184,8 +1181,7 @@ void App::drawMelody() {
   for (int t = melodyPage / kMelodyPPQ * kMelodyPPQ; t < melodyPage + window; t += kMelodyPPQ)
     cv.textBox(FONT_CAP, Rect(xp(t) + 3, roll.y - 13, 36, 13),
                Str::fmt("%d.%d", t / barTicks + 1, (t % barTicks) / kMelodyPPQ + 1).c(), Col.gRulerText);
-  const Rect pasteRuler(roll.x, roll.y - 13, roll.w, 13);
-  if (!ui.menu.open && !ui.active && ui.mouseIn(pasteRuler)) {
+  if (!rangeMode && !ui.menu.open && !ui.active && ui.mouseIn(pasteRuler)) {
     hint = "Click to set paste position";
     if (in.pressed[0]) {
       setPatternPasteTick(snapped(tick(in.mx)));
@@ -1196,13 +1192,14 @@ void App::drawMelody() {
   drawPasteLocator(xp(patternPasteTick()), pasteRuler.y, pasteRuler.h);
   cv.popClip();
 
-  if (patternSelectMode && (ui.mouseIn(roll) || melodyDrag == 3) && !ui.menu.open) cursor = CURSOR_CROSS;
-  if (ui.mouseIn(roll) && in.my < NAV_Y && !melodyDrag && !ui.menu.open && !ui.active) {
+  if (melodyDrag == 5) cursor = CURSOR_IBEAM;
+  if (marqueeMode && (ui.mouseIn(roll) || melodyDrag == 3) && !ui.menu.open) cursor = CURSOR_CROSS;
+  if (!rangeMode && ui.mouseIn(roll) && in.my < NAV_Y && !melodyDrag && !ui.menu.open && !ui.active) {
     if (hovered >= 0) {
       const auto& e = lane.events[hovered];
       const Rect hit = rectangle(e);
       const bool edge = in.mx >= hit.r() - Min(7, hit.w / 3);
-      if (!e.locked && !patternSelectMode) cursor = edge ? CURSOR_WE : melodyDragEdit ? CURSOR_MODVAL : CURSOR_ARROW;
+      if (!e.locked && !marqueeMode) cursor = edge ? CURSOR_WE : melodyDragEdit ? CURSOR_MODVAL : CURSOR_ARROW;
       if (melodyDragEdit && !edge) {
         char value[64];
         FormatLane(editLane, e.editValue(editLane), value);
@@ -1215,14 +1212,23 @@ void App::drawMelody() {
         hint = Str::fmt("%s%d  Velocity %d  Gate %d%%  Probability %d%%", kNoteNames[e.pitch % 12],
                         e.pitch / 12 + gOctBase, e.velocity, e.gate, e.probability);
       }
-      if (in.pressed[1] && canEdit && !e.locked) lane.erase(hovered);
+      if (in.pressed[1] && !marqueeMode && canEdit && !e.locked) lane.erase(hovered);
       else if (in.pressed[0]) {
-        if (patternSelectMode) melodyToggleSelection(e.id);
+        const bool moveSelection = marqueeMode && edited(e) && !in.shift && !in.ctrl && !e.locked && canEdit;
+        if (marqueeMode && !moveSelection) {
+          melodyToggleSelection(e.id);
+          if (edited(e)) {
+            patternBoxClearOnClick = false;
+            melodyDrag = 3;
+            melodyDragX = in.mx;
+            melodyDragY = in.my;
+          }
+        }
         else if (in.shift || in.ctrl) melodyToggleSelection(e.id);
         else if (!edited(e)) { melodySelectionCount = 0; melodyToggleSelection(e.id); }
-        if (!patternSelectMode && !in.shift && !in.ctrl && !e.locked && canEdit) {
+        if (moveSelection || (!marqueeMode && !in.shift && !in.ctrl && !e.locked && canEdit)) {
           if (!edge) audition(e);
-          melodyDrag = edge ? 2 : melodyDragEdit ? 4 : 1;
+          melodyDrag = moveSelection ? 1 : edge ? 2 : melodyDragEdit ? 4 : 1;
           melodyEditLane = editLane;
           melodyEditDelta = 0;
           melodyDragBase = lane;
@@ -1232,12 +1238,12 @@ void App::drawMelody() {
         }
       }
     } else {
-      cursor = patternSelectMode ? CURSOR_CROSS : CURSOR_GRIDPEN;
-      hint = patternSelectMode ? "Drag to add notes to the selection" : "Click to place. Shift-drag to select. Option bypasses snap.";
+      cursor = marqueeMode ? CURSOR_CROSS : CURSOR_GRIDPEN;
+      hint = marqueeMode ? "Drag to add notes to the selection" : "Click to place. Shift-drag to select. Option bypasses snap.";
       if (in.pressed[0]) {
-        if (patternSelectMode || in.shift || in.ctrl) {
-          patternBoxClearOnClick = patternSelectMode && !in.shift && !in.ctrl;
-          if (!patternSelectMode && !in.ctrl) melodySelectionCount = 0;
+        if (marqueeMode || in.shift || in.ctrl) {
+          patternBoxClearOnClick = marqueeMode && !in.shift && !in.ctrl;
+          if (!marqueeMode && !in.ctrl) melodySelectionCount = 0;
           melodyDrag = 3;
           melodyDragX = in.mx;
           melodyDragY = in.my;
@@ -1313,12 +1319,18 @@ void App::drawMelody() {
   }
   if (melodyDrag && !in.down[0]) {
     if (melodyDrag == 5) {
-      const double a = Min(tick(melodyDragX), tick(in.mx)), b = Max(tick(melodyDragX), tick(in.mx));
-      for (int i = 0; i < lane.count; ++i) {
-        const MelodyEvent& e = lane.events[i];
-        if (matching(e) && e.start < end && e.start + e.length > a && e.start <= b) melodyToggleSelection(e.id);
+      const bool dragged = abs(in.mx - melodyDragX) > 2;
+      if (!dragged && melodyDragY < roll.y) {
+        setPatternPasteTick(snapped(tick(melodyDragX)));
+      } else {
+        melodySelectionCount = 0;
+        const double start = tick(melodyDragX), finish = dragged ? tick(in.mx) : start;
+        const double a = Min(start, finish), b = Max(start, finish);
+        for (int i = 0; i < lane.count; ++i) {
+          const MelodyEvent& e = lane.events[i];
+          if (matching(e) && e.start < end && e.start + e.length > a && e.start <= b) melodyToggleSelection(e.id);
+        }
       }
-      if (fabs(in.mx - melodyDragX) <= 2) setPatternPasteTick(snapped(tick(melodyDragX)));
     } else if (melodyDrag == 3) {
       if (patternBoxClearOnClick && abs(in.mx - melodyDragX) + abs(in.my - melodyDragY) <= 3)
         melodySelectionCount = 0;

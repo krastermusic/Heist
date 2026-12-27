@@ -1415,9 +1415,23 @@ int main(int argc, char** argv) {
       a.in.down[0] = false; a.in.released[0] = true;
       move(x, y);
     };
+    auto selectionDrag = [&](int x, int y, int endX, int endY) {
+      a.in.down[0] = a.in.pressed[0] = true;
+      move(x, y);
+      move(endX, endY);
+      a.in.down[0] = false; a.in.released[0] = true;
+      move(endX, endY);
+    };
+    assert(a.patternTool == App::PatternTool::Notes);
+    move(610, 416);
+    const int emptyStep = a.hoverStep;
+    assert(a.hoverPad == 0 && emptyStep > 1 && !pat.vel[0][emptyStep]);
+    selectionClick(610, 416);
+    assert(pat.vel[0][emptyStep] && a.patternPasteTick() == 0);
+    pat.vel[0][emptyStep] = 0;
     a.clearSel();
     selectionClick(326, 162);
-    assert(a.patternSelectMode);
+    assert(a.patternTool == App::PatternTool::Marquee);
     selectionClick(495, 416);
     selectionClick(550, 400);
     assert(a.selCount() == 2);
@@ -1425,8 +1439,23 @@ int main(int argc, char** argv) {
     selectionClick(495, 416);
     a.in.shift = false;
     assert(a.selCount() == 1);
+    a.clearSel();
+    selectionDrag(610, 416, 495, 400);
+    assert(a.selCount() == 2 && !pat.vel[0][emptyStep] && !a.stepSel[40][1]);
+    a.clearSel();
+    selectionClick(346, 162);
+    assert(a.patternTool == App::PatternTool::Range);
+    selectionDrag(610, 416, 550, 416);
+    assert(a.selCount() == 2 && a.stepSel[1][1] && a.stepSel[40][1]);
+    assert(!pat.vel[0][emptyStep] && !pat.trackLen[0]);
     selectionClick(326, 162);
-    assert(!a.patternSelectMode);
+    assert(a.patternTool == App::PatternTool::Marquee);
+    selectionClick(326, 162);
+    assert(a.patternTool == App::PatternTool::Notes);
+    selectionClick(610, 416);
+    assert(pat.vel[0][emptyStep]);
+    pat.vel[0][emptyStep] = 0;
+    fprintf(stderr, "Step note entry, marquee, and range selection across hidden rows passed\n");
     a.clearSel();
     move(550, 330);
     assert(key(@"a") && a.selCount() == 3);
@@ -2753,7 +2782,7 @@ int main(int argc, char** argv) {
       seq.editorView = a.melodyView = oldView;
       p->publishMelodies();
     }
-    click(editorLeft + 378, editorTop + 12);
+    click(editorLeft + 85, editorTop + 12);  // Mix tab beside the Sound label.
     assert(a.soundTab == App::SOUND_MIX);
     click(a.W - 25, editorTop + 178);
     assert(synthPad.percussion.get(PS_PAD_ENV) == 1);

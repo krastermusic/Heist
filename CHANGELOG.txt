@@ -1,10 +1,11 @@
-Unreleased (macOS)
+11.28.136
 - Add Paste Replace to the pattern clipboard toolbar while keeping Paste as merge.
-- Add an I-beam range-selection mode that selects every event across the dragged time range, including rows outside the visible scroll area.
-- Keep range-mode gestures separate from track-length editing; clicks in that mode select only and never add notes.
-- Return to note-entry mode when switching between Step, Melody and Chord.
-- Move an existing selection by dragging any selected note in Select mode.
-- Keep the rubber-band and I-beam mode controls beside Pattern, with selection commands in the Step toolbar.
+- Make note entry, rubber-band selection and I-beam range selection exclusive; note entry is the default when switching views.
+- Keep selection modes from adding notes or changing track length. Range selection spans the complete timeline and all tracks, including offscreen rows.
+- Let dragging a selected note move the selection. Keep the two selection mode icons beside Pattern and the selection commands in the Step toolbar.
+- Reduce knob drag sensitivity for finer FX adjustments.
+- Add a Pre Mute option to Noise Machine and Lo-Fi Pad/Engine followers, before the source fader and mute.
+- Move the Noise Machine Texture and Mode selectors clear of the slot's Input, Mix and Output controls; keep the follower row below Attack and Decay.
 
 11.28.135
 - Add Noise Machine with Lo-Fi tape hiss, vinyl crackle and hum textures.

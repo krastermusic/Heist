@@ -668,12 +668,12 @@ static const FxDef kDefs[FX_TYPES] = {
       {"Makeup", "Makeup gain", FK_DB, -20, 20, 0, false, nullptr, 330, 112, 40}},
      640, 1, -1, -1, -1, 391, 48, 105, 55},
     {"Noise Machine", 8,
-     {{"Texture", "Noise texture", FK_MENU, 0, 2, 0, false, "Tape Hiss|Vinyl Crackle|Hum (50 Hz)", 60, 50, 82},
-      {"Mode", "Add noise, amplitude modulate, or hear AM only", FK_MENU, 0, 2, 0, false, "Add Noise|AM|AM Only", 157, 50, 76},
-      {"Level / Depth", "Noise level or AM depth", FK_PCT, 0, 1, .35f, false, nullptr, 250, 50, 42},
-      {"High Pass", "High-pass cutoff", FK_HZ, 20, 20000, 20, false, nullptr, 320, 50, 42},
-      {"Low Pass", "Low-pass cutoff", FK_HZ, 20, 20000, 20000, false, nullptr, 390, 50, 42},
-      {"Resonance", "Shared high-pass and low-pass resonance", FK_NUM, .5f, 8, .7071f, false, nullptr, 460, 50, 42},
+     {{"Texture", "Noise texture", FK_MENU, 0, 2, 0, false, "Tape Hiss|Vinyl Crackle|Hum (50 Hz)", 100, 50, 82},
+      {"Mode", "Add noise, amplitude modulate, or hear AM only", FK_MENU, 0, 2, 0, false, "Add Noise|AM|AM Only", 187, 50, 76},
+      {"Level / Depth", "Noise level or AM depth", FK_PCT, 0, 1, .35f, false, nullptr, 255, 50, 42},
+      {"High Pass", "High-pass cutoff", FK_HZ, 20, 20000, 20, false, nullptr, 324, 50, 42},
+      {"Low Pass", "Low-pass cutoff", FK_HZ, 20, 20000, 20000, false, nullptr, 393, 50, 42},
+      {"Resonance", "Shared high-pass and low-pass resonance", FK_NUM, .5f, 8, .7071f, false, nullptr, 462, 50, 42},
       {"Attack", "Noise follower attack", FK_MS, .1f, 500, 2, false, nullptr, 330, 117, 42},
       {"Decay", "Noise follower decay", FK_MS, 5, 2000, 85, false, nullptr, 400, 117, 42}},
      540, 0},
@@ -1754,13 +1754,14 @@ const float* FxDspUnits(int type, const float* in, float* out) {
   }
 }
 FxLofiSettings FxLofiSettings::read() const {
-  return {AtomicLoad(&source), AtomicLoad(&noiseType), AtomicLoad(&filters), AtomicLoad(&compressor),
+  return {AtomicLoad(&source), AtomicLoad(&preMute), AtomicLoad(&noiseType), AtomicLoad(&filters), AtomicLoad(&compressor),
           AtomicLoad(&noisePosition), AtomicLoad(&highQ), AtomicLoad(&lowQ),
           AtomicLoad(&noiseAttack), AtomicLoad(&noiseDecay), AtomicLoad(&driveOrder), AtomicLoad(&age),
           AtomicLoad(&highModel), AtomicLoad(&lowModel)};
 }
 void FxLofiSettings::publish(const FxLofiSettings& values) {
   AtomicStore(&source, Clamp(values.source, 0, FxNoiseSource::Count - 1));
+  AtomicStore(&preMute, values.preMute ? 1 : 0);
   AtomicStore(&noiseType, Clamp(values.noiseType, 0, NoiseTypes - 1));
   AtomicStore(&filters, Clamp(values.filters, 0, FilterPositions - 1));
   AtomicStore(&compressor, Clamp(values.compressor, (int)Pre, (int)Post));
@@ -1779,6 +1780,12 @@ void FxFollowLevels::capture(int source, const float* l, const float* r, int n, 
   float level = 0;
   for (int i = 0; i < n; ++i) level = Max(level, Max(fabsf(l[i]), fabsf(r[i])));
   peak[source] = Max(peak[source], level * gain);
+}
+void FxFollowLevels::capturePreMute(int source, const float* l, const float* r, int n) {
+  if (source < 0 || source >= FxNoiseSource::Count) return;
+  float level = 0;
+  for (int i = 0; i < n; ++i) level = Max(level, Max(fabsf(l[i]), fabsf(r[i])));
+  preMutePeak[source] = Max(preMutePeak[source], level);
 }
 
 void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, const FxFollowLevels* follow,
@@ -1808,7 +1815,8 @@ void FxChain::process(float* L, float* R, int n, double tempo, float* scratch, c
       float envelope = 0;
       if (settings.source == FxNoiseSource::Free) envelope = 1.f;
       else if (settings.source == FxNoiseSource::Input) envelope = -1.f;
-      else if (follow) envelope = follow->peak[settings.source];
+      else if (follow) envelope = settings.preMute && settings.source >= FxNoiseSource::Engine
+                                      ? follow->preMutePeak[settings.source] : follow->peak[settings.source];
       d->setLofiSettings(settings, envelope);
     }
     float trim = FxHasInput(sl.type) ? Clamp(sl.trim + sl.xm[FXI_TRIM], 0.f, 1.f) : 1.f, m = Clamp(sl.mix + sl.xm[FXI_MIX], 0.f, 1.f), lv = Clamp(sl.level + sl.xm[FXI_LEVEL], 0.f, 1.f);
@@ -1935,6 +1943,7 @@ void FxSaveSlot(const FxSlot& s, Str& out) {
   if (s.type == FX_LOFI || s.type == FX_NOISE) {
     const auto settings = s.lofi.read();
     if (settings.source != FxNoiseSource::Free) out += Str::fmt(" follow=%d", settings.source).c();
+    if (settings.preMute) out += " preMute=1";
   }
   if (s.type == FX_LOFI) {
     const auto settings = s.lofi.read();
@@ -1978,6 +1987,9 @@ static void ParseSlotValues(FxSlot& s, const char* q) {
   if (s.type == FX_LOFI || s.type == FX_NOISE) {
     FxLofiSettings settings;
     if (sscanf(q, "follow=%d%n", &settings.source, &pos) == 1) q += pos;
+    while (*q == ' ') q++;
+    int preMute = 0;
+    if (sscanf(q, "preMute=%d%n", &preMute, &pos) == 1) { settings.preMute = preMute != 0; q += pos; }
     while (*q == ' ') q++;
     if (s.type == FX_LOFI) {
     auto extended = settings;

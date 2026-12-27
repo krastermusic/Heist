@@ -561,7 +561,7 @@ struct Engine {
   float* lb(int pad, int layer, int ch) { return lbuf + ((pad * Pad::kLayers + layer) * 2 + ch) * kMixChunk; }
   float* pb(int pad, int ch) { return pbuf + (pad * 2 + ch) * kMixChunk; }
   void runChannel(float* L, float* R, int n, FxChain& fx, ChanRun& run, float gain, float pan, bool muted, const float* send,
-                  int out, MixBus& b, int off, float* parentL, float* parentR, bool layer, bool invert = false);
+                  int out, MixBus& b, int off, float* parentL, float* parentR, bool layer, bool invert = false, int preMuteFollow = -1);
   Voice* allocVoice();
   void startVoice(Voice& v, int pad, int layer, Sample* s, float vel01, int key, const HitMods* mods);
   u32 rng = FreshSeed();   // (10.30: was a fixed number - the Random source / Random layer order were the same in every copy)

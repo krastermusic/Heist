@@ -289,7 +289,7 @@ const double MenuIn = PopIn * 0.75, MenuOut = PopOut * 0.75;
 const float Hover = 0.06f;     // a hover light fades in / out
 const float Toggle = 0.07f;    // a button fades between off and on
 const float Value = 0.05f;     // a knob / slider shown easing to a value set by the wheel, a reset or the host
-const float DragPx = 200.f;    // a drag over a knob, slider or fader: at least this many pixels from end to end (10.2: not the
+const float DragPx = 300.f;    // a drag over a knob, slider or fader: at least this many pixels from end to end (10.2: not the
                                //   Sampler's In fader - its own 48 px, as designed)
 const float FineX = 10.f;      // Shift: this many times finer
 }

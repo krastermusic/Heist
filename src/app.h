@@ -467,7 +467,8 @@ struct App {
   WaveCache wave;
   // pattern editing
   // (9.88: hits drawn / erased with the mouse show and go at once, as designed - 9.82's grow / shrink is gone)
-  int stepDraw = 0;        // 0 none, 1 drawing (left), 2 erasing (right), 3 dragging in a lane, 10 resetting in a lane (right); 4-9 grid modes
+  enum { STEP_TRACK_LENGTH = 9, STEP_RANGE_SELECT = 11 };
+  int stepDraw = 0;        // 0 idle; 1–9 grid and lane gestures; 10 lane reset; 11 range selection
   int drawRow = -1, drawLast = -1, velLastX = -1;
   int eraseX = 0, eraseY = 0;   // 9.89: where the erasing mouse was last frame (the cells under its path go, as designed)
   int rowScroll = 99999;   // grid scroll in pixels (clamped; large = bottom, pad 1)
@@ -516,7 +517,9 @@ struct App {
   Pattern moveSnap;
   int moveRow0 = 0, moveStep0 = 0, moveDRow = 0;
   bool boxAdd = false;      // 9.24: CTRL + SHIFT box adds to the selection
-  bool patternSelectMode = false, patternRangeMode = false, patternBoxClearOnClick = false;
+  enum class PatternTool { Notes, Marquee, Range };
+  PatternTool patternTool = PatternTool::Notes;
+  bool patternBoxClearOnClick = false;
   // 9.24: the paint stroke (then up / down for velocity, ALT fades, right-clicks cycle the Insert patterns),
   // long events, the step clipboard, the event and graph menus
   int addButton = 0, delButton = 1;
@@ -1201,7 +1204,7 @@ struct App {
   };
   void drawPatternToolbar();
   void drawPatternEditButtons(int x, int y);
-  void drawPatternSelectButton(Rect r);
+  void drawPatternSelectionTools(Rect marquee, Rect range);
   void patternEditAction(int action);
   void copyPatternNext();
   int patternEditPad = -1, patternEditStep = 0, patternEditTick = 0;

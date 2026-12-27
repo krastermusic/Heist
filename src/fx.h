@@ -101,6 +101,7 @@ struct FxLofiSettings {
   enum DriveOrder { FollowChain, AfterFilters };
   enum FilterModel { Sem, Ladder, Ms20, SallenKey, FilterModels };
   int source = FxNoiseSource::Free;
+  int preMute = 0;  // Engine / Pad noise followers can listen before their mixer fader and mute.
   int noiseType = TapeHiss;
   int filters = BeforeCompressor;
   int compressor = Post;
@@ -115,7 +116,9 @@ struct FxLofiSettings {
 };
 struct FxFollowLevels {
   float peak[FxNoiseSource::Count];
+  float preMutePeak[FxNoiseSource::Count];
   void capture(int source, const float* l, const float* r, int n, float gain);
+  void capturePreMute(int source, const float* l, const float* r, int n);
 };
 
 // A fixed 64-sample lookback makes cross-channel triggers independent of

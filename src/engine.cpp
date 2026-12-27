@@ -1718,7 +1718,7 @@ void Engine::render(MixBus& bus, int off, int n) {
         float ls[4];
         for (int k = 0; k < 4; k++) ls[k] = Clamp(lp.lsend[k] + xm[XP_SEND1 + k], 0.f, 1.f);
         runChannel(L, R, n, fx, pd.layerRun(l), g, lp.pan, muted, ls, lp.lout, bus, off, pL, pR, true,
-                   pd.p.padInvert && Clamp(lp.lout, 0, OUT_COUNT - 1) != OUT_PARENT);
+                   pd.p.padInvert && Clamp(lp.lout, 0, OUT_COUNT - 1) != OUT_PARENT, FxNoiseSource::pad(index, pad));
       }
     }
     if (!pused[pad] && !(fxPadHas[pad] && pd.pfx.any())) {
@@ -1737,7 +1737,7 @@ void Engine::render(MixBus& bus, int off, int n) {
     if (!muted && pused[pad] && padGain > 0)
       bus.followNow.capture(FxNoiseSource::pad(index, pad), pL, pR, n, padGain);
     runChannel(pL, pR, n, pd.pfx, pd.prun, padGain, Clamp(pp.padPan + xm[XP_PAN] * 2.f, -1.f, 1.f), muted, ps, pp.padOut, bus, off,
-               bus.engIn[index][0] + off, bus.engIn[index][1] + off, false, pp.padInvert != 0);
+               bus.engIn[index][0] + off, bus.engIn[index][1] + off, false, pp.padInvert != 0, FxNoiseSource::pad(index, pad));
     if (pad == wavePad) {
       waveLeft = pL;
       waveRight = pR;
@@ -1779,11 +1779,12 @@ void BusAdd(MixBus& b, int out, int off, const float* L, const float* R, int n, 
 
 // one channel: effects, then (pre-fader sends), fader + balance pan (smoothed), mute, meter, post-fader sends, output
 void Engine::runChannel(float* L, float* R, int n, FxChain& fx, ChanRun& run, float gain, float pan, bool muted, const float* send,
-                        int out, MixBus& b, int off, float* parentL, float* parentR, bool layer, bool invert) {
+                        int out, MixBus& b, int off, float* parentL, float* parentR, bool layer, bool invert, int preMuteFollow) {
   (void)layer;
   const double beat = b.fxBeat >= 0 ? b.fxBeat + off * fxTempo / (60.0 * sr) : -1;
   fx.process(L, R, n, fxTempo, scratch, &b.followPrevious, b.duckCapture ? &b.triggers : nullptr, off, beat);
   ApplyPolarity(L, R, n, run, invert);
+  if (preMuteFollow >= 0) b.followNow.capturePreMute(preMuteFollow, L, R, n);
   float bl, br;
   BalancePan(Clamp(pan, -1.f, 1.f), &bl, &br);
   float tl = muted ? 0.f : gain * bl, tr = muted ? 0.f : gain * br;
