@@ -13622,7 +13622,7 @@ void App::drawGrid() {
   }
   if (!ui.menu.open && !ui.active && ui.mouseIn(Rect(SX, HEAD_Y, Max(0, gridR - SX), gb - HEAD_Y)) && in.pressed[0]) {
     if (patternRangeMode) {
-      pressX = in.mx; pressY = in.my; memcpy(moveSel, stepSel, sizeof(moveSel)); stepDraw = 9;
+      pressX = in.mx; pressY = in.my; memcpy(moveSel, stepSel, sizeof(moveSel)); stepDraw = 11;
     } else if (in.my < GRID_Y) setPatternPasteTick((int)lround(stepAtX(in.mx, L) * StepBeats(P.res) * kMelodyPPQ));
     in.pressed[0] = false;
   }
@@ -14296,6 +14296,7 @@ void App::drawGrid() {
   // strokes
   // 9.88 (as designed): the pencil stays while steps are drawn, erased or dragged (3 is a graph lane being drawn: not)
   if (stepDraw >= 1 && stepDraw <= 7 && stepDraw != 3) cursor = patternSelectMode && stepDraw == 4 ? CURSOR_CROSS : CURSOR_GRIDPEN;
+  if (stepDraw == 11) cursor = CURSOR_CROSS;
   if (stepDraw == 1) {   // a stroke: sideways adds events on the row (never removes), up / down moves their Drag Edits graph
     if (!in.down[addButton]) stepDraw = 0;
     else {
@@ -14398,7 +14399,7 @@ void App::drawGrid() {
       if (Col.decor == DECOR_HEAT) { cv.fill(box, 0x18F2EFEB); cv.frame(box, 0xFFF2EFEB); } else   // (Heat: a bone-white box - red was lost among the events)
       cv.frame(box, Col.accent);
     }
-  } else if (stepDraw == 9) {   // vertical timeline range selection across all tracks
+  } else if (stepDraw == 11) {   // vertical timeline range selection across all tracks
     if (!in.down[0]) {
       if (abs(in.mx - pressX) <= 2) setPatternPasteTick((int)lround(stepAtX(pressX, L) * StepBeats(P.res) * kMelodyPPQ));
       stepDraw = 0;
