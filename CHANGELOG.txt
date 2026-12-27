@@ -1,4 +1,7 @@
 11.28.136
+- Add raster-backed Studio beige plastic and rubber controls, brushed-metal HiFi surfaces and controls, and extend the skin treatment to Aftershock.
+- Keep Aftershock macros editable while another modulation source is selected; fix imported Tremor macro values and add smooth Aftershock phase inversion.
+- Move the Sound Mix tab beside Sound and remove the duplicate Chromatic header switch that crowded Aftershock preset controls.
 - Add Paste Replace to the pattern clipboard toolbar while keeping Paste as merge.
 - Make note entry, rubber-band selection and I-beam range selection exclusive; note entry is the default when switching views.
 - Keep selection modes from adding notes or changing track length. Range selection spans the complete timeline and all tracks, including offscreen rows.
