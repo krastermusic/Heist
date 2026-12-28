@@ -1848,7 +1848,7 @@ Rect App::padRect(int slot) {
     return Rect(LX + col * (w8 + 4), y0 + row * pitch, w8, Max(0, pitch - 4));
   }
   int row = 3 - slot / 4, col = slot % 4;   // pad 1 bottom-left, like hardware
-  if (p->padMode == 4) {   // 9.30: the Sampler panel takes the top of the pad bank
+  if (p->padMode == 4 && !padMuteDrag) {   // 9.30: the Sampler panel takes the top of the pad bank
     int y = PADS_Y + SMP_H, ph = Max(0, (PADS_B - y) / 4 - PAD_GY);
     return Rect(LX + col * (PAD_W + PAD_GX), y + row * (ph + PAD_GY), PAD_W, ph);
   }
@@ -8754,15 +8754,32 @@ void App::drawChordRhythmPanel() {
 
 Rect App::arpPanelRect() const {
   const int w = Min(560, W - 8), h = 280;
-  return Rect(Clamp(arpAnchorX, 4, Max(4, W - w - 4)), 189, w, h);
+  return Rect(Clamp(arpAnchorX, 4, Max(4, W - w - 4)), Clamp(arpAnchorY, 4, Max(4, H - h - 4)), w, h);
 }
 static bool RenderRecordedArp(Melody&, int, const KeyboardArp&, const u32*, int);
 void App::drawArpPanel() {
-  const Rect r = arpPanelRect();
+  Rect r = arpPanelRect();
   auto box = [&](int x, int y, int w, int h) { return Rect(r.x + x, r.y + y, w, h); };
   cv.fill(r, Col.panel); cv.frame(r, Col.frame);
+  Rect title(r.x + 1, r.y + 1, r.w - 2, 32);
+  Rect close(r.r() - 39, r.y + 7, 27, 21);
+  cv.fill(title, Col.raised);
+  if (title.contains(in.mx, in.my) && !close.contains(in.mx, in.my) && in.pressed[0]) {
+    arpPanelDrag = true; arpPanelDX = in.mx - r.x; arpPanelDY = in.my - r.y;
+    in.pressed[0] = false;
+  }
+  if (arpPanelDrag) {
+    if (!in.down[0]) arpPanelDrag = false;
+    else {
+      arpAnchorX = Clamp(in.mx - arpPanelDX, 4, Max(4, W - r.w - 4));
+      arpAnchorY = Clamp(in.my - arpPanelDY, 4, Max(4, H - r.h - 4));
+      r = arpPanelRect();
+      title = Rect(r.x + 1, r.y + 1, r.w - 2, 32);
+      close = Rect(r.r() - 39, r.y + 7, 27, 21);
+    }
+  }
   cv.textBox(FONT_TITLE, box(14, 5, r.w - 60, 25), "ARPEGGIATOR", Col.panelInk);
-  if (btn(HashId("arp.close"), box(r.w - 39, 7, 27, 21), "x")) { melodyArpPanel = false; return; }
+  if (btn(HashId("arp.close"), close, "x")) { melodyArpPanel = false; arpPanelDrag = false; return; }
   cv.fill(box(12, 34, r.w - 24, 1), Col.frame);
   auto arp = p->S().keyboardArp;
   auto& s = arp.settings;
@@ -8961,11 +8978,12 @@ void App::drawGenerate() {
 // the dice and back buttons in the pad bank's toolbar (classic: between the eraser and the gear)
 // Keep the pad actions together at every browser-column width.
 struct PadBarLayout {
-  int modeX, modeW, bankX, bankPitch, allW, clearX, diceX, backX, similarX, repeatX, gearX;
+  int modeX, modeW, muteX, bankX, bankPitch, allW, clearX, diceX, backX, similarX, repeatX, gearX;
   PadBarLayout(int left, int width) {
     const bool compact = width < 360;
-    modeX = left + 2; modeW = compact ? 74 : 83;
-    bankX = modeX + modeW + (compact ? 3 : 5);
+    modeX = left + 2; modeW = compact ? 58 : 72;
+    muteX = modeX + modeW + 2;
+    bankX = muteX + 16 + (compact ? 1 : 3);
     bankPitch = compact ? 14 : 17; allW = compact ? 18 : 20;
     clearX = bankX + 4 * bankPitch + allW + (compact ? 4 : 14);
     diceX = clearX + 22;
@@ -9110,7 +9128,9 @@ void App::drawPadBankIn() {
   cv.fill(Rect(LX, PB_TOOL_Y - 3, LW, PADS_B - PB_TOOL_Y + 3), Col.bg);
   static const char* modes[6] = {"Normal", "Chromatic", "Velocity", "Engine M+S", "Sampler", "x0x"};
   static const char* modeNames[6] = {"Normal", "Chromatic", "Velocity", "Engine M+S", "Sampler", "x0x"};
+  static const char* modeShort[6] = {"Norm", "Chrom", "Vel", "M+S", "Samp", "x0x"};
   int pm = Clamp(p->padMode, 0, 5);
+  const char* modeLabel = LW - 4 < 360 ? modeShort[pm] : modeNames[pm];
   int pmr = -1;
   if (Col.hstyle) {   // classic: the pad bank's controls sit dark on the background
     // 9.52: mode | A B C D All | eraser | Repeat 1/16 | (Full + level when there's room) ... gear
@@ -9126,13 +9146,13 @@ void App::drawPadBankIn() {
     bool mh = ui.mouseIn(mr);
     GBox(cv, mr, mh ? MixColor(Col.infoBg, 0xFFFFFFFF, 0.06f) : Col.infoBg, Col.bg);
     cv.pushClip(Rect(mr.x + 2, mr.y, mr.w - 15, mr.h));
-    cv.textBox(FONT_NORMAL, Rect(mr.x + 3, mr.y, 120, mr.h), modeNames[pm], Col.icon);
+    cv.textBox(FONT_NORMAL, Rect(mr.x + 3, mr.y, 120, mr.h), modeLabel, Col.icon);
     cv.popClip();
     float tx = (float)mr.r() - 11, ty = mr.y + 7.f;
     u32 mta = Col.readGuard ? MixColor(InkOn(Col.infoBg), Col.infoBg, 0.15f) : Col.panel;   // (10.23: the arrow seen on the dark box)
     if (Col.decor == DECOR_HEAT) mta = Col.icon;   // (11.25: Heat - it was lost on the box; the box's own ink)
     DdArrow(cv, tx, ty, mta);
-    if (mh) hint = Str::fmt("Pad input mode: %s", modeNames[pm]).c();
+    if (mh) hint = Str::fmt("Pad input mode: %s", modes[pm]).c();
     refLearn("Pad Mode", nullptr, MAPTYPE_CONT);   // 9.79: learnable (as designed: "Engine 1" / "Pad Mode", 0 - 1 over the modes)
     learnSpot(mr, Plugin::MAPT_ESET + p->cur * 128 + Plugin::ESET_PADMODE, "Pad Mode");
     if (mh && in.pressed[0]) { ui.openMenu(idMode, mr.x, mr.b() + 1, modes, 6); ui.menu.checked = pm; }
@@ -9240,8 +9260,18 @@ void App::drawPadBankIn() {
       if (ui.mouseIn(gr)) hint = "Pad bank options";
     }
   } else
-  pmr = dropdown(HashId("pb.mode"), Rect(bar.modeX, PB_TOOL_Y, bar.modeW, 20), modeNames[pm], modes, 6);
+  pmr = dropdown(HashId("pb.mode"), Rect(bar.modeX, PB_TOOL_Y, bar.modeW, 20), modeLabel, modes, 6);
   if (pmr >= 0) { p->padMode = pmr; firstFrame = true; }
+  const Rect muteDragRect(bar.muteX, PB_TOOL_Y, 16, 20);
+  if (btn(HashId("pb.mutedrag"), muteDragRect, "M", padMuteDrag, true,
+          "Mute Drag: click-drag across pads to toggle each pad once")) {
+    padMuteDrag = !padMuteDrag;
+    padMuteStroke = false;
+    padMuteSeen = 0;
+  }
+  if (ui.mouseIn(muteDragRect)) hint = padMuteDrag
+    ? "Mute Drag is on: drag across pads to toggle their mute states"
+    : "Mute Drag: click-drag across pads to toggle their mute states";
   if (!Col.hstyle && ui.mouseIn(Rect(bar.modeX, PB_TOOL_Y, bar.modeW, 20))) {
     static const char* why[6] = {"Normal: each pad plays its sound", "Chromatic: the pads play the selected pad, a semitone apart",
                                  "Velocity: the pads play the selected pad at 16 velocities", "Engine M+S: mute and solo the 8 engines",
@@ -9283,9 +9313,9 @@ void App::drawPadBankIn() {
   }
 
   padGearResult();
-  if (pm != 0 && pm != 4) { drawPadModes(pm); return; }
+  if (pm != 0 && pm != 4 && !padMuteDrag) { drawPadModes(pm); return; }
   bool keepAll = padsAll;
-  if (pm == 4) drawSampler();   // 9.30: the Sampler sits above the pads (9.70: All - the 64, small, as designed)
+  if (pm == 4 && !padMuteDrag) drawSampler();   // 9.30: the Sampler sits above the pads (9.70: All - the 64, small, as designed)
   int nSlots = padsAll ? 64 : 16;
   int osSlot = -1;   // 9.21: files dragged in from outside light up the pads they will fill, from the one under the mouse on
   if (in.osDrag)
@@ -9333,7 +9363,7 @@ void App::drawPadBankIn() {
     } else if (Col.decor == DECOR_BRICKS)
       bg = BricksPad(cv, r, !pd.hasSound() && !pmiss && !isSel ? MixColor(Col.padBg, RowColor(pad), 0.42f) : RowColor(pad), isSel, h, pd.flash);
     else if (Col.decor != DECOR_ARCADE && Col.decor != DECOR_HEAT) cv.rrect(r, 4, bg);
-    bool strip = !padsAll && r.h >= 24 && p->padMode != 4;   // the layer strip along the bottom (classic hides it when there's no room; 9.53: the Sampler's pads are plain, as designed)
+    bool strip = !padsAll && r.h >= 24 && (p->padMode != 4 || padMuteDrag);   // the layer strip along the bottom (classic hides it when there's no room; 9.53: the Sampler's pads are plain, as designed)
     // (9.94: an empty pad is quiet - paper grey with a hint of its colour; a pad with a sound, or the selected one, has its full colour)
     if (Col.decor == DECOR_ARCADE) arInk = ArcadePadLit(cv, r, RowColor(pad), isSel, h, pd.flash, strip, !(pd.hasSound() || pmiss || isSel));   // (10.22: backlit, as the sealed mockups)
     if (Col.decor == DECOR_HEAT) HeatPad(cv, r, isSel, h, pd.flash, pd.hasSound() && !pd.p.mute);   // (a muted pad has gone cold: no light under it)
@@ -9391,24 +9421,24 @@ void App::drawPadBankIn() {
       if (lon && pd.layerFlash[l] > 0.05f) dc = MixColor(dc, 0xFFFFFFFF, pd.layerFlash[l] * 0.7f);
       cv.fill(d, dc);
     }
-    if ((pd.p.mute || pd.p.solo) && !padsAll && Col.decor == DECOR_BRICKS) {   // Bricks: a 1 x 1 tile in the corner - coral M, yellow S, dark letter
+    if ((pd.p.mute || pd.p.solo) && (!padsAll || padMuteDrag) && Col.decor == DECOR_BRICKS) {   // Bricks: a 1 x 1 tile in the corner - coral M, yellow S, dark letter
       Rect bb(r.r() - 19, r.b() - 21, 15, 14);
       cv.rrect(Rect(bb.x - 1, bb.y - 1, bb.w + 2, bb.h + 2), 2.f, 0xFF2E3648);
       BricksTile(cv, bb, pd.p.mute ? 0xFFF26D5B : 0xFFFFD23F);
       cv.textBox(FONT_BOLD, Rect(bb.x, bb.y - 1, bb.w, bb.h), pd.p.mute ? "M" : "S", 0xFF1B2A34, ALIGN_CENTER);
     } else
-    if ((pd.p.mute || pd.p.solo) && !padsAll && Col.decor == DECOR_HEAT) {   // Heat: a small tile in the corner - Mute cold ash, Solo orange-hot, a black letter
+    if ((pd.p.mute || pd.p.solo) && (!padsAll || padMuteDrag) && Col.decor == DECOR_HEAT) {   // Heat: a small tile in the corner - Mute cold ash, Solo orange-hot, a black letter
       Rect bb(r.r() - 19, r.b() - 21, 15, 14);
       cv.rrect(Rect(bb.x - 1, bb.y - 1, bb.w + 2, bb.h + 2), 2.f, 0xFF000000);
       HeatTile(cv, bb, pd.p.mute ? 0xFFE9E5DF : 0xFFFF8A1F);
       cv.textBox(FONT_BOLD, Rect(bb.x, bb.y - 1, bb.w, bb.h), pd.p.mute ? "M" : "S", 0xFF0B0B0C, ALIGN_CENTER);
     } else
-    if ((pd.p.mute || pd.p.solo) && !padsAll && Col.decor == DECOR_ARCADE) {   // Arcade: a small badge - tomato M, yellow S, ink letter
+    if ((pd.p.mute || pd.p.solo) && (!padsAll || padMuteDrag) && Col.decor == DECOR_ARCADE) {   // Arcade: a small badge - tomato M, yellow S, ink letter
       Rect bb(r.r() - 20, r.b() - 18, 15, 14);
       ArcadeBox(cv, bb, pd.p.mute ? 0xFFFF4B3A : 0xFFFFC400);
       cv.textBox(FONT_BOLD, Rect(bb.x, bb.y - 1, bb.w, bb.h), pd.p.mute ? "M" : "S", 0xFF14151C, ALIGN_CENTER);
     } else
-    if ((pd.p.mute || pd.p.solo) && !padsAll) cv.textBox(FONT_SMALL, Rect(r.r() - 16, r.b() - 15, 14, 12), pd.p.mute ? "M" : "S",
+    if ((pd.p.mute || pd.p.solo) && (!padsAll || padMuteDrag)) cv.textBox(FONT_SMALL, Rect(r.r() - 16, r.b() - 15, 14, 12), pd.p.mute ? "M" : "S",
                                            Col.decor == DECOR_BRICKS ? BricksInk(bg) : pd.p.mute ? Col.bad : Col.warn, ALIGN_CENTER);
     if ((pd.layerSample(0) || pd.p.dlock) && !padsAll && r.h >= 24 && (pd.p.dlock || h)) {   // 9.17 / 9.25: the pad lock (9.71: on hover again in every style, so a sound can be locked against the dice)
       Rect lk(r.r() - 17, r.y + 3, 14, 14);
@@ -9416,13 +9446,13 @@ void App::drawPadBankIn() {
       bool on = pd.p.dlock != 0;
       PadLockIcon(cv, lk, on, lh, bg);
       if (lh) hint = on ? "Locked: click to unlock" : "Lock the pad";
-      if (lh && in.pressed[0] && drag == DRAG_NONE) { pd.p.dlock = !on; in.pressed[0] = false; }
+      if (!padMuteDrag && lh && in.pressed[0] && drag == DRAG_NONE) { pd.p.dlock = !on; in.pressed[0] = false; }
     }
     if (pd.p.pcol) cv.fill(Rect(r.x + (r.w - 30) / 2 + 6, r.y + 4, 30, 5), LabelColour(pd.p.pcol));   // 9.25: colour label (9.74: as designed)
     // The keyboard badge has its own hit area so toggling never triggers the pad.
     const Rect chromaticBadge(r.x + 2, r.y + 2, Min(15, r.w - 4), Min(12, r.h - 4));
     if (badgeVisible) {
-      const bool badgeHover = ui.mouseIn(chromaticBadge);
+      const bool badgeHover = !padMuteDrag && ui.mouseIn(chromaticBadge);
       const bool enabled = canTogglePadChromatic(pad);
       const u32 face = chromatic ? Col.accent : MixColor(bg, Col.text, badgeHover ? .28f : .12f);
       cv.rrect(chromaticBadge, 2, face);
@@ -9447,7 +9477,16 @@ void App::drawPadBankIn() {
         }
       }
     }
-    if (h && in.pressed[0] && drag == DRAG_NONE && in.alt) {   // 9.25: ALT-click selects without playing
+    if (padMuteDrag) {
+      if (in.pressed[0]) { padMuteStroke = h; padMuteSeen = 0; }
+      const uint64_t bit = uint64_t(1) << pad;
+      if (padMuteStroke && h && in.down[0] && !(padMuteSeen & bit)) {
+        pd.p.mute = !pd.p.mute;
+        padMuteSeen |= bit;
+        in.pressed[0] = false;
+      }
+      if (in.released[0]) padMuteStroke = false;
+    } else if (h && in.pressed[0] && drag == DRAG_NONE && in.alt) {   // 9.25: ALT-click selects without playing
       p->selPad = pad;
       waveFollowPending = true;
       if (padsAll) p->bank = pad / 16;
@@ -9462,7 +9501,7 @@ void App::drawPadBankIn() {
       pressY = in.my;
       dragMoved = false;
     }
-    if (h && in.pressed[1]) { p->selPad = pad; padMenu(pad, in.mx, in.my); }
+    if (!padMuteDrag && h && in.pressed[1]) { p->selPad = pad; padMenu(pad, in.mx, in.my); }
   }
   if (maskRen) { in.mx = rmMx; in.my = rmMy; in.dbl = rmD; for (int b = 0; b < 3; b++) { in.pressed[b] = rmP[b]; in.released[b] = rmR[b]; } }
   // 10.19 (as designed): Rename pad - typed in a white field over the pad (two pads wide), the name selected

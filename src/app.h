@@ -627,6 +627,8 @@ struct App {
   int sceneSelSeen = -1, sceneSerialSeen = -1;   // 9.85: the selection the view last followed
   bool sceneArrowLit[2] = {false, false};        // 9.85 (as designed): the arrows light / go out each time they play
   bool padErase = false;   // the classic "Pads Erase Mode": clicking a pad clears it
+  bool padMuteDrag = false, padMuteStroke = false;
+  uint64_t padMuteSeen = 0;
   bool relativeMultiEdit = false;
   bool applyAllPads = false, applyAllLayers = false;   // header "Pad" / "Layer": edits go to every pad / layer
   bool showAmpEnv = true, showFreeEnv = true;          // waveform A / F
@@ -1244,7 +1246,8 @@ struct App {
   int melodyClipboardEngine = -1, melodyClipboardPattern = -1;
   void captureChordClipboardContext(const Melody& lane);
   bool melodyArpPanel = false, melodyVoicingPanel = false, transportWasRunning = false;
-  int arpAnchorX = 0;
+  int arpAnchorX = 0, arpAnchorY = 189, arpPanelDX = 0, arpPanelDY = 0;
+  bool arpPanelDrag = false;
   int arpPage = 0;
   Rect arpPanelRect() const;
   void drawArpPanel();
@@ -1371,7 +1374,7 @@ struct App {
   int padAt(int x, int y);
   Rect padRect(int slot);
   // 9.70 (as designed): All shows the 64 pads 8 x 8 in every mode but Engine M+S (the Sampler: under its panel)
-  bool all8() const { return padsAll && p->padMode != 3; }
+  bool all8() const { return padsAll && (padMuteDrag || p->padMode != 3); }
   void padGearMenu(int x, int y);
   void padGearResult();
   int gridRows() const;

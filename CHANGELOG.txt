@@ -1,13 +1,13 @@
 11.28.137
-- Translate Tremor's serialized effect control order for Distortion, filters, compressors, modulation effects, Bit Crusher, Audio Freezer and Tin Can Verb.
-- Import Tremor effect wet/dry, pattern step-count aliases, swing template selection and depth.
-- Import Aftershock input transformer repeats and timing; accept the legacy misspelling in Tremor macro values.
+- Translate Drum synth's serialized effect control order for Distortion, filters, compressors, modulation effects, Bit Crusher, Audio Freezer and Tin Can Verb.
+- Import Drum synth effect wet/dry, pattern step-count aliases, swing template selection and depth.
+- Import Aftershock input transformer repeats and timing; accept the legacy misspelling in Drum synth macro values.
 - Add a Free Chord quality pool and no-repeat option, and keep both settings in chord ideas presets and project state.
 - Allow drag adjustment from rhythm stepper arrows. Add the preset-pattern option to both Aftershock browser views and simplify the Drum, Kit and Preset labels.
 
 11.28.136
 - Add raster-backed Studio beige plastic and rubber controls, brushed-metal HiFi surfaces and controls, and extend the skin treatment to Aftershock.
-- Keep Aftershock macros editable while another modulation source is selected; fix imported Tremor macro values and add smooth Aftershock phase inversion.
+- Keep Aftershock macros editable while another modulation source is selected; fix imported Drum synth macro values and add smooth Aftershock phase inversion.
 - Move the Sound Mix tab beside Sound and remove the duplicate Chromatic header switch that crowded Aftershock preset controls.
 - Add Paste Replace to the pattern clipboard toolbar while keeping Paste as merge.
 - Make note entry, rubber-band selection and I-beam range selection exclusive; note entry is the default when switching views.
@@ -79,18 +79,18 @@
 
 11.28.114
 
-- Restore missing voice, global, graph and control modulation on Tremor import.
+- Restore missing voice, global, graph and control modulation on Drum synth import.
 - Correct imported noise stereo and bandwidth mapping, harmonic mode, fader response and drive power handling.
 - Restore mixer settings and shared LFOs on full preset import. Add parameter mapping and round-trip tests.
 
 11.28.113
-- Import Tremor preset patterns into mapped pads of the current engine, or preserve existing patterns.
+- Import Drum synth preset patterns into mapped pads of the current engine, or preserve existing patterns.
 - Add multiple Aftershock browser folders with optional original hierarchy, and remove Engine import mode.
 
 11.28.112
-- Add Aftershock browser sections for Tremor drums, kits and presets.
+- Add Aftershock browser sections for Drum synth drums, kits and presets.
 - Import sounds into individual engines or Auto Kit mapped pads, with optional sound FX.
-- Remove the Tremor decay scale submenu.
+- Remove the Drum synth decay scale submenu.
 
 11.28.111
 - Restore the previous keyboard window after macOS file and confirmation dialogs close.
@@ -102,18 +102,18 @@
 - Pass host-owned Space directly through the macOS editor without queuing a Heist key action.
 
 11.28.108
-- Correct the separate Tremor Amp, Fast and Slow envelope timing multipliers in controls and imports.
+- Correct the separate Drum synth Amp, Fast and Slow envelope timing multipliers in controls and imports.
 
 11.28.107
-- Match Tremor’s normalized AHD timing law in Aftershock controls, imports and modulation.
+- Match Drum synth’s normalized AHD timing law in Aftershock controls, imports and modulation.
 
 11.28.106
-- Match Tremor envelope import timing and extend Aftershock Fast and Slow attack/decay to 10 seconds.
+- Match Drum synth envelope import timing and extend Aftershock Fast and Slow attack/decay to 10 seconds.
 - Retune Fast and Slow decay times in the Aftershock factory presets for each sound category.
 
 11.28.105 (macOS, local)
-- Correct Tremor envelope time import using an approximate fourth-power mapping.
-- Convert envelope modulation depths to Heist's time scale and add a Tremor amp decay import scale.
+- Correct Drum synth envelope time import using an approximate fourth-power mapping.
+- Convert envelope modulation depths to Heist's time scale and add a Drum synth amp decay import scale.
 
 11.28.104 (macOS, local)
 - Add two engine-shared Aftershock GLFOs with rate, shape, phase and tempo sync.
@@ -121,12 +121,12 @@
 
 11.28.103 (macOS, local)
 - Blend Aftershock LFO shapes continuously and show the blended waveform in the LFO editor.
-- Add noise peak resonance and translate Tremor noise peak and filter mode on import.
+- Add noise peak resonance and translate Drum synth noise peak and filter mode on import.
 - Extend clean filter resonance with saturation at the top of its range.
 
 11.28.102 (macOS, local)
-- Map Tremor Asymmetry to Shape and Tilt to harmonic Decay, including supported modulation routes.
-- Use documented oscillator defaults for omitted Tremor fields and neutral individual partial overrides on import.
+- Map Drum synth Asymmetry to Shape and Tilt to harmonic Decay, including supported modulation routes.
+- Use documented oscillator defaults for omitted Drum synth fields and neutral individual partial overrides on import.
 
 11.28.101 (macOS, local)
 - Refine Aftershock membrane and harmonic partial spacing, Peak/Roll weighting and partial decay.
@@ -137,7 +137,7 @@
 - Align the overtone mode label with Harmonic. Parameter IDs remain unchanged.
 
 11.28.99 (macOS, local)
-- Add individual Tremor drum preset import from Aftershock Presets.
+- Add individual Drum synth drum preset import from Aftershock Presets.
 - Translate supported synthesis parameters and modulation routes into editable Aftershock settings.
 
 11.28.98 (macOS, local)

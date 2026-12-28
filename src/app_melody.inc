@@ -480,7 +480,12 @@ void App::drawMelody() {
   }
   if (btn(HashId("melody.arpPanel"), arpSettings,
           "Arp Settings...", melodyArpPanel, true, "Open arpeggiator settings")) {
-    melodyArpPanel = !melodyArpPanel; arpAnchorX = arpSettings.x;
+    melodyArpPanel = !melodyArpPanel;
+    if (melodyArpPanel) {
+      const int w = Min(560, W - 8), h = 280;
+      arpAnchorX = Clamp(arpSettings.x + (arpSettings.w - w) / 2, 4, Max(4, W - w - 4));
+      arpAnchorY = Clamp(189, 4, Max(4, H - h - 4));
+    } else arpPanelDrag = false;
   }
   x = RX + 5; y = 153;
   const int root = rebinding ? Clamp(source.p.note, 0, 127) : lane.root;
