@@ -132,6 +132,8 @@ struct ChordIdeas {
   int initialized = 0, count = 0, rate = kMelodyPPQ, movement = 2, movementVariation = 1, restAmount = 15;
   int chordCount = 4, voicingVariation = 0, style = 0;
   int masterOctave = 0, closeLead = 1;
+  int noRepeat = 0;
+  u32 qualityPool = 0x7ffffu;
   u32 seed = 1;
   ChordIdeaBlock blocks[kChordIdeaBlocks];
 };

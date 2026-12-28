@@ -1,13 +1,13 @@
 # Heist for macOS
 
-**[Download Heist 11.28-macos.136 Universal ZIP](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.136/Heist-11.28-macos.136-Universal.zip)**
+**[Download Heist 11.28-macos.137 Universal ZIP](https://github.com/krastermusic/Heist/releases/download/v11.28-macos.137/Heist-11.28-macos.137-Universal.zip)**
 
 The ZIP includes VST3, CLAP and AUv2 bundles for both Intel (x86_64) and Apple
 Silicon (arm64), plus installation instructions, the changelog and license notices.
 The bundles are ad hoc signed. In Live, use VST3 if you need to route MIDI from Heist.
 
 See [installation and troubleshooting](#install-on-macos) and the
-[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.136).
+[release notes](https://github.com/krastermusic/Heist/releases/tag/v11.28-macos.137).
 
 Heist is a drum sampler and step sequencer. Load sounds onto pads, program a beat,
 and shape it with mixers, effects and modulation. This fork builds VST3, CLAP

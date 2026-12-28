@@ -78,10 +78,26 @@ bool PercImportTremorDrum(const char* xml, PercPatch& patch, int* routesImported
     if (attribute(name, retrigger)) next.set(PS_LFO1_FREE + j * 6, retrigger < .5f);
   }
   next.set(PS_LFO1_PHASE, .5f); next.set(PS_LFO2_PHASE, .5f);
+  // Tremor's Input Transformer repeats each incoming note trigger. Its
+  // normalized count becomes 0..11 repeats (Tremor truncates 12*u - 0.5),
+  // and its rate is a quadratic 10..120 ms interval.
+  float transformerCount = 0.f, transformerRate = .5f;
+  attribute("TransformerCount", transformerCount);
+  attribute("TransformerRate", transformerRate);
+  transformerCount = Clamp(transformerCount, 0.f, 1.f);
+  transformerRate = Clamp(transformerRate, 0.f, 1.f);
+  next.set(PS_REPEATS, Clamp(Max(0.f, floorf(transformerCount * 12.f - .5f)), 0.f, 12.f));
+  next.set(PS_INTERVAL, .010f + .110f * transformerRate * transformerRate);
   for (int i = 0; i < 4; ++i) {
     char name[24]; float value;
     snprintf(name, sizeof name, "C%dValue", i);
-    next.set(PS_AS_MACRO1 + i, attribute(name, value) ? Clamp(value, 0.f, 1.f) : .5f);
+    bool found = attribute(name, value);
+    if (!found) {
+      // Tremor's shipped drum presets spell this attribute "Vaue".
+      snprintf(name, sizeof name, "C%dVaue", i);
+      found = attribute(name, value);
+    }
+    next.set(PS_AS_MACRO1 + i, found ? Clamp(value, 0.f, 1.f) : .5f);
   }
   ampDecayScale = isfinite(ampDecayScale) ? Clamp(ampDecayScale, .5f, 4.f) : 1.f;
   // Derived from the original x86-64 ConvertToTimeInSamples routine.

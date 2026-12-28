@@ -2474,9 +2474,13 @@ bool Ui::stepper(u32 id, Rect r, int* v, int mn, int mx, void (*fmt)(int, char*)
   Rect lb(r.x, r.y, 16, r.h), rb(r.r() - 16, r.y, 16, r.h);
   int old = *v;
   if (h && in->pressed[0]) {
-    if (lb.contains(in->mx, in->my)) *v = Max(mn, *v - 1);
-    else if (rb.contains(in->mx, in->my)) *v = Min(mx, *v + 1);
-    else { active = id; dragY0 = (float)in->my; dragV0 = (float)*v; }
+    if (lb.contains(in->mx, in->my)) {
+      *v = Max(mn, *v - 1);
+      active = id; dragY0 = (float)in->my; dragV0 = (float)*v;
+    } else if (rb.contains(in->mx, in->my)) {
+      *v = Min(mx, *v + 1);
+      active = id; dragY0 = (float)in->my; dragV0 = (float)*v;
+    } else { active = id; dragY0 = (float)in->my; dragV0 = (float)*v; }
   }
   if (active == id) {
     if (in->down[0]) *v = Clamp((int)lroundf(dragV0 + (dragY0 - in->my) / 8.f), mn, mx);

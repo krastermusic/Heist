@@ -845,7 +845,7 @@ Str Plugin::save() {
       const auto& ci = ml.chordIdeas;
       if (ci.initialized) {
         s += Str::fmt("mci %d %d %d %d %d %u\n", i, ci.rate, ci.movement, ci.movementVariation, ci.restAmount, ci.seed).c();
-        s += Str::fmt("mcix %d %d %d %d %d %d\n", i, ci.chordCount, ci.voicingVariation, ci.style, ci.masterOctave, ci.closeLead).c();
+        s += Str::fmt("mcix %d %d %d %d %d %d %d %u\n", i, ci.chordCount, ci.voicingVariation, ci.style, ci.masterOctave, ci.closeLead, ci.noRepeat, ci.qualityPool).c();
         for (int j = 0; j < Clamp(ci.count, 0, kChordIdeaBlocks); ++j) {
           const auto& b = ci.blocks[j];
           s += Str::fmt("mcb %d %d %d %d %d %d %d\n", i, j, b.length, b.pitch, b.quality, b.rest, b.locked).c();
@@ -1904,12 +1904,16 @@ void Plugin::loadLine(const char* c, LoadCtx& x) {
       ci.restAmount = Clamp(rest, 0, 100); ci.seed = seed;
     }
   } else if (!strncmp(c, "mcix ", 5)) {
-    int i, count, variation, style = 0, octave = 0, lead = 1;
-    if (sscanf(c + 5, "%d %d %d %d %d %d", &i, &count, &variation, &style, &octave, &lead) >= 3 && i >= 0 && i < Sequencer::kPatterns) {
+    int i, count, variation, style = 0, octave = 0, lead = 1, noRepeat = 0;
+    unsigned qualityPool = 0x7ffffu;
+    int fields = sscanf(c + 5, "%d %d %d %d %d %d %d %u", &i, &count, &variation, &style, &octave, &lead, &noRepeat, &qualityPool);
+    if (fields >= 3 && i >= 0 && i < Sequencer::kPatterns) {
       auto& ci = seq.pats[i].melody.chordIdeas;
       ci.chordCount = Clamp(count, 1, 32); ci.voicingVariation = Clamp(variation, 0, 100);
       ci.style = Clamp(style, 0, kChordStylesCount - 1);
       ci.masterOctave = Clamp(octave, -3, 3); ci.closeLead = !!lead;
+      ci.noRepeat = !!noRepeat;
+      ci.qualityPool = fields >= 8 ? (qualityPool & 0x7ffffu) : 0x7ffffu;
     }
   } else if (!strncmp(c, "mccustom ", 9)) {
     int i, j, count, used = 0;

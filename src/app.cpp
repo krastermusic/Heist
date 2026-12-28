@@ -6944,11 +6944,12 @@ void App::drawBrowserMain() {
   }
   if ((renameTarget == 3000 || renameTarget == 3002) && ni < 159) items[ni++] = {"", "", 9, 0, 98};   // 10.14: a new shortlist's name
   items[ni++] = {"Aftershock", "", -1, 9};
-  items[ni++] = {"Drum (.tremordrum)", kAfterDrum, 6, 0, 99};
-  items[ni++] = {"Kit (.tremorkit)", kAfterKit, 6, 0, 99};
-  items[ni++] = {"Preset (.tremor)", kAfterPreset, 6, 0, 99};
+  items[ni++] = {"Drum", kAfterDrum, 6, 0, 99};
+  items[ni++] = {"Kit", kAfterKit, 6, 0, 99};
+  items[ni++] = {"Preset", kAfterPreset, 6, 0, 99};
   items[ni++] = {settings.tremorFlat ? "View: Flat list" : "View: Folder tree", kAfterFlat, 7, 0, 99};
   items[ni++] = {"Add folder...", kAfterFolder, 7, 0, 99};
+  items[ni++] = {settings.tremorPatterns ? "Preset patterns: Import" : "Preset patterns: Preserve", kAfterPatterns, 7, 0, 99};
   items[ni++] = {settings.tremorFx ? "Sound FX: On" : "Sound FX: Off", kAfterFx, 7, 0, 99};
   items[ni++] = {settings.tremorMasterFx ? "Master FX + Mix: Replace" : "Master FX + Mix: Keep", kAfterMaster, 7, 0, 99};
   treeDropKind = -1;
@@ -7615,9 +7616,10 @@ void App::drawBrowser() {
   {
     const char* names[] = {"Aftershock", "Drum", "Kit", "Preset",
                            settings.tremorFlat ? "View: Flat list" : "View: Folder tree", "Add folder...",
+                           settings.tremorPatterns ? "Preset patterns: Import" : "Preset patterns: Preserve",
                            settings.tremorFx ? "Sound FX: On" : "Sound FX: Off",
                            settings.tremorMasterFx ? "Master FX + Mix: Replace" : "Master FX + Mix: Keep"};
-    const char* paths[] = {"", kAfterDrum, kAfterKit, kAfterPreset, kAfterFlat, kAfterFolder, kAfterFx, kAfterMaster};
+    const char* paths[] = {"", kAfterDrum, kAfterKit, kAfterPreset, kAfterFlat, kAfterFolder, kAfterPatterns, kAfterFx, kAfterMaster};
     for (int k = 0; k < int(sizeof(paths) / sizeof(paths[0])) && ty < B_ROWS_B; ++k, ty += 25) {
       Rect r(LX + 2, ty, TREE_W - 4, 23);
       bool h = ui.mouseIn(r), cur = k > 0 && folder == paths[k];

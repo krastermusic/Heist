@@ -685,6 +685,16 @@ void RollChordIdea(ChordIdeaBlock& b, const Melody& lane, ChordIdeas& ideas) {
     const int fifth = SpreadInterval(scale, degree + 4) - scale.semitones[degree];
     b.quality = fifth == 6 ? 2 : fifth == 8 ? 3 : third == 3 ? 1 : 0;
     b.extension = ideas.style == 3 || ideas.style == 6 ? 2 + roll(2) : ideas.style == 2 || ideas.style == 5 ? 2 : 1;
+    if (ideas.qualityPool) {
+      int choices[kMelodyChordCount - 2], count = 0;
+      for (int q = 0; q < kMelodyChordCount - 2; ++q)
+        if (ideas.qualityPool & (1u << q)) choices[count++] = q;
+      if (count) b.quality = choices[roll(count)];
+      b.extension = 0;
+    } else {
+      b.quality = Clamp(lane.chordKeyVoicing.quality, 0, kMelodyChordCount - 3);
+      b.extension = 0;
+    }
   }
   auto v = lane.chordKeyVoicing;
   b.voiced = true; b.inversion = v.inversion; b.spread = v.spread; b.voices = v.voices;
@@ -695,13 +705,25 @@ void RollChordIdea(ChordIdeaBlock& b, const Melody& lane, ChordIdeas& ideas) {
   b.rest = false;
 }
 
+static bool SameChordIdentity(const ChordIdeaBlock& a, const ChordIdeaBlock& b) {
+  return !a.rest && !b.rest && SpreadPitchClass(a.pitch) == SpreadPitchClass(b.pitch) &&
+         a.quality == b.quality && a.extension == b.extension &&
+         (a.quality != kMelodyChordCount - 1 ||
+          (a.customCount == b.customCount && !memcmp(a.custom, b.custom, sizeof a.custom)));
+}
+
 void GenerateChordIdeas(ChordIdeas& ideas, const Melody& lane, int end, bool regenerate) {
   if (end < 1) return;
   auto roll = [&](int n) { return int(MelodyRandom(ideas.seed) % Max(1, n)); };
   if (regenerate && ideas.initialized && ideas.count > 0) {
     for (int i = 0; i < ideas.count; ++i) {
       auto& b = ideas.blocks[i];
-      if (!b.locked && !b.rest) RollChordIdea(b, lane, ideas);
+      if (!b.locked && !b.rest) {
+        const ChordIdeaBlock previous = i > 0 ? ideas.blocks[i - 1] : ChordIdeaBlock{};
+        RollChordIdea(b, lane, ideas);
+        for (int attempt = 0; ideas.noRepeat && i > 0 && SameChordIdentity(b, previous) && attempt < 31; ++attempt)
+          RollChordIdea(b, lane, ideas);
+      }
     }
     return;
   }
@@ -714,7 +736,12 @@ void GenerateChordIdeas(ChordIdeas& ideas, const Melody& lane, int end, bool reg
   if (lane.chordKeyVoicing.scaleDegrees && lane.scale) SetChordIdeaDegree(b, lane, 0, 5);
   else b.quality = Clamp(lane.chordKeyVoicing.quality, 0, kMelodyChordCount - 3);
   for (int i = 0; i < count; ++i) {
-    if (i) RollChordIdea(b, lane, ideas);
+    if (i) {
+      const ChordIdeaBlock previous = ideas.blocks[ideas.count - 1];
+      RollChordIdea(b, lane, ideas);
+      for (int attempt = 0; ideas.noRepeat && SameChordIdentity(b, previous) && attempt < 31; ++attempt)
+        RollChordIdea(b, lane, ideas);
+    }
     else {
       auto v = lane.chordKeyVoicing;
       b.voiced = true; b.inversion = v.inversion; b.spread = v.spread;
@@ -1134,9 +1161,9 @@ bool ApplyMelodyRhythm(Melody& lane, int kind, int end) {
 Str EncodeChordIdeasPreset(const ChordIdeasPreset& p) {
   const auto& c = p.ideas;
   const auto& v = p.voicing;
-  Str s = Str::fmt("1 %d %d %d %d %d %d %d %d %d %d %d %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+  Str s = Str::fmt("3 %d %d %d %d %d %d %d %d %d %d %d %u %d %d %u %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d",
     p.key, p.scale, c.count, c.rate, c.movement, c.movementVariation, c.restAmount, c.chordCount,
-    c.voicingVariation, c.style, c.masterOctave, c.seed, c.closeLead,
+    c.voicingVariation, c.style, c.masterOctave, c.seed, c.closeLead, c.noRepeat, c.qualityPool,
     v.quality, v.inversion, v.spread, v.voices, v.strum, v.dynamics, v.lead, v.scaleDegrees,
     v.customCount, int(v.bass), int(v.arpBass), int(v.arp.mode), int(v.arp.rate), int(v.arp.octaves), int(v.arp.gate));
   s += Str::fmt(" %d %d", int(v.arp.gateVariation), int(v.arp.keepBass)).c();
@@ -1163,7 +1190,7 @@ bool DecodeChordIdeasPreset(const char* text, ChordIdeasPreset& out) {
     p = end;
     return n;
   };
-  if (number(1, 1) != 1) return false;
+  const int version = (int)number(1, 3);
   ChordIdeasPreset tmp = {};
   auto& c = tmp.ideas; auto& v = tmp.voicing;
   tmp.key = number(0, 11); tmp.scale = number(0, kSpreadScaleCount - 1);
@@ -1172,6 +1199,8 @@ bool DecodeChordIdeasPreset(const char* text, ChordIdeasPreset& out) {
   c.chordCount = number(1, kChordIdeaBlocks); c.voicingVariation = number(0, 100);
   c.style = number(0, kChordStylesCount - 1); c.masterOctave = number(-3, 3);
   c.seed = (u32)number(0, 4294967295L); c.closeLead = number(0, 1); c.initialized = 1;
+  if (version >= 2) c.noRepeat = (int)number(0, 1);
+  if (version >= 3) c.qualityPool = (u32)number(0, 0x7ffff);
   v.quality = number(0, kMelodyChordCount - 1); v.inversion = number(0, 8);
   v.spread = number(0, 16); v.voices = number(0, kMelodyTones); v.strum = number(-32768, 32767);
   v.dynamics = number(-127, 127); v.lead = number(0, 1); v.scaleDegrees = number(0, 1);

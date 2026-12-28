@@ -1252,6 +1252,7 @@ struct App {
   int chordIdeaSelected = -1, chordIdeaDrag = -1;
   int chordIdeaAuditionEngine = -1;
   bool chordIdeaResize = false, chordIdeaAudition = false, chordIdeaSync = false, chordIdeaVoicingOpen = false;
+  bool chordIdeaPoolOpen = false;
   int chordIdeaDragX = 0, chordIdeaDragLength = 0, chordIdeaAuditionIndex = -1;
   float chordIdeaScroll = 0;
   bool chordIdeaEnsureVisible = false;

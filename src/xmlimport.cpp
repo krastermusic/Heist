@@ -501,6 +501,75 @@ int FxMsTwin(int type, int i) {
   return d.msP;
 }
 
+// Tremor serializes effect controls in each device's Control1..ControlN order.
+// Translate that order to Heist's parameter order using the Tremor effect skins.
+int TremorFxTarget(int type, int index) {
+  if (index < 0 || index >= kFxParams) return -1;
+  static constexpr int eq[] = {2, 0, 1, 5, 3, 4}; // Q, frequency, gain per band
+  static constexpr int channel[] = {0, 3, 4, 2, 1}; // input, attack, release, ratio, output
+  static constexpr int bus[] = {0, 2, 1, 3, 4, 5}; // threshold, attack, ratio, release, gain, limit
+  static constexpr int delay[] = {0, 2, 3, 5, 4, 1}; // time, feedback, low cut, high cut, swing, sync
+  static constexpr int chorus[] = {1, 0, 2}; // frequency, depth, spread
+  static constexpr int flanger[] = {0, 2, 5, 1, 4, 3}; // frequency, depth, position, feedback, spread, phase
+  static constexpr int phaser[] = {4, 1, 0, 5, 2, 3}; // drive, mode, pitch, resonance, frequency, depth
+  static constexpr int filter[] = {2, 1, 3, 0}; // HP active, HP frequency, LP active, LP frequency
+  static constexpr int distortion[] = {3, 1, 5, 4, 0, 2}; // Type, drive, Hi Cut, Low Cut, tone, clean
+  static constexpr int bitcrush[] = {0, 2, 5, 1, 4, 3}; // drive, frequency, bits, Hi Cut, Low Cut, tone
+  static constexpr int gate[] = {0, 2, 5, 1, 4, 3}; // attack, hold, release, threshold, hysteresis, LPF
+  static constexpr int envshaper[] = {1, 2, 3, 0, 4}; // attack, sustain, gain, sensitivity, linked
+  static constexpr int comb[] = {0, 3, 1, 2}; // drive, mode, pitch, resonance
+  static constexpr int ringmod[] = {2, 0, 1}; // drive, mode, pitch
+  static constexpr int width[] = {1, 0}; // gain, width
+  static constexpr int modfilter[] = {2, 0, 1, 3, 4, 5}; // mode, cutoff, resonance, attack, decay, depth
+  static constexpr int varieq[] = {0, 1, 3, 2}; // type, frequency, Q, gain
+  static constexpr int freezer[] = {0, 1, 2, 4, 5, 3}; // gate, loop, grain, smooth, scratch, speed
+  static constexpr int tincan[] = {1, 0, 2, 3, 4}; // decay, size, damp, pinch, squeeze
+  static constexpr int vintageFilter[] = {3, 0, 1, 2}; // drive, mode, frequency, resonance
+  const int* map = nullptr;
+  int count = 0;
+  switch (type) {
+    case FX_PEQ: map = eq; count = sizeof eq / sizeof *eq; break;
+    case FX_CHCOMP: map = channel; count = sizeof channel / sizeof *channel; break;
+    case FX_BUSCOMP: map = bus; count = sizeof bus / sizeof *bus; break;
+    case FX_DELAY: map = delay; count = sizeof delay / sizeof *delay; break;
+    case FX_CHORUS: map = chorus; count = sizeof chorus / sizeof *chorus; break;
+    case FX_FLANGER: map = flanger; count = sizeof flanger / sizeof *flanger; break;
+    case FX_PHASER: map = phaser; count = sizeof phaser / sizeof *phaser; break;
+    case FX_FILTER: map = filter; count = sizeof filter / sizeof *filter; break;
+    case FX_DISTORTION: map = distortion; count = sizeof distortion / sizeof *distortion; break;
+    case FX_BITCRUSH: map = bitcrush; count = sizeof bitcrush / sizeof *bitcrush; break;
+    case FX_GATE: map = gate; count = sizeof gate / sizeof *gate; break;
+    case FX_ENVSHAPER: map = envshaper; count = sizeof envshaper / sizeof *envshaper; break;
+    case FX_COMB: map = comb; count = sizeof comb / sizeof *comb; break;
+    case FX_RINGMOD: map = ringmod; count = sizeof ringmod / sizeof *ringmod; break;
+    case FX_WIDTH: map = width; count = sizeof width / sizeof *width; break;
+    case FX_MODFILTER: map = modfilter; count = sizeof modfilter / sizeof *modfilter; break;
+    case FX_VARIEQ: map = varieq; count = sizeof varieq / sizeof *varieq; break;
+    case FX_FREEZER: map = freezer; count = sizeof freezer / sizeof *freezer; break;
+    case FX_TINCAN: map = tincan; count = sizeof tincan / sizeof *tincan; break;
+    case FX_F303: case FX_FHOOVER: case FX_FGRANDAD: case FX_FFATTY:
+    case FX_FGENIUS: case FX_FJAPAN:
+      map = vintageFilter; count = sizeof vintageFilter / sizeof *vintageFilter; break;
+    default: break;
+  }
+  const int target = map ? (index < count ? map[index] : -1) : index;
+  return target >= 0 && target < FxInfo(type).nParams ? target : -1;
+}
+
+int FxParamByTremorName(int type, const char* key) {
+  // Tremor serializes the effect's wet/dry control as Mix0; Mix1..20 are
+  // separate mixer slots and are not this FX control.
+  if (!strcmp(key, "Mix0")) return 101;
+  int pi = FxParamByName(type, key);
+  if (pi >= 0 || strncmp(key, "Parameter", 9)) return pi;
+  const char* digits = key + 9;
+  if (*digits < '0' || *digits > '9') return -1;
+  const int index = atoi(digits);
+  char expected[24];
+  snprintf(expected, sizeof expected, "Parameter%d", index);
+  return strcmp(expected, key) ? -1 : TremorFxTarget(type, index);
+}
+
 struct XRouteOut { int src, kind, a, b, par; float depth; };
 
 // a chain ("chain <scope> a b" + its "fx" lines); mods on its knobs go to xr (kind / a / b given) when it has a route kind
@@ -526,7 +595,7 @@ void ConvertChain(const XN* ch, const char* scope, int a, int b, Out& o, Vec<XRo
     bool synced = d.syncP >= 0 ? d.p[d.syncP].def > 0.5f : false;
     if (d.syncP >= 0) {   // the Sync button decides which time knob the file's one time value is
       const char* sn = nullptr;
-      for (int k = 0; k < E.k.n; k++) if (FxParamByName(type, E.k[k].c()) == d.syncP && !strchr(E.k[k].c(), '_')) sn = E.v[k].c();
+      for (int k = 0; k < E.k.n; k++) if (FxParamByTremorName(type, E.k[k].c()) == d.syncP && !strchr(E.k[k].c(), '_')) sn = E.v[k].c();
       if (sn) synced = atof(sn) > 0.5;
     }
     for (int k = 0; k < E.k.n; k++) {
@@ -537,7 +606,7 @@ void ConvertChain(const XN* ch, const char* scope, int a, int b, Out& o, Vec<XRo
       char base[64];
       int src = MS_NONE;
       bool isMod = SplitMod(key, base, sizeof base, &src);
-      int pi = FxParamByName(type, isMod ? base : key);
+      int pi = FxParamByTremorName(type, isMod ? base : key);
       if (pi >= 0 && pi < d.nParams && !synced) { int tw = FxMsTwin(type, pi); if (tw >= 0) pi = tw; }
       if (pi < 0) { c.skippedMods++; continue; }
       float n = Num(E.v[k].c(), 0.f);
@@ -729,7 +798,7 @@ void ConvertPattern(const XN& S, int pi, Out& o, Ctx& c, int rowOverride = -1,
       r = rowOverride;
     }
     if (r < 0 || r >= Pattern::kRows) continue;
-    int tlen = T.i("TrackLength", len, 1, Pattern::kMaxSteps);
+    int tlen = T.i("TrackLength", T.i("NumberOfSteps", len, 1, Pattern::kMaxSteps), 1, Pattern::kMaxSteps);
     if (targetRes >= 0) tlen = Clamp((int)lround(tlen * gridRatio), 1, Pattern::kMaxSteps);
     const int mappedLen = targetLen > 0 ? targetLen : len;
     if (tlen != mappedLen) { tl[r] = (u8)tlen; anyTl = true; }
@@ -1124,7 +1193,14 @@ void ConvertEngine(const XN& E, int e, bool kitOnly, Out& o, Out& global, Ctx& c
     if (const XN* st = E.kid("EngineState")) curPat = st->i("CurrentPattern", 0, 0, Sequencer::kPatterns - 1);
     bool power = true;
     if (const XN* st = E.kid("EngineState")) power = st->b("PatternPower", true);
-    o.put("seq cur=%d power=%d\ntmod 1 1\n", curPat, power ? 1 : 0);
+    int swingTpl = 0;
+    if (const XN* swing = E.kid("SwingTemplate")) {
+      if (const char* name = swing->str("FixedString", "SwingTemplateName"))
+        for (int i = 0; i < kSwingTpls; ++i)
+          if (!strcmp(name, kSwingTplNames[i])) { swingTpl = i; break; }
+    }
+    o.put("seq cur=%d swing=1 depth=%.9g power=%d swtpl=%d\ntmod 1 1\n", curPat,
+          Clamp(E.f("SwingTemplateDepth", 0.f), 0.f, 1.f), power ? 1 : 0, swingTpl);
     for (int i = 0; i < E.kids.n; i++)
       if (E.kids[i]->tag == "StepPattern") {
         int pi = Index(E.kids[i]->name(), "StepPattern");
@@ -1162,17 +1238,6 @@ void ConvertEngine(const XN& E, int e, bool kitOnly, Out& o, Out& global, Ctx& c
 }
 
 }  // namespace
-
-// Serialized device order is independent of the order of Heist's controls.
-// Use the same translation for base values and automation destinations.
-static int TremorFxTarget(int type, int index) {
-  if (index < 0 || index >= kFxParams) return -1;
-  static constexpr int eq[] = {2, 0, 1, 5, 3, 4}; // Q, frequency, gain per band
-  static constexpr int channel[] = {0, 3, 4, 2, 1}; // input, attack, release, ratio, output
-  if (type == FX_PEQ) return index < 6 ? eq[index] : -1;
-  if (type == FX_CHCOMP) return index < 5 ? channel[index] : -1;
-  return index;
-}
 
 bool ReadTremorSounds(const char* xml, TremorSounds& out, float decayScale) {
   if (!xml || strlen(xml) > 8 * 1024 * 1024) return false;
@@ -1361,6 +1426,8 @@ bool ReadTremorPatternBank(const char* xml, const int pads[8], const Sequencer& 
       if (!first) first = p;
       sourceRes[i] = ResByName(p->a("Resolution") ? p->a("Resolution") : "1/16");
       sourceLen[i] = p->i("PatternSteps", 16, 1, Pattern::kMaxSteps);
+      if (const XN* track = p->kid("Track", "Track0"))
+        sourceLen[i] = track->i("TrackLength", track->i("NumberOfSteps", sourceLen[i], 1, Pattern::kMaxSteps), 1, Pattern::kMaxSteps);
     }
     if (!first) continue;
     present[n] = any = true;
@@ -1398,7 +1465,8 @@ bool ReadTremorPatternBank(const char* xml, const int pads[8], const Sequencer& 
       double ratio = StepBeats(sourceRes[i]) / StepBeats(res);
       if (fabs(ratio - round(ratio)) > 1e-6) ++quantized;
       int trackLen = sourceLen[i];
-      if (const XN* track = p->kid("Track", "Track0")) trackLen = track->i("TrackLength", trackLen, 1, Pattern::kMaxSteps);
+      if (const XN* track = p->kid("Track", "Track0"))
+        trackLen = track->i("TrackLength", track->i("NumberOfSteps", trackLen, 1, Pattern::kMaxSteps), 1, Pattern::kMaxSteps);
       lengths[pad] = Clamp((int)lround(trackLen * ratio), 1, len);
       if (lengths[pad] == len) lengths[pad] = 0;
       ConvertPattern(*p, n, out, ctx, pad, res, false, len);

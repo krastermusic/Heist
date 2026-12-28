@@ -494,6 +494,27 @@ void App::drawMelodicGenerate() {
   cv.fill(box(12, 34, r.w - 24, 1), Col.frame);
 
   if (rhythmPage) { drawRhythmEditor(r); return; }
+  if (seq.editorView == 2 && chordIdeaPoolOpen) {
+    auto& ci = lane.chordIdeas;
+    cv.fill(r, Col.panel); cv.frame(r, Col.frame);
+    cv.textBox(FONT_TITLE, box(14, 5, r.w - 155, 25), "CHORD IDEAS", Col.panelInk);
+    cv.textBox(FONT_BOLD, box(20, 52, r.w - 40, 22), "FREE CHORD QUALITY POOL", Col.panelInk);
+    cv.textBox(FONT_NORMAL, box(20, 75, r.w - 40, 20),
+               "The first chord keeps its selected quality. Later rolls choose from these qualities.", Col.panelInk);
+    if (button("idea.poolAll", 20, 103, 90, "All qualities")) ci.qualityPool = 0x7ffffu;
+    if (button("idea.poolStart", 116, 103, 126, "Starting quality only")) ci.qualityPool = 0;
+    if (button("idea.poolClose", r.w - 110, 103, 90, "Done", true)) chordIdeaPoolOpen = false;
+    const int qualityCount = kMelodyChordCount - 2;
+    const int cols = 4, gap = 6, left = 20, top = 138;
+    const int cellW = (r.w - left * 2 - gap * (cols - 1)) / cols;
+    for (int q = 0; q < qualityCount; ++q) {
+      const int row = q / cols, col = q % cols;
+      if (btn(HashId(Str::fmt("idea.pool.%d", q).c()), box(left + col * (cellW + gap), top + row * 27, cellW, 23),
+              kMelodyChords[q].name, (ci.qualityPool & (1u << q)) != 0, editable, nullptr, FONT_NORMAL))
+        ci.qualityPool ^= 1u << q;
+    }
+    return;
+  }
 
   auto section = [&](int y, int h, const char* title) {
     cv.frame(box(10, y, r.w - 20, h), Col.frame);
@@ -695,16 +716,16 @@ void App::drawMelodicGenerate() {
       ci.blocks[0].rest = false; SetChordIdeaDegree(ci.blocks[0], lane, 0, 5);
     }
   }
+  label(240, 55, 32, "Key");
+  int key = menu("idea.key", 272, 55, 48, kNoteNames[Clamp(lane.key, 0, 11)], kNoteNames, 12);
+  if (key >= 0) lane.key = key;
+  const char* names[kSpreadScaleCount];
+  for (int i = 0; i < kSpreadScaleCount; ++i) names[i] = kSpreadScales[i].name;
+  int scale = Clamp(lane.scale, 1, kSpreadScaleCount - 1);
+  int pick = menu("idea.scalePick", 326, 55, 160, names[scale], names + 1, kSpreadScaleCount - 1);
+  if (pick >= 0) lane.scale = pick + 1;
+  else if (!lane.scale) lane.scale = 1;
   if (lane.chordKeyVoicing.scaleDegrees) {
-    label(240, 55, 32, "Key");
-    int key = menu("idea.key", 272, 55, 48, kNoteNames[Clamp(lane.key, 0, 11)], kNoteNames, 12);
-    if (key >= 0) lane.key = key;
-    const char* names[kSpreadScaleCount];
-    for (int i = 0; i < kSpreadScaleCount; ++i) names[i] = kSpreadScales[i].name;
-    int scale = Clamp(lane.scale, 1, kSpreadScaleCount - 1);
-    int pick = menu("idea.scalePick", 326, 55, 160, names[scale], names + 1, kSpreadScaleCount - 1);
-    if (pick >= 0) lane.scale = pick + 1;
-    else if (!lane.scale) lane.scale = 1;
     for (int i = 0; i < ci.count; ++i) {
       auto& b = ci.blocks[i];
       if (b.rest) continue;
@@ -991,7 +1012,15 @@ void App::drawMelodicGenerate() {
   const long long rollTicks = (long long)ci.rate * ci.chordCount;
   if (rollTicks > kMelodyMaxTicks) snprintf(rollLength, sizeof rollLength, "Roll length exceeds maximum");
   else snprintf(rollLength, sizeof rollLength, "Roll: %d chords  /  %.2f beats", ci.chordCount, rollTicks / (double)kMelodyPPQ);
-  cv.textBox(FONT_BOLD, box(20, 383, r.w - 40, 20), rollLength, Col.text, 0);
+  const bool freeChord = !lane.chordKeyVoicing.scaleDegrees;
+  const int poolCount = __builtin_popcount(ci.qualityPool & 0x7ffffu);
+  cv.textBox(FONT_BOLD, box(20, 383, r.w - (freeChord ? 330 : 180), 20), rollLength, Col.text, 0);
+  if (freeChord && button("idea.poolOpen", r.w - 300, 382, 140,
+                          poolCount ? Str::fmt("Quality pool %d/%d", poolCount, kMelodyChordCount - 2).c() : "Starting quality only",
+                          chordIdeaPoolOpen, editable)) chordIdeaPoolOpen = true;
+  if (button("idea.noRepeat", r.w - 152, 382, 132, ci.noRepeat ? "No repeats: On" : "No repeats: Off",
+             ci.noRepeat != 0, editable))
+    ci.noRepeat = !ci.noRepeat;
 
   }
 

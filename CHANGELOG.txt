@@ -1,3 +1,10 @@
+11.28.137
+- Translate Tremor's serialized effect control order for Distortion, filters, compressors, modulation effects, Bit Crusher, Audio Freezer and Tin Can Verb.
+- Import Tremor effect wet/dry, pattern step-count aliases, swing template selection and depth.
+- Import Aftershock input transformer repeats and timing; accept the legacy misspelling in Tremor macro values.
+- Add a Free Chord quality pool and no-repeat option, and keep both settings in chord ideas presets and project state.
+- Allow drag adjustment from rhythm stepper arrows. Add the preset-pattern option to both Aftershock browser views and simplify the Drum, Kit and Preset labels.
+
 11.28.136
 - Add raster-backed Studio beige plastic and rubber controls, brushed-metal HiFi surfaces and controls, and extend the skin treatment to Aftershock.
 - Keep Aftershock macros editable while another modulation source is selected; fix imported Tremor macro values and add smooth Aftershock phase inversion.
